@@ -205,12 +205,21 @@ TEST_CASE("ConstructLevel and ConstructFile AST query, mutation, and key/value v
         "    End\n"
         "    Behavior = AIUpdateInterface ModuleTag_AI\n"
         "        AutoAcquireEnemiesWhenIdle = YES\n"
+        "        AddEmotion = OVERRIDE\n"
+        "            Duration = 5000\n"
+        "        End\n"
+        "        Size = FCurve TopCurve\n"
+        "            ControlPoint = 0 1\n"
+        "        End\n"
+        "        Size FCurve\n"
+        "            ControlPoint = 1 2\n"
+        "        End\n"
         "    End\n"
         "End\n";
 
     ConstructFile doc{ "query_test.ini", true, sample_ini };
 
-    SECTION("find_block and find_all support direct, recursive, and const queries") {
+    SECTION("find_block and find_all support direct, recursive, StructuredValue, and const queries") {
         const ConstructFile& const_doc = doc;
         REQUIRE(const_doc.find_block("Object", "GondorHero") != nullptr);
         CHECK(const_doc.find_block("Object", "MissingHero") == nullptr);
@@ -229,6 +238,22 @@ TEST_CASE("ConstructLevel and ConstructFile AST query, mutation, and key/value v
         CHECK(const_hero.find_block("Draw", "W3DScriptedModelDraw", "ModuleTag_Draw01") != nullptr);
         CHECK(const_hero.find_block("Draw =", "W3DScriptedModelDraw", "ModuleTag_Draw01") != nullptr);
         CHECK(const_hero.find_block("Draw", "W3DScriptedModelDraw", "WrongTag") == nullptr);
+
+        ConstructLevel* behavior = hero->find_block("Behavior", "AIUpdateInterface", "ModuleTag_AI");
+        REQUIRE(behavior != nullptr);
+
+        // Query StructuredValue blocks both with and without trailing '='
+        const ConstructLevel* override_blk = behavior->find_block("AddEmotion", "OVERRIDE");
+        REQUIRE(override_blk != nullptr);
+        CHECK(override_blk->get_value("Duration") == "5000");
+        CHECK(behavior->find_block("AddEmotion =", "OVERRIDE") == override_blk);
+
+        const ConstructLevel* curve_blk = const_doc.find_block("Size =", "FCurve", "TopCurve", true);
+        REQUIRE(curve_blk != nullptr);
+        CHECK(curve_blk->get_value("ControlPoint") == "0 1");
+        CHECK(behavior->find_all("Size", "FCurve").size() == 2);
+        CHECK(behavior->remove_block("AddEmotion", "OVERRIDE"));
+        CHECK(behavior->find_block("AddEmotion", "OVERRIDE") == nullptr);
 
         CHECK(const_doc.find_all("Behavior", std::nullopt, std::nullopt, true).size() == 1);
         CHECK(const_hero.find_all("Behavior").size() == 1);

@@ -57,21 +57,65 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_THROWS_AS(ConstructFile("bad.ext", false, ""), IniParseError);
     }
 
-    SECTION("construct_with_metadata preserves caller-supplied delimiters and start_level") {
+    SECTION("construct_with_metadata preserves caller-supplied delimiters, StructuredValue rules, and infix '=' rules") {
         ConstructFile meta_cf;
         meta_cf.name = "custom.inc";
-        meta_cf.delimiters = { { "CustomRoot" },{ "CustomInner" },{} };
+        meta_cf.delimiters = {
+            { "CustomRoot" },
+            { "CustomInner", "Custom = Pair", "Tag : Key", "= CustomCurve" },
+            {}
+        };
         meta_cf.start_level = 1;
         meta_cf.strict = true;
-        meta_cf.file_content = "\xEF\xBB\xBF" "CustomInner MyBlock\n    Value = 42\nENd\n";
+        meta_cf.file_content =
+            "\xEF\xBB\xBF"
+            "CustomInner MyBlock\n"
+            "    Value = 42\n"
+            "ENd\n"
+            "Custom = Pair PairName PairTag\n"
+            "End\n"
+            "Custom Pair NoEqPair\n"
+            "End\n"
+            "Tag:Key = ColonVal\n"
+            "End\n"
+            "Height = CustomCurve CurveTag\n"
+            "    Point = 1\n"
+            "End\n";
 
         meta_cf.construct_with_metadata();
         CHECK(meta_cf.start_level == 1);
-        REQUIRE(meta_cf.size() == 1);
-        const auto& blk = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[0]));
-        CHECK(blk._class == "CustomInner");
-        CHECK(blk.name == "MyBlock");
-        CHECK(blk.end_token == "ENd");
+        CHECK(meta_cf.warnings.size() == 1);
+        REQUIRE(meta_cf.size() == 5);
+
+        const auto& blk0 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[0]));
+        CHECK(blk0._class == "CustomInner");
+        CHECK(blk0.name == "MyBlock");
+        CHECK(blk0.end_token == "ENd");
+
+        const auto& blk1 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[1]));
+        CHECK(blk1._class == "Custom = Pair");
+        CHECK(blk1.canonical_class == "Custom = Pair");
+        CHECK(blk1.name == "PairName");
+        CHECK(blk1.identifier == "PairTag");
+        CHECK_FALSE(blk1.missing_equals);
+
+        const auto& blk2 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[2]));
+        CHECK(blk2._class == "Custom Pair");
+        CHECK(blk2.canonical_class == "Custom = Pair");
+        CHECK(blk2.name == "NoEqPair");
+        CHECK(blk2.missing_equals);
+
+        const auto& blk3 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[3]));
+        CHECK(blk3._class == "Tag : Key");
+        CHECK(blk3.canonical_class == "Tag : Key =");
+        CHECK(blk3.name == "ColonVal");
+
+        const auto& blk4 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[4]));
+        CHECK(blk4._class == "Height =");
+        CHECK(blk4.canonical_class == "Height =");
+        CHECK(blk4.name == "CustomCurve");
+        CHECK(blk4.identifier == "CurveTag");
+        CHECK_FALSE(blk4.missing_equals);
 
         // Disk-backed construct_with_metadata and .str construct_with_metadata
         const fs::path disk_inc = temp.write_file("disk_meta.inc", "CustomInner DiskBlock\nEnd\n");
@@ -108,7 +152,7 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_FALSE(cf.print().empty());
     }
 
-    SECTION("Handles #define ordering, #include, ReplaceModule depth shift, FCurve, BeginScript, multi-flag headers, and .inc schema switching") {
+    SECTION("Handles #define ordering, #include, ReplaceModule depth shift, StructuredValue blocks (FCurve, OVERRIDE), BeginScript, multi-flag headers, and .inc schema switching") {
         const std::string ini_content =
             "#include \"..\\first_include.inc\" ; inc before define\n"
             "#define DAMAGE_MACRO 100 ; macro cmt\n"
@@ -119,9 +163,6 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
             "BeginScript TopLevelScript\n"
             "    if a == 1 then end\n"
             "EndScript ; top scr end\n"
-            "Alpha = FCurve TopCurve\n"
-            "    ControlPoint = 0 1\n"
-            "End\n"
             "; pre-armor comment\n"
             "Armor HeroArmor\n"
             "    Armor = DEFAULT 50%\n"
@@ -137,23 +178,68 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
             "            EndScript\n"
             "        End\n"
             "    End\n"
+            "    Behavior = EmotionTrackerUpdate ModuleTag_Emotion\n"
+            "        AddEmotion = OVERRIDE\n"
+            "            Duration = 5000\n"
+            "        End\n"
+            "        CustomEmotion = OVERRIDE ExtraTag\n"
+            "            Duration = 2000\n"
+            "        End\n"
+            "    End\n"
             "    ReplaceModule ModuleTag_OldBody\n"
             "        Body = ActiveBody ModuleTag_NewBody\n"
             "            MaxHealth = 3000\n"
             "        End\n"
             "    End\n"
-            "    Color = FCurve\n"
-            "        InPadding = 1\n"
+            "    Alpha = Default\n"
+            "        Size = FCurve TopCurve\n"
+            "            ControlPoint = 0 1\n"
+            "        End\n"
+            "        Color = FCurve\n"
+            "            InPadding = 1\n"
+            "        End\n"
             "    End\n"
             "ENd\n"
             "; trailing file comment\n";
 
         ConstructFile cf{ "hero.ini", true, ini_content };
         CHECK(cf.errors.empty());
+        CHECK(cf.warnings.empty());
         REQUIRE(cf.size() >= 2);
         const auto& def_node = std::get<DefineNode>(std::get<AstNode>(cf[1]));
         CHECK(def_node.text == "#define DAMAGE_MACRO 100");
         CHECK(def_node.comment == "; macro cmt");
+
+        // Verify symmetric ConstructLevel layout for StructuredValue blocks
+        const ConstructLevel* add_emotion = cf.find_block("AddEmotion", "OVERRIDE", std::nullopt, true);
+        REQUIRE(add_emotion != nullptr);
+        CHECK(add_emotion->_class == "AddEmotion =");
+        CHECK(add_emotion->canonical_class == "AddEmotion =");
+        CHECK(add_emotion->name == "OVERRIDE");
+        CHECK(add_emotion->identifier.empty());
+        CHECK_FALSE(add_emotion->missing_equals);
+
+        const ConstructLevel* custom_emotion = cf.find_block("CustomEmotion", "OVERRIDE", "ExtraTag", true);
+        REQUIRE(custom_emotion != nullptr);
+        CHECK(custom_emotion->_class == "CustomEmotion =");
+        CHECK(custom_emotion->canonical_class == "CustomEmotion =");
+        CHECK(custom_emotion->name == "OVERRIDE");
+        CHECK(custom_emotion->identifier == "ExtraTag");
+        CHECK_FALSE(custom_emotion->missing_equals);
+
+        const ConstructLevel* size_fcurve = cf.find_block("Size", "FCurve", "TopCurve", true);
+        REQUIRE(size_fcurve != nullptr);
+        CHECK(size_fcurve->_class == "Size =");
+        CHECK(size_fcurve->canonical_class == "Size =");
+        CHECK(size_fcurve->name == "FCurve");
+        CHECK(size_fcurve->identifier == "TopCurve");
+        CHECK_FALSE(size_fcurve->missing_equals);
+
+        const ConstructLevel* color_fcurve = cf.find_block("Color", "FCurve", std::nullopt, true);
+        REQUIRE(color_fcurve != nullptr);
+        CHECK(color_fcurve->_class == "Color =");
+        CHECK(color_fcurve->name == "FCurve");
+        CHECK(color_fcurve->identifier.empty());
 
         const std::string printed = cf.print();
         // Verify #include before #define stays before #define in serialized output
@@ -194,36 +280,39 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_THROWS_AS(ConstructFile("bad.ini", true, "Object Unclosed\n"), IniParseError);
     }
 
-    SECTION("Enforces MAX_INI_DEPTH = 16 against stack exhaustion on blocks, FCurve, and BeginScript") {
-        std::string deep_fcurve = "Object RootObj\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH - 1; ++i) {
-            deep_fcurve += "Alpha = FCurve\n";
+    SECTION("Enforces MAX_INI_DEPTH = 16 against stack exhaustion on blocks, StructuredValue blocks, and BeginScript") {
+        // Exact depth MAX_INI_DEPTH (16) ending on a G4_L2 StructuredValue block succeeds
+        std::string ok_depth = "Object RootObj\n";
+        for (std::size_t i = 0; i < MAX_INI_DEPTH - 3; ++i) {
+            ok_depth += "ReplaceModule ModTag\n";
         }
+        ok_depth += "Behavior = ModTag\n";
+        ok_depth += "Size = FCurve\n";
         for (std::size_t i = 0; i < MAX_INI_DEPTH; ++i) {
-            deep_fcurve += "End\n";
+            ok_depth += "End\n";
         }
-        CHECK_NOTHROW(ConstructFile("ok_depth.ini", true, deep_fcurve));
+        CHECK_NOTHROW(ConstructFile("ok_depth.ini", true, ok_depth));
 
+        // Exceeding MAX_INI_DEPTH on a G4_L2 StructuredValue block throws IniParseError
         std::string overflow_fcurve = "Object RootObj\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH; ++i) {
-            overflow_fcurve += "Alpha = FCurve\n";
+        for (std::size_t i = 0; i < MAX_INI_DEPTH - 2; ++i) {
+            overflow_fcurve += "ReplaceModule ModTag\n";
         }
+        overflow_fcurve += "Behavior = ModTag\n";
+        overflow_fcurve += "Size = FCurve\n";
         CHECK_THROWS_AS(ConstructFile("overflow_fcurve.ini", true, overflow_fcurve), IniParseError);
 
+        // Exceeding MAX_INI_DEPTH on BeginScript throws IniParseError
         std::string overflow_script = "Object RootObj\n";
         for (std::size_t i = 0; i < MAX_INI_DEPTH - 1; ++i) {
-            overflow_script += "Alpha = FCurve\n";
+            overflow_script += "ReplaceModule ModTag\n";
         }
         overflow_script += "BeginScript\n";
         CHECK_THROWS_AS(ConstructFile("overflow_script.ini", true, overflow_script), IniParseError);
 
-        // Deep custom delimiter rules via .inc to hit MAX_INI_DEPTH in handle_block_start
+        // Deep ReplaceModule nesting to hit MAX_INI_DEPTH on ConstructClass in handle_block_start
         std::string overflow_block = "Object RootObj\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH - 1; ++i) {
-            overflow_block += "Alpha = FCurve\n";
-        }
-        overflow_block += "ReplaceModule ModTag\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH - 2; ++i) {
+        for (std::size_t i = 0; i < MAX_INI_DEPTH; ++i) {
             overflow_block += "ReplaceModule ModTag\n";
         }
         CHECK_THROWS_AS(ConstructFile("overflow_block.ini", true, overflow_block), IniParseError);
@@ -251,7 +340,7 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_THROWS_AS(StrEntry(invalid_257, ""), IniParseError);
         CHECK_THROWS_AS(StrEntry("GUI", invalid_513), IniParseError);
 
-        // Parser enforcement on INI blocks, BeginScript, FCurve, and STR entries
+        // Parser enforcement on INI blocks, BeginScript, StructuredValue blocks (FCurve/OVERRIDE), and STR entries
         const std::string overlong_ini_block = "Object " + invalid_257 + "\nEnd\n";
         CHECK_THROWS_AS(ConstructFile("bounds_block.ini", true, overlong_ini_block), IniParseError);
 
@@ -261,11 +350,32 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         const std::string overlong_script = "BeginScript " + invalid_513 + "\nEndScript\n";
         CHECK_THROWS_AS(ConstructFile("bounds_script.ini", true, overlong_script), IniParseError);
 
-        const std::string overlong_fcurve = "Alpha = FCurve " + invalid_513 + "\nEnd\n";
+        const std::string overlong_fcurve =
+            "Object Root\n"
+            "    Behavior = ModTag\n"
+            "        Size = FCurve " + invalid_513 + "\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
         CHECK_THROWS_AS(ConstructFile("bounds_fcurve.ini", true, overlong_fcurve), IniParseError);
 
-        const std::string overlong_fcurve_class = invalid_257 + " = FCurve\nEnd\n";
+        const std::string overlong_fcurve_class =
+            "Object Root\n"
+            "    Behavior = ModTag\n"
+            "        " + invalid_257 + " = FCurve\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
         CHECK_THROWS_AS(ConstructFile("bounds_fcurve_cls.ini", true, overlong_fcurve_class), IniParseError);
+
+        const std::string overlong_override_class =
+            "Object Root\n"
+            "    Behavior = ModTag\n"
+            "        " + invalid_257 + " = OVERRIDE\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+        CHECK_THROWS_AS(ConstructFile("bounds_override_cls.ini", true, overlong_override_class), IniParseError);
 
         const std::string overlong_str = "OBJECT:" + invalid_513 + "\n    \"Text\"\nEnd\n";
         CHECK_THROWS_AS(StrParser::parse_file("bounds.str", true, overlong_str), IniParseError);

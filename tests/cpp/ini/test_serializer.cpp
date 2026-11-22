@@ -111,26 +111,42 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
             "    Behavior = AIUpdateInterface ModuleTag_AI\n"
             "        AddEmotion OVERRIDE\n"
             "        End\n"
+            "        AddEmotion = OVERRIDE\n"
+            "        End\n"
+            "        CustomKey = OVERRIDE Tag1\n"
+            "        End\n"
+            "        Size FCurve TopCurve\n"
+            "        End\n"
+            "        Color = FCurve\n"
+            "        End\n"
             "    End\n"
             "End\n";
 
         ConstructFile doc{ "optional_eq.ini", true, raw_ini };
         CHECK(doc.errors.empty());
-        CHECK(doc.warnings.size() == 3);
+        CHECK(doc.warnings.size() == 4);
 
-        // Lossless default print preserves omitted '='
+        // Lossless default print preserves omitted '=' and present '=' identically
         const std::string lossless = doc.print();
         CHECK(lossless.find("    Draw W3DScriptedModelDraw ModuleTag_Draw\n") != std::string::npos);
         CHECK(lossless.find("        AnimationState MOVING\n") != std::string::npos);
         CHECK(lossless.find("        AddEmotion OVERRIDE\n") != std::string::npos);
+        CHECK(lossless.find("        AddEmotion = OVERRIDE\n") != std::string::npos);
+        CHECK(lossless.find("        CustomKey = OVERRIDE Tag1\n") != std::string::npos);
+        CHECK(lossless.find("        Size FCurve TopCurve\n") != std::string::npos);
+        CHECK(lossless.find("        Color = FCurve\n") != std::string::npos);
 
-        // enforce_equals=true restores canonical '=' on Draw, AnimationState, and AddEmotion OVERRIDE
+        // enforce_equals=true restores canonical '=' on Draw, AnimationState, AddEmotion OVERRIDE, and Size FCurve
         FormatOptions eq_opts;
         eq_opts.enforce_equals = true;
         const std::string enforced = doc.print(eq_opts);
         CHECK(enforced.find("    Draw = W3DScriptedModelDraw ModuleTag_Draw\n") != std::string::npos);
         CHECK(enforced.find("        AnimationState = MOVING\n") != std::string::npos);
+        CHECK(enforced.find("        AddEmotion OVERRIDE\n") == std::string::npos);
         CHECK(enforced.find("        AddEmotion = OVERRIDE\n") != std::string::npos);
+        CHECK(enforced.find("        CustomKey = OVERRIDE Tag1\n") != std::string::npos);
+        CHECK(enforced.find("        Size = FCurve TopCurve\n") != std::string::npos);
+        CHECK(enforced.find("        Color = FCurve\n") != std::string::npos);
         CHECK(enforced.find("    Behavior = AIUpdateInterface ModuleTag_AI\n") != std::string::npos);
     }
 
