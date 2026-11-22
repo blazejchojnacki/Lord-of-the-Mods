@@ -118,3 +118,50 @@ def test_utf8_bom_and_cp1252_encoding_fallback(tmp_path: Path) -> None:
     str_doc = ini.parse_str("lotr.str", strict=True, file_content=cp1252_str_bytes)
     assert len(str_doc.entries) == 1
     assert "Cavalier d'Élite €" in str_doc.print()
+
+
+def test_structured_value_delimiters_parsing_and_recognition() -> None:
+    """Verify recognize_structure and parse_ini for G4_L2 '= OVERRIDE' and '= FCurve' rules."""
+    # .inc files starting with G4_L2 StructuredValue blocks recognize level 2
+    for sample in (
+        "AddEmotion = OVERRIDE\nEnd\n",
+        "CustomEmotion = OVERRIDE ExtraTag\nEnd\n",
+        "Size = FCurve TopCurve\nEnd\n",
+        "Color FCurve\nEnd\n",
+    ):
+        delims, start_lvl = ini.recognize_structure("snippet.inc", sample)
+        assert start_lvl == 2
+        assert len(delims) == 5
+
+    # .ini files only inspect level 0, so L2 StructuredValue lines do not trigger recognition
+    ini_delims, ini_lvl = ini.recognize_structure("only.ini", "Size = FCurve\nEnd\n")
+    assert ini_delims == []
+    assert ini_lvl == 0
+
+    # Parse arbitrary keys with and without '=' inside a G4 Object/Behavior hierarchy
+    payload = (
+        "Object GondorHero\n"
+        "    Behavior = EmotionTrackerUpdate ModuleTag_Emotion\n"
+        "        AddEmotion = OVERRIDE\n"
+        "            Duration = 5000\n"
+        "        End\n"
+        "        CustomEmotion OVERRIDE Tag1\n"
+        "            Duration = 1000\n"
+        "        End\n"
+        "        Size = FCurve TopCurve\n"
+        "            ControlPoint = 0 1\n"
+        "        End\n"
+        "        Color FCurve\n"
+        "            InPadding = 1\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("structured.ini", strict=True, file_content=payload)
+    assert doc.errors == []
+    assert len(doc.warnings) == 2
+
+    reconstructed = doc.print()
+    assert reconstructed == payload + "\n"
+    reparsed = ini.parse_ini("structured.ini", strict=True, file_content=reconstructed)
+    assert reparsed.print() == reconstructed

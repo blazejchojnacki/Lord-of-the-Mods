@@ -165,6 +165,54 @@ def test_format_ini_normalization_toggles_and_options_merging() -> None:
     assert normalized_str.endswith("End\n\n")
 
 
+def test_format_ini_structured_value_lossless_and_enforce_equals() -> None:
+    """Verify lossless formatting and enforce_equals on '= OVERRIDE' and '= FCurve' blocks."""
+    raw_ini = (
+        "Object GondorHero\n"
+        "    Behavior = EmotionTrackerUpdate ModuleTag_Emotion\n"
+        "        AddEmotion OVERRIDE\n"
+        "            Duration = 5000\n"
+        "        End\n"
+        "        CustomEmotion = OVERRIDE Tag1\n"
+        "            Duration = 2000\n"
+        "        End\n"
+        "        Size FCurve TopCurve\n"
+        "            ControlPoint = 0 1\n"
+        "        End\n"
+        "        Color = FCurve\n"
+        "            InPadding = 1\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+
+    doc = ini.parse_ini("sv_format.ini", strict=True, file_content=raw_ini)
+    assert doc.errors == []
+    assert len(doc.warnings) == 2
+
+    lossless = ini.format_ini("sv_format.ini", file_content=raw_ini, strict=True)
+    assert "        AddEmotion OVERRIDE\n" in lossless
+    assert "        CustomEmotion = OVERRIDE Tag1\n" in lossless
+    assert "        Size FCurve TopCurve\n" in lossless
+    assert "        Color = FCurve\n" in lossless
+
+    enforced = ini.format_ini(
+        "sv_format.ini",
+        file_content=raw_ini,
+        strict=True,
+        enforce_equals=True,
+    )
+    assert "        AddEmotion OVERRIDE\n" not in enforced
+    assert "        AddEmotion = OVERRIDE\n" in enforced
+    assert "        CustomEmotion = OVERRIDE Tag1\n" in enforced
+    assert "        Size FCurve TopCurve\n" not in enforced
+    assert "        Size = FCurve TopCurve\n" in enforced
+    assert "        Color = FCurve\n" in enforced
+
+    direct_enforced = doc.print(ini.FormatOptions(enforce_equals=True))
+    assert direct_enforced == enforced
+
+
 def test_format_ini_atomic_file_output_and_cleanup_on_failure(
     tmp_path: Path,
     sample_ini_file: Path,

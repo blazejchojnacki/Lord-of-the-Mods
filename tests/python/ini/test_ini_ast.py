@@ -476,3 +476,56 @@ def test_ast_query_mutation_and_set_value_validation(sample_ini_file: Path) -> N
     assert obj.find_block("Draw") is None
     assert doc.remove_block("Object", "GondorAragorn")
     assert doc.find_block("Object") is None
+
+
+def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -> None:
+    """Verify ConstructLevel fields, queries, and custom rules for StructuredValue delimiters."""
+    doc = ini.parse_ini(sample_ini_file, strict=True)
+    assert doc.errors == []
+    assert doc.warnings == []
+
+    override_blk = doc.find_block("AddEmotion", "OVERRIDE", recursive=True)
+    assert override_blk is not None
+    assert override_blk._class == "AddEmotion ="
+    assert override_blk.canonical_class == "AddEmotion ="
+    assert override_blk.name == "OVERRIDE"
+    assert override_blk.identifier == ""
+    assert not override_blk.missing_equals
+    assert override_blk.get_value("Duration") == "5000"
+    assert doc.find_block("AddEmotion =", "OVERRIDE", recursive=True) == override_blk
+
+    curve_blk = doc.find_block("Size", "FCurve", "TopCurve", recursive=True)
+    assert curve_blk is not None
+    assert curve_blk._class == "Size ="
+    assert curve_blk.canonical_class == "Size ="
+    assert curve_blk.name == "FCurve"
+    assert curve_blk.identifier == "TopCurve"
+    assert not curve_blk.missing_equals
+    assert curve_blk.get_value("ControlPoint") == "0.0 1.0"
+    assert doc.find_block("Size =", "FCurve", "TopCurve", recursive=True) == curve_blk
+
+    behavior = doc.find_block(
+        "Behavior", "EmotionTrackerUpdate", "ModuleTag_Emotion", recursive=True
+    )
+    assert behavior is not None
+    assert behavior.remove_block("AddEmotion", "OVERRIDE")
+    assert behavior.find_block("AddEmotion", "OVERRIDE") is None
+
+    # Custom StructuredValue delimiter supplied through explicit ConstructFile metadata
+    custom_cf = ini.ConstructFile(
+        name="custom_sv.inc",
+        delimiters=[["CustomRoot"], ["= CustomCurve"], []],
+        start_level=1,
+        strict=True,
+        file_content="Height = CustomCurve CurveTag\n    Point = 1\nEnd\n",
+    )
+    assert custom_cf.errors == []
+    assert custom_cf.warnings == []
+    assert len(custom_cf) == 1
+    custom_blk = custom_cf[0]
+    assert isinstance(custom_blk, ini.ConstructLevel)
+    assert custom_blk._class == "Height ="
+    assert custom_blk.canonical_class == "Height ="
+    assert custom_blk.name == "CustomCurve"
+    assert custom_blk.identifier == "CurveTag"
+    assert not custom_blk.missing_equals
