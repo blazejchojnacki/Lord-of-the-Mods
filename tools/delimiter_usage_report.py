@@ -13,7 +13,6 @@ import argparse
 import json
 import os
 import re
-import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,13 +30,46 @@ from lotm.ini import (
     recognize_structure,
 )
 
-_EQUALS_SUFFIX_RE = re.compile(r"\s*=\s*$")
+_WS_RE = re.compile(r"\s+")
+_EQUALS_TOKEN_RE = re.compile(r"\s*=\s*")
+_OVERRIDE_EXPR_RE = re.compile(r"^.+(?:\s*=\s*|\s+)override$", re.IGNORECASE)
+_FCURVE_CLASS_RE = re.compile(r"^.+\s*=\s*$")
+_GROUP_HEADER_COMMENT_RE = re.compile(r"//\s*Group\s+(\d+)(?:\s*-\s*(.+))?$")
+_GROUP_LEVEL_ARRAY_RE = re.compile(
+    r"inline\s+constexpr\s+auto\s+G(\d+)_L(\d+)\s*=\s*std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*;",
+    re.DOTALL,
+)
+_QUOTED_STR_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
+
+
+def _find_default_schema_header() -> Path:
+    """Locate `include/ini/schema.hpp` by walking up from this script or the current directory."""
+    starts = [Path(__file__).resolve().parent, Path.cwd().resolve()]
+    for start in starts:
+        for parent in (start, *start.parents):
+            candidate = parent / "include" / "ini" / "schema.hpp"
+            if candidate.is_file():
+                return candidate
+    return Path("include/ini/schema.hpp")
+
+
+_DEFAULT_SCHEMA_HEADER = _find_default_schema_header()
+
+
+@dataclass(frozen=True)
+class SchemaLocation:
+    """First matching position of a delimiter in the schema hierarchy (`G<group>:L<level>`)."""
+
+    group_idx: int
+    level_idx: int
+    label: str
+    group_title: str = ""
 
 
 @dataclass
 class VariantStats:
     """
-    Usage statistics for a specific (level, case_variant, equals_variant) combination.
+    Usage statistics for a specific (level, has_equals) combination.
 
     Attributes
     ----------
@@ -58,7 +90,7 @@ class VariantStats:
             self.files.append(file_label)
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize variant statistics for JSON output."""
+        """Serialize variant statistics."""
         exceeds_cap = len(self.files) > 3
         return {
             "count": self.count,
@@ -70,36 +102,40 @@ class VariantStats:
 @dataclass
 class DelimiterStats:
     """
-    Aggregated usage statistics for a single canonical delimiter specification.
+    Aggregated usage statistics for a case-sensitive delimiter specification.
 
     Attributes
     ----------
     delimiter : str
-        Canonical delimiter string (e.g., ``"Object"``, ``"Draw ="``, ``"OBJECT"``).
+        Case-sensitive delimiter string (e.g., ``"Object"``, ``"Draw"``, ``"<key> = FCurve"``).
     source_kind : str
         Source table family (``"INI"`` or ``"STR"``).
+    schema_location : SchemaLocation | None
+        First matching group and level in the schema hierarchy, if found.
     total_count : int
         Total level-opening occurrences across all variants.
     variants : dict[str, VariantStats]
-        Keyed by ``"L<level>|<case_variant>|<equals_presence>"`` where ``equals_presence``
-        is ``"with_equals"`` or ``"without_equals"``.
+        Keyed by ``"<level>|<has_equals>"`` where ``has_equals`` is ``"eq"`` or ``"no_eq"``.
     """
 
     delimiter: str
     source_kind: str
+    schema_location: SchemaLocation | None = None
     total_count: int = 0
     variants: dict[str, VariantStats] = field(default_factory=dict)
 
     def record_hit(
         self,
         level: int,
-        case_variant: str,
         has_equals: bool,
         file_label: str,
+        schema_loc: SchemaLocation | None = None,
     ) -> None:
-        """Record a level-opening match for a schema level, case variant, and '=' presence."""
-        eq_label = "with_equals" if has_equals else "without_equals"
-        variant_key = f"L{level}|{case_variant}|{eq_label}"
+        """Record a level-opening match for a schema level and `=` presence."""
+        if self.schema_location is None and schema_loc is not None:
+            self.schema_location = schema_loc
+        eq_tag = "eq" if has_equals else "no_eq"
+        variant_key = f"{level}|{eq_tag}"
         stats = self.variants.get(variant_key)
         if stats is None:
             stats = VariantStats()
@@ -108,49 +144,274 @@ class DelimiterStats:
         self.total_count += 1
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize delimiter statistics into a JSON-compatible dictionary."""
+        """Serialize delimiter statistics into a dictionary."""
         formatted_variants: dict[str, dict[str, Any]] = {}
-        for key in sorted(self.variants.keys()):
-            lvl_part, case_part, eq_part = key.split("|", 2)
+        for key in sorted(
+            self.variants.keys(),
+            key=lambda k: (int(k.split("|", 1)[0]), k.split("|", 1)[1]),
+        ):
+            lvl_str, eq_tag = key.split("|", 1)
+            lvl_num = int(lvl_str)
+            has_equals = eq_tag == "eq"
             entry = self.variants[key].to_dict()
-            entry["level"] = lvl_part
-            entry["case_variant"] = case_part
-            entry["equals_variant"] = eq_part
+            entry["level"] = f"L{lvl_num}"
+            entry["has_equals"] = has_equals
+            entry["display_label"] = _format_variant_display(self.delimiter, has_equals)
             formatted_variants[key] = entry
         return {
             "delimiter": self.delimiter,
             "source_kind": self.source_kind,
+            "schema_category": self.schema_location.label if self.schema_location else "UNMAPPED",
+            "schema_group": self.schema_location.group_idx if self.schema_location else None,
+            "schema_group_title": self.schema_location.group_title if self.schema_location else "",
+            "schema_level": self.schema_location.level_idx if self.schema_location else None,
             "total_count": self.total_count,
             "variants": formatted_variants,
         }
 
 
-def _strip_trailing_equals(text: str) -> tuple[str, bool]:
-    """Return `(cleaned_text, had_trailing_equals)`."""
-    cleaned = _EQUALS_SUFFIX_RE.sub("", text).strip()
-    return cleaned, cleaned != text.strip()
+def _collapse_ws(text: str) -> str:
+    """Normalize internal whitespace runs to single spaces while preserving casing."""
+    return _WS_RE.sub(" ", text.strip())
 
 
-def _normalize_token_key(text: str) -> str:
-    """Return a case-folded key ignoring trailing '=' for matching schema delimiters."""
-    cleaned, _ = _strip_trailing_equals(text)
-    return " ".join(cleaned.lower().split())
+def _normalize_equals_spacing(text: str) -> str:
+    """Normalize spacing around '=' to `' = '` while preserving casing."""
+    return _collapse_ws(_EQUALS_TOKEN_RE.sub(" = ", text))
 
 
-def _extract_case_variant(block: ConstructLevel) -> tuple[str, bool]:
-    """Extract `(case_variant, has_equals)` from a `ConstructLevel` node."""
-    raw_class = block._class.strip()
-    cleaned, had_eq = _strip_trailing_equals(raw_class)
-    if not cleaned and block.canonical_class:
-        cleaned, had_eq = _strip_trailing_equals(block.canonical_class)
-    has_equals = had_eq or (not block.missing_equals and "=" in raw_class)
-    return cleaned, has_equals
+def _strip_trailing_equals_token(text: str) -> str:
+    """Strip trailing standalone `'='` tokens while preserving case and internal tokens."""
+    norm = _normalize_equals_spacing(text)
+    if not norm:
+        return ""
+    parts = norm.split(" ")
+    while parts and parts[-1] == "=":
+        parts.pop()
+    return " ".join(parts).strip() or norm
+
+
+def _strip_line_comments_outside_quotes(text: str) -> str:
+    """Remove `//` comments outside string literals so commented-out entries are ignored."""
+    out: list[str] = []
+    in_quotes = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and in_quotes and i + 1 < n:
+            out.append(ch)
+            out.append(text[i + 1])
+            i += 2
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            out.append(ch)
+            i += 1
+            continue
+        if not in_quotes and ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] not in ("\n", "\r"):
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_group_titles(raw_hpp: str) -> dict[int, str]:
+    """Extract `// Group <N> - <Title>` headings from `schema.hpp`."""
+    titles: dict[int, str] = {}
+    for line in raw_hpp.splitlines():
+        m = _GROUP_HEADER_COMMENT_RE.search(line.strip())
+        if m:
+            grp_idx = int(m.group(1))
+            desc = (m.group(2) or "").strip()
+            titles[grp_idx] = f"Group {grp_idx} — {desc}" if desc else f"Group {grp_idx}"
+    return titles
+
+
+def _build_schema_lookup_from_header(
+    schema_header: Path = _DEFAULT_SCHEMA_HEADER,
+) -> tuple[dict[str, list[SchemaLocation]], dict[int, str]]:
+    """
+    Build a case-insensitive lookup table mapping active `G<g>_L<l>` delimiters from
+    `schema.hpp` to their `SchemaLocation` entries in declaration order.
+    """
+    header_path = Path(schema_header)
+    if not header_path.is_file():
+        header_path = _find_default_schema_header()
+    if not header_path.is_file():
+        raise FileNotFoundError(
+            f"schema.hpp not found at '{schema_header}'. Pass --schema-header with the valid path."
+        )
+
+    raw_hpp = header_path.read_text(encoding="utf-8", errors="replace")
+    group_titles = _extract_group_titles(raw_hpp)
+    cleaned_hpp = _strip_line_comments_outside_quotes(raw_hpp)
+
+    lookup: dict[str, list[SchemaLocation]] = defaultdict(list)
+    entries: list[tuple[int, int, str]] = []
+    for match in _GROUP_LEVEL_ARRAY_RE.finditer(cleaned_hpp):
+        group_idx = int(match.group(1))
+        level_idx = int(match.group(2))
+        body = match.group(3)
+        for q_match in _QUOTED_STR_RE.finditer(body):
+            raw_token = q_match.group(1).encode("utf-8").decode("unicode_escape")
+            entries.append((group_idx, level_idx, raw_token))
+
+    entries.sort(key=lambda item: (item[0], item[1]))
+    for group_idx, level_idx, raw_token in entries:
+        base_ci = _strip_trailing_equals_token(raw_token).lower()
+        if base_ci:
+            title = group_titles.get(group_idx, f"Group {group_idx}")
+            loc = SchemaLocation(
+                group_idx=group_idx,
+                level_idx=level_idx,
+                label=f"G{group_idx}:L{level_idx}",
+                group_title=title,
+            )
+            if loc not in lookup[base_ci]:
+                lookup[base_ci].append(loc)
+
+    return lookup, group_titles
+
+
+def _is_fcurve_block(block: ConstructLevel) -> bool:
+    """Return True if `block` represents `<key> = FCurve` intercepted by `ini_parser.cpp`."""
+    if block.name.strip().lower() == "fcurve":
+        return True
+    raw_cls = _normalize_equals_spacing(block._class)
+    return bool(_FCURVE_CLASS_RE.match(raw_cls) and block.name.strip().lower() == "fcurve")
+
+
+def _is_override_block(block: ConstructLevel) -> bool:
+    """
+    Return True if `block` matches `<key> = OVERRIDE` (or `<key> OVERRIDE` when `=` was omitted),
+    such as `AddEmotion = OVERRIDE` where `ConstructLevel._class` is `"AddEmotion OVERRIDE"` or
+    `"AddEmotion = OVERRIDE"`.
+    """
+    raw_cls = _normalize_equals_spacing(block._class)
+    canon_cls = _normalize_equals_spacing(block.canonical_class)
+    if _OVERRIDE_EXPR_RE.match(raw_cls) or _OVERRIDE_EXPR_RE.match(canon_cls):
+        return True
+    if _FCURVE_CLASS_RE.match(raw_cls) and (
+        block.name.strip().lower() == "override"
+        or block.identifier.strip().lower() == "override"
+    ):
+        return True
+    return False
+
+
+def _canonical_delimiter_and_equals(
+    block: ConstructLevel,
+    group_titles: dict[int, str],
+) -> tuple[str, bool, SchemaLocation | None]:
+    """
+    Return `(case_sensitive_delimiter, has_equals, special_schema_loc)` for a `ConstructLevel`.
+
+    Handles:
+    - `<key> = FCurve` blocks as a single `<key> = FCurve` delimiter with `has_equals=True`.
+    - `<key> = OVERRIDE` blocks as a single `<key> = OVERRIDE` delimiter mapped to `G4:L2`.
+    - Standard single-delimiter blocks with case preserved and trailing `'='` extracted as `has_equals`.
+    """
+    if _is_fcurve_block(block):
+        return (
+            "<key> = FCurve",
+            True,
+            SchemaLocation(
+                group_idx=9_000,
+                level_idx=2,
+                label="FCurve:L2",
+                group_title="Dynamic Rules (FCurve)",
+            ),
+        )
+
+    if _is_override_block(block):
+        has_equals = not block.missing_equals
+        return (
+            "<key> = OVERRIDE",
+            has_equals,
+            SchemaLocation(
+                group_idx=4,
+                level_idx=2,
+                label="G4:L2",
+                group_title=group_titles.get(4, "Group 4"),
+            ),
+        )
+
+    raw_text = block._class.strip() if block._class.strip() else block.canonical_class.strip()
+    norm = _normalize_equals_spacing(raw_text)
+    if not norm:
+        return "", False, None
+
+    parts = norm.split(" ")
+    had_trailing_eq = len(parts) >= 2 and parts[-1] == "="
+    while parts and parts[-1] == "=":
+        parts.pop()
+    base_delim = " ".join(parts).strip()
+    if not base_delim:
+        base_delim = norm
+
+    has_equals = (not block.missing_equals) and had_trailing_eq
+    return base_delim, has_equals, None
+
+
+def _format_variant_display(delimiter: str, has_equals: bool) -> str:
+    """Format a delimiter variant for human-readable output (e.g. `'Draw ='` or `'<key> = OVERRIDE'`)."""
+    if delimiter == "<key> = FCurve":
+        return "<key> = FCurve"
+    if delimiter == "<key> = OVERRIDE":
+        return "<key> = OVERRIDE" if has_equals else "<key> OVERRIDE"
+    if has_equals:
+        return f"{delimiter} ="
+    return delimiter
+
+
+def _resolve_schema_location(
+    schema_lookup: dict[str, list[SchemaLocation]],
+    doc: ConstructFile,
+    case_sensitive_delim: str,
+    effective_level: int,
+) -> SchemaLocation | None:
+    """
+    Resolve the first matching `(group_idx, level_idx)` (`G<group>:L<level>`) for
+    `case_sensitive_delim`, preferring a match at `effective_level` when available.
+    """
+    target_ci = _strip_trailing_equals_token(case_sensitive_delim).lower()
+    if not target_ci:
+        return None
+
+    candidates = schema_lookup.get(target_ci)
+    if candidates:
+        for loc in candidates:
+            if loc.level_idx == effective_level:
+                return loc
+        return candidates[0]
+
+    first_match: SchemaLocation | None = None
+    for lvl_idx, level_items in enumerate(doc.delimiters):
+        for raw_delim in level_items:
+            base_ci = _strip_trailing_equals_token(raw_delim).lower()
+            if base_ci == target_ci:
+                loc = SchemaLocation(
+                    group_idx=9_998,
+                    level_idx=lvl_idx,
+                    label=f"G?:L{lvl_idx}",
+                    group_title="Unmapped Group",
+                )
+                if lvl_idx == effective_level:
+                    return loc
+                if first_match is None:
+                    first_match = loc
+    return first_match
 
 
 def _collect_ini_or_inc_hits(
     doc: ConstructFile,
     file_label: str,
-    stats_map: dict[str, DelimiterStats],
+    schema_lookup: dict[str, list[SchemaLocation]],
+    group_titles: dict[int, str],
+    stats_map: dict[tuple[str, str], DelimiterStats],
     file_errors: list[str],
 ) -> None:
     """Walk a parsed `.ini` or `.inc` AST, tracking `start_level` and `ReplaceModule` shifts."""
@@ -164,25 +425,36 @@ def _collect_ini_or_inc_hits(
             if not isinstance(item, ConstructLevel):
                 continue
 
-            # Mirror ConstructFile::get_lookup_level(): max(0, current_level - shift).
             effective_level = max(0, (base_level + depth_offset) - replace_module_shift)
+            delim_name, has_equals, special_loc = _canonical_delimiter_and_equals(
+                item, group_titles
+            )
+            if not delim_name:
+                continue
 
-            case_variant, has_equals = _extract_case_variant(item)
-            norm_key = _normalize_token_key(case_variant)
+            loc = special_loc or _resolve_schema_location(
+                schema_lookup, doc, delim_name, effective_level
+            )
+            key = ("INI", delim_name)
 
-            stat = stats_map.get(norm_key)
+            stat = stats_map.get(key)
             if stat is None:
-                stat = DelimiterStats(delimiter=case_variant, source_kind="INI")
-                stats_map[norm_key] = stat
+                stat = DelimiterStats(
+                    delimiter=delim_name,
+                    source_kind="INI",
+                    schema_location=loc,
+                )
+                stats_map[key] = stat
+
             stat.record_hit(
                 level=effective_level,
-                case_variant=case_variant,
                 has_equals=has_equals,
                 file_label=file_label,
+                schema_loc=loc,
             )
 
             next_shift = replace_module_shift
-            if norm_key == "replacemodule":
+            if delim_name.lower() == "replacemodule":
                 next_shift += 1
 
             _walk(item.items, depth_offset + 1, next_shift)
@@ -193,7 +465,7 @@ def _collect_ini_or_inc_hits(
 def _collect_str_hits(
     doc: StrDocument,
     file_label: str,
-    stats_map: dict[str, DelimiterStats],
+    stats_map: dict[tuple[str, str], DelimiterStats],
     file_errors: list[str],
 ) -> None:
     """Collect `.str` localization category delimiters (`StrEntry.category`)."""
@@ -203,20 +475,34 @@ def _collect_str_hits(
     for entry in doc.entries:
         if not isinstance(entry, StrEntry):
             continue
-        category = entry.category.strip()
+        category = _collapse_ws(entry.category)
         if not category:
             continue
-        cleaned, has_equals = _strip_trailing_equals(category)
-        norm_key = f"str:{_normalize_token_key(cleaned)}"
 
-        stat = stats_map.get(norm_key)
+        parts = category.split(" ")
+        had_trailing_eq = len(parts) >= 2 and parts[-1] == "="
+        while parts and parts[-1] == "=":
+            parts.pop()
+        delim_name = " ".join(parts).strip() or category
+
+        key = ("STR", delim_name)
+        stat = stats_map.get(key)
         if stat is None:
-            stat = DelimiterStats(delimiter=cleaned, source_kind="STR")
-            stats_map[norm_key] = stat
+            stat = DelimiterStats(
+                delimiter=delim_name,
+                source_kind="STR",
+                schema_location=SchemaLocation(
+                    group_idx=10_000,
+                    level_idx=0,
+                    label="STR",
+                    group_title="STR Delimiters",
+                ),
+            )
+            stats_map[key] = stat
+
         stat.record_hit(
             level=0,
-            case_variant=cleaned,
-            has_equals=has_equals,
+            has_equals=had_trailing_eq,
             file_label=file_label,
         )
 
@@ -232,10 +518,23 @@ def _iter_target_files(corpus_dir: Path, recursive: bool) -> list[Path]:
     return matched
 
 
+def _delimiter_sort_key(stat: DelimiterStats) -> tuple[int, int, str, str]:
+    """Sort by first matching schema group, then level, then case-sensitive delimiter name."""
+    if stat.schema_location is not None:
+        return (
+            stat.schema_location.group_idx,
+            stat.schema_location.level_idx,
+            stat.delimiter,
+            stat.source_kind,
+        )
+    return (9_999, 9_999, stat.delimiter, stat.source_kind)
+
+
 def analyze_corpus(
     corpus_dir: str | os.PathLike[str],
     *,
     recursive: bool = True,
+    schema_header: str | os.PathLike[str] = _DEFAULT_SCHEMA_HEADER,
 ) -> dict[str, Any]:
     """
     Analyze delimiter usage across `.ini`, `.inc`, and `.str` files in a directory.
@@ -246,16 +545,18 @@ def analyze_corpus(
         Directory containing `.ini`, `.inc`, and/or `.str` files to inspect.
     recursive : bool, default=True
         Whether to search subdirectories recursively.
+    schema_header : str | os.PathLike[str], default=_DEFAULT_SCHEMA_HEADER
+        Path to `schema.hpp` used to map delimiters to their first `G<group>:L<level>`.
 
     Returns
     -------
     dict[str, Any]
-        Structured diagnostic payload ready for JSON serialization and report rendering.
+        Structured diagnostic payload ready for report rendering.
 
     Raises
     ------
     FileNotFoundError
-        If `corpus_dir` does not exist or is not a directory.
+        If `corpus_dir` or `schema_header` does not exist.
 
     Examples
     --------
@@ -273,7 +574,8 @@ def analyze_corpus(
         raise FileNotFoundError(f"Corpus directory not found: {root}")
 
     files = _iter_target_files(root, recursive=recursive)
-    stats_map: dict[str, DelimiterStats] = {}
+    schema_lookup, group_titles = _build_schema_lookup_from_header(Path(schema_header))
+    stats_map: dict[tuple[str, str], DelimiterStats] = {}
     file_records: list[dict[str, Any]] = []
     ext_counts: dict[str, int] = defaultdict(int)
 
@@ -295,7 +597,14 @@ def analyze_corpus(
                 else:
                     recognized_start_level = 0
                 ini_doc = parse_ini(file_path, strict=False)
-                _collect_ini_or_inc_hits(ini_doc, file_label, stats_map, file_errors)
+                _collect_ini_or_inc_hits(
+                    ini_doc,
+                    file_label,
+                    schema_lookup,
+                    group_titles,
+                    stats_map,
+                    file_errors,
+                )
         except IniParseError as exc:
             file_errors.append(str(exc))
 
@@ -308,10 +617,7 @@ def analyze_corpus(
             }
         )
 
-    sorted_delims = sorted(
-        stats_map.values(),
-        key=lambda d: (-d.total_count, d.source_kind, d.delimiter.lower()),
-    )
+    sorted_delims = sorted(stats_map.values(), key=_delimiter_sort_key)
 
     return {
         "corpus_dir": str(root.resolve()),
@@ -329,18 +635,19 @@ def analyze_corpus(
 
 def render_readable_report(report_data: dict[str, Any]) -> str:
     """
-    Render a human-readable Markdown report from diagnostic data produced by `analyze_corpus`.
+    Render a human-readable Markdown report grouped clearly by schema group and level.
 
     Parameters
     ----------
     report_data : dict[str, Any]
-        Diagnostic dictionary returned by `analyze_corpus` (or loaded from its JSON output).
+        Diagnostic dictionary returned by `analyze_corpus`.
 
     Returns
     -------
     str
-        Formatted Markdown report showing per-delimiter counts split by level, case variant,
-        and `=` presence variant, listing file paths only when a variant occurs in at most 3 files.
+        Formatted Markdown report delimited by schema group, showing per-delimiter counts
+        split by level, case variant, and `=` presence, listing file paths only when a
+        variant occurs in at most 3 files.
 
     Examples
     --------
@@ -348,23 +655,27 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
     ...     "corpus_dir": "/tmp/mod",
     ...     "summary": {"files_scanned": 1, "by_extension": {".ini": 1}, "unique_delimiters": 1, "files_with_errors": 0},
     ...     "delimiters": [{
-    ...         "delimiter": "Weapon",
+    ...         "delimiter": "Draw",
     ...         "source_kind": "INI",
+    ...         "schema_category": "G4:L1",
+    ...         "schema_group": 4,
+    ...         "schema_group_title": "Group 4 — Object",
+    ...         "schema_level": 1,
     ...         "total_count": 1,
     ...         "variants": {
-    ...             "L0|Weapon|without_equals": {
+    ...             "1|eq": {
     ...                 "count": 1,
     ...                 "distinct_file_cap_exceeded": False,
-    ...                 "sample_files": ["weapon.ini"],
-    ...                 "level": "L0",
-    ...                 "case_variant": "Weapon",
-    ...                 "equals_variant": "without_equals",
+    ...                 "sample_files": ["aotrbalroglair.ini"],
+    ...                 "level": "L1",
+    ...                 "has_equals": True,
+    ...                 "display_label": "Draw =",
     ...             }
     ...         },
     ...     }],
     ...     "files": [],
     ... })
-    >>> "## Delimiter Usage Report" in text
+    >>> "### Group 4 — Object" in text
     True
     """
     summary = report_data.get("summary", {})
@@ -377,8 +688,6 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         f"- **Unique Delimiters Observed:** {summary.get('unique_delimiters', 0)}",
         f"- **Files With Parser Errors:** {summary.get('files_with_errors', 0)}",
         "",
-        "### Delimiters by Level, Case, and `=` Variant",
-        "",
     ]
 
     delimiters = report_data.get("delimiters", [])
@@ -386,18 +695,37 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         lines.append("_No delimiter level openings recorded._")
         return "\n".join(lines) + "\n"
 
+    current_group_heading: str | None = None
+
     for delim_entry in delimiters:
+        group_idx = delim_entry.get("schema_group")
+        group_title = delim_entry.get("schema_group_title") or (
+            f"Group {group_idx}" if group_idx is not None else "Unmapped"
+        )
+
+        if group_title != current_group_heading:
+            if current_group_heading is not None:
+                lines.append("---")
+                lines.append("")
+            lines.append(f"### {group_title}")
+            lines.append("")
+            current_group_heading = group_title
+
         name = delim_entry["delimiter"]
         kind = delim_entry["source_kind"]
+        cat = delim_entry.get("schema_category", "UNMAPPED")
         total = delim_entry["total_count"]
-        lines.append(f"#### `{name}` ({kind}) — total: {total}")
+        lines.append(f"#### `{name}` ({kind}, first match: `{cat}`) — total: {total}")
 
         variants = delim_entry.get("variants", {})
-        for var_key in sorted(variants.keys()):
+        for var_key in sorted(
+            variants.keys(),
+            key=lambda k: (int(k.split("|", 1)[0]), k.split("|", 1)[1]),
+        ):
             v = variants[var_key]
             level_label = v.get("level", "L0")
-            case_var = v["case_variant"]
-            eq_var = v["equals_variant"]
+            has_eq = bool(v.get("has_equals", False))
+            display_label = v.get("display_label") or _format_variant_display(name, has_equals)
             count = v["count"]
             exceeded = v.get("distinct_file_cap_exceeded", False)
             sample_files = v.get("sample_files", [])
@@ -410,12 +738,18 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
                 file_note = "none"
 
             lines.append(
-                f"- `{level_label}` | `{case_var}` (`{eq_var}`): **{count}** — files: {file_note}"
+                f"- `{level_label}` | `{display_label}`: **{count}** — files: {file_note}"
             )
 
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _write_target_file(target: Path, content: str) -> None:
+    """Write `content` solely to the explicitly provided `target` path."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -429,10 +763,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Directory containing .ini, .inc, and .str files.",
     )
     parser.add_argument(
-        "--json-out",
+        "--schema-header",
         type=Path,
-        default=Path("delimiter_usage.json"),
-        help="Path to write temporary/intermediate JSON output (default: delimiter_usage.json).",
+        default=_DEFAULT_SCHEMA_HEADER,
+        help="Path to schema.hpp for G<group>:L<level> mapping (default: auto-detected include/ini/schema.hpp).",
     )
     parser.add_argument(
         "--report-out",
@@ -449,18 +783,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point for generating JSON and human-readable delimiter usage reports."""
+    """CLI entry point for generating the human-readable delimiter usage report."""
     args = _build_arg_parser().parse_args(argv)
-    data = analyze_corpus(args.corpus_dir, recursive=not args.no_recursive)
-
-    args.json_out.parent.mkdir(parents=True, exist_ok=True)
-    args.json_out.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    data = analyze_corpus(
+        args.corpus_dir,
+        recursive=not args.no_recursive,
+        schema_header=args.schema_header,
+    )
 
     readable = render_readable_report(data)
-    args.report_out.parent.mkdir(parents=True, exist_ok=True)
-    args.report_out.write_text(readable, encoding="utf-8")
-
-    # sys.stdout.write(readable)
+    _write_target_file(args.report_out, readable)
     return 0
 
 
