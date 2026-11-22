@@ -127,7 +127,7 @@ def test_structured_value_delimiters_parsing_and_recognition() -> None:
         "AddEmotion = OVERRIDE\nEnd\n",
         "CustomEmotion = OVERRIDE ExtraTag\nEnd\n",
         "Size = FCurve TopCurve\nEnd\n",
-        "Color FCurve\nEnd\n",
+        "Angle FCurve\nEnd\n",
     ):
         delims, start_lvl = ini.recognize_structure("snippet.inc", sample)
         assert start_lvl == 2
