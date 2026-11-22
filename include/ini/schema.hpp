@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,17 +25,29 @@ namespace lotm::ini {
     inline constexpr std::size_t MAX_RULE_TOKENS = 8;
 
     /**
+     * @brief Classifies whether a delimiter rule matches the opening class keyword(s)
+     *        or a structured RHS delimiter token after an arbitrary key.
+     */
+    enum class DelimiterKind : std::uint8_t {
+        ConstructClass,   ///< Matches `<delimiter> [=] <value...>`, e.g. "Object", "Draw ="
+        StructuredValue   ///< Matches `<key> [=] <delimiter> [<arg...>]`, e.g. "= FCurve", "= OVERRIDE"
+    };
+
+    /**
      * @brief Pre-tokenized delimiter rule isomorphic to a constexpr table entry.
      *
-     * '=' characters in a rule specification are treated as optional separator tokens
-     * during matching so both 'Draw = Foo' and 'Draw Foo' match, while `expects_equals`
-     * records whether '=' is canonically expected for style warnings and `enforce_equals`.
+     * Trailing or infix '=' in a `ConstructClass` rule (e.g. "Draw =") and leading '=' in a
+     * `StructuredValue` rule (e.g. "= FCurve") are treated as optional separator tokens during
+     * matching, while `expects_equals` and `equals_after_word` record the canonical '=' position
+     * for style warnings and `FormatOptions::enforce_equals`.
      */
     struct DelimiterRule {
         std::string_view raw{};
         std::array<std::string_view, MAX_RULE_TOKENS> match_tokens{};
         std::size_t token_count{ 0 };
         std::size_t word_count{ 0 };
+        std::size_t equals_after_word{ 0 };
+        DelimiterKind kind{ DelimiterKind::ConstructClass };
         bool expects_equals{ false };
 
         [[nodiscard]] constexpr std::span<const std::string_view> tokens() const noexcept {
@@ -48,6 +61,41 @@ namespace lotm::ini {
 
         [[nodiscard]] constexpr bool is_delim_space(char c) noexcept {
             return lotm::core::is_ascii_space(c);
+        }
+
+        /**
+         * @brief Validates whether the leading token of a line can act as the `<key>`
+         *        of a `StructuredValue` delimiter (`<key> [=] <delimiter>`).
+         */
+        [[nodiscard]] constexpr bool is_valid_structured_key(std::string_view key) noexcept {
+            if (key.empty() || key == "=" || key == ":") {
+                return false;
+            }
+            const char first = key.front();
+            if (first == '#' || first == '"' || first == ';' ||
+                (first == '/' && key.size() >= 2 && key[1] == '/')) {
+                return false;
+            }
+            if (iequals_ascii(key, "end") ||
+                iequals_ascii(key, "beginscript") ||
+                iequals_ascii(key, "endscript")) {
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * @brief Strict weak ordering prioritizing `ConstructClass` rules over `StructuredValue`
+         *        rules, and descending matched token count within each kind.
+         */
+        [[nodiscard]] constexpr bool rule_precedes(
+            const DelimiterRule& a,
+            const DelimiterRule& b
+        ) noexcept {
+            if (a.kind != b.kind) {
+                return a.kind == DelimiterKind::ConstructClass;
+            }
+            return a.token_count > b.token_count;
         }
 
     } // namespace detail
@@ -73,7 +121,15 @@ namespace lotm::ini {
             }
 
             if (delim[pos] == '=') {
-                rule.expects_equals = true;
+                if (rule.token_count == 0 && !rule.expects_equals) {
+                    rule.kind = DelimiterKind::StructuredValue;
+                    rule.expects_equals = true;
+                    rule.equals_after_word = 1;
+                }
+                else if (!rule.expects_equals) {
+                    rule.expects_equals = true;
+                    rule.equals_after_word = rule.word_count;
+                }
                 ++pos;
             }
             else if (delim[pos] == ':') {
@@ -98,7 +154,7 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Compiles and stably sorts an array of raw delimiter strings at compile time by descending token count.
+     * @brief Compiles and stably sorts an array of raw delimiter strings at compile time by rule kind and descending token count.
      */
     template <std::size_t N>
     [[nodiscard]] constexpr std::array<DelimiterRule, N> compile_static_rules(
@@ -111,7 +167,7 @@ namespace lotm::ini {
         for (std::size_t i = 1; i < N; ++i) {
             const DelimiterRule key = rules[i];
             std::size_t j = i;
-            while (j > 0 && rules[j - 1].token_count < key.token_count) {
+            while (j > 0 && detail::rule_precedes(key, rules[j - 1])) {
                 rules[j] = rules[j - 1];
                 --j;
             }
@@ -121,7 +177,7 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Compiles and stably sorts a dynamic list of delimiter strings by descending token count.
+     * @brief Compiles and stably sorts a dynamic list of delimiter strings by rule kind and descending token count.
      *
      * Note: The strings in `delimiter_list` must outlive the returned vector of `DelimiterRule` objects.
      */
@@ -136,32 +192,50 @@ namespace lotm::ini {
                 rules.push_back(rule);
             }
         }
-        std::ranges::stable_sort(rules, [](const DelimiterRule& a, const DelimiterRule& b) {
-            return a.token_count > b.token_count;
-            });
+        std::ranges::stable_sort(rules, detail::rule_precedes);
         return rules;
     }
 
     /**
      * @brief Matches a tokenized line against pre-compiled delimiter rules without allocation.
      *
-     * Optional '=' separators in the input line are skipped during token comparison so rules
-     * match both with and without '=' present.
+     * Optional '=' separators in the input line are skipped during token comparison so both
+     * `ConstructClass` and `StructuredValue` rules match with or without '=' present.
      */
     [[nodiscard]] constexpr const DelimiterRule* match_delimiter_rule(
         std::span<const std::string_view> line_tokens,
         std::span<const DelimiterRule> rules
     ) noexcept {
         const std::size_t token_count = line_tokens.size();
+        if (token_count == 0) {
+            return nullptr;
+        }
+
+        const bool valid_structured_key = detail::is_valid_structured_key(line_tokens[0]);
+
         for (const auto& rule : rules) {
             const std::size_t k = rule.token_count;
             if (k == 0) {
                 continue;
             }
-            std::size_t rule_idx = 0;
+
             std::size_t line_idx = 0;
-            while (rule_idx < k && line_idx < token_count) {
+            if (rule.kind == DelimiterKind::StructuredValue) {
+                if (!valid_structured_key || token_count < k + 1) {
+                    continue;
+                }
+                line_idx = 1;
                 if (line_tokens[line_idx] == "=") {
+                    ++line_idx;
+                }
+                if (token_count - line_idx < k) {
+                    continue;
+                }
+            }
+
+            std::size_t rule_idx = 0;
+            while (rule_idx < k && line_idx < token_count) {
+                if (rule_idx > 0 && line_tokens[line_idx] == "=") {
                     ++line_idx;
                     continue;
                 }
@@ -205,7 +279,7 @@ namespace lotm::ini {
             "GlowEffect",  // 1 occurance - specific to ini/environment.ini
             "RingEffect",  // 1 occurance - specific to ini/environment.ini
             "FireEffect",  // 1 occurance - specific to ini/environment.ini
-            "CloudEffect",  // specific to ini/environment.ini
+            "CloudEffect",  // 1 occurance - specific to ini/environment.ini
             "ShadowMap",  // specific to ini/environment.ini
             "Fire",  // specific to ini/fire.ini
             "FontDefaultSettings",  // specific to ini/fontsettings.ini
@@ -378,7 +452,8 @@ namespace lotm::ini {
             "GridDecalTemplate",  // 1 occurance - specific to ini/object/system/system.ini
             "MeleeBehavior =",  // multiple. Shadows L2 in Stance group
             "Behavior =",  //shadows L1, but is on L2 in ini/default/object.ini, ini/object/civilian/civilianunit.ini, ini/object/createahero/createahero.ini
-            "AddEmotion = OVERRIDE"  // multiple
+            "= OVERRIDE",  // multiple - structured value delimiter (only: AddEmotion = OVERRIDE)
+            "= FCurve"  // specific to ini/object/system/system.ini - structured value delimiter (among others: Angle = FCurve)
             });
         inline constexpr auto G4_L3 = std::to_array<std::string_view>({
             "Animation =",  // standard object - shadows single level delimiter
@@ -458,7 +533,7 @@ namespace lotm::ini {
             "NewEvaEvent",
             "MiscEvaData"
             });
-        inline constexpr auto G8_L1 = std::to_array<std::string_view>({ 
+        inline constexpr auto G8_L1 = std::to_array<std::string_view>({
             "SideSound"
             });
         inline constexpr auto G8_L0_RULES = compile_static_rules(G8_L0);
