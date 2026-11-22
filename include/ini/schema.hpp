@@ -214,13 +214,8 @@ namespace lotm::ini {
             "StaticGameLOD =",  // specific to ini/gamelod.ini
             "DynamicGameLOD",  // specific to ini/gamelod.ini
             "AudioLOD =",  // specific to ini/gamelod.ini
-            "HouseColor",  // specific to ini/housecolor.ini
-            // "LargeGroupAudioUnusedKnownKeys",  // 1 occurance - specific to ini/largegroupaudio.ini -> G14
+            "HouseColor",  // specific to ini/housecolor.in
             "LightPointLevel",  // 1 occurance - specific to ini/lightpoints.ini
-            // "LivingWorldSound",  // 1 occurance - specific to ini/livingworld.ini -> LivingWorld group
-            // "LivingWorldObject",  // specific to ini/livingworld.ini -> LivingWorld group
-            // "LivingWorldAnimObject",  // specific to ini/livingworld.ini, ini/livingworldteststructures.ini -> LivingWorld group
-            // "LivingWorldAITemplate",  // 1 occurance - specific to ini/livingworldaitemplate.ini -> LivingWorld group
             "AutoResolveArmor",  // shadowed by L1 in Object group. specific to ini/livingworldautoresolvearmor.ini
             "AutoResolveBody",  // specific to ini/livingworldautoresolvebody.ini
             "AutoResolveCombatChain",  // specific to ini/livingworldautoresolvecombatchain.ini
@@ -265,7 +260,6 @@ namespace lotm::ini {
             "AIBase",  // multiple
             "AIDozerAssignment",  // specific to ini/default/skirmishaidata.ini
             "LoadSubsystem",  // specific to ini/default/subsystemlegend.ini, ini/default/subsystemlegendexpansion1.ini
-            //"SpawnArmy",  // L2 due to INC inclusion -> RegionCampain
             "Credits",  // supposed to be in ini/credits.ini
             "AptButtonTooltipMap"  // 1 occurance specific to ini/aptbuttontooltipmap.ini
             });
@@ -320,7 +314,6 @@ namespace lotm::ini {
             "ChildObject",  // standard object
             "ObjectReskin",  // standard object
             "CrateData",  // specific to ini/crate.ini, ini/default/crate.ini
-            //"FormationAssistant",  // 1 occurance - specific to ini/formationassistant.ini -> G11
             "FXParticleSystem",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
             "FXList"  // specific to ini/fxlist.ini, ini/object/modcinematic/cinematicobjects.ini
             });
@@ -343,9 +336,6 @@ namespace lotm::ini {
             "InheritableModule",  // specific to ini/default/object.ini
             "FormationPreviewDecal",  // few
             "FormationPreviewItemDecal",  // few
-            //"UnitDefinition",  // specific to ini/formationassistant.ini -> G11
-            //"FormationTemplate",  // specific to ini/formationassistant.ini -> G11
-            //"FormationSelection",  // specific to ini/formationassistant.ini -> G11
             "Alpha =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
             "Update =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
             "Physics =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
@@ -388,15 +378,10 @@ namespace lotm::ini {
             "GridDecalTemplate",  // 1 occurance - specific to ini/object/system/system.ini
             "MeleeBehavior =",  // multiple. Shadows L2 in Stance group
             "Behavior =",  //shadows L1, but is on L2 in ini/default/object.ini, ini/object/civilian/civilianunit.ini, ini/object/createahero/createahero.ini
-            // "Body =",  deprecated since ReplaceModule
-            //"ClientBehavior =",  deprecated since ReplaceModule
-            //"Rows",  // specific to ini/formationassistant.ini -> G11
             "AddEmotion = OVERRIDE"  // multiple
             });
         inline constexpr auto G4_L3 = std::to_array<std::string_view>({
             "Animation =",  // standard object - shadows single level delimiter
-            // "BeginScript",  // -> now a hardcoded node
-            //"MeleeBehavior", deprecated
             "UnitSpecificSounds"  // few. Shadowed by L1 and crowdresonse L2
             });
         inline constexpr auto G4_L0_RULES = compile_static_rules(G4_L0);
@@ -906,11 +891,8 @@ namespace lotm::ini {
         "MSG",
         "GUI",
         "APT",
-        // "Apt",  // case-incensive duplicate
         "URL",
         "TOOLTIP",
-        // "ToolTip",  // case-incensive duplicate
-        // "Tooltip",  // case-incensive duplicate
         "MOTD",
         "ERROR",
         "Buddy",
@@ -919,7 +901,6 @@ namespace lotm::ini {
         "FtpError",
         "WOL",
         "CHAT",
-        // "Chat",  // case-incensive duplicate
         "LAN",
         "Network",
         "INI",
@@ -929,19 +910,14 @@ namespace lotm::ini {
         "CAMPAIGN",
         "DOZER",
         "UPGRADE",
-        // "Upgrade",  // case-incensive duplicate
         "Mouse",
         "SCRIPT",
         "SCIENCE",
         "CONTROLBAR",
-        // "CONTROLBar",  // case-incensive duplicate
-        // "Controlbar",  // case-incensive duplicate
         "RADAR",
         "OBJECT",
-        // "Object",  // case-incensive duplicate
         "CampaignName",
         "MAP",
-        // "Map",  // case-incensive duplicate
         "DIALOGEVENT",
         "Audio",
         "LABEL",
@@ -949,7 +925,6 @@ namespace lotm::ini {
         "ThingTemplate",
         "CREDITS",
         "STAT",
-        // "Stat",  // case-incensive duplicate
         "LW",
         "LWScenario",
         "LWA",
