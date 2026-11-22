@@ -21,23 +21,6 @@ namespace lotm::ini {
 
     namespace {
 
-        [[nodiscard]] std::vector<std::vector<std::string>> materialize_delimiter_group(
-            std::span<const std::span<const std::string_view>> group
-        ) {
-            std::vector<std::vector<std::string>> result;
-            result.reserve(group.size() + 1);
-            for (const auto& level : group) {
-                std::vector<std::string> level_vec;
-                level_vec.reserve(level.size());
-                for (const auto kw : level) {
-                    level_vec.emplace_back(kw);
-                }
-                result.push_back(std::move(level_vec));
-            }
-            result.emplace_back(); // Empty tail level
-            return result;
-        }
-
         [[nodiscard]] bool has_expected_equals(
             std::span<const std::string_view> line_tokens,
             const DelimiterRule& rule
@@ -62,12 +45,12 @@ namespace lotm::ini {
             return false;
         }
 
-        [[nodiscard]] std::pair<std::vector<std::vector<std::string>>, int> recognize_structure_from_utf8(
+        [[nodiscard]] std::pair<std::optional<DelimiterGroup>, int> recognize_structure_from_utf8(
             std::string_view file_path,
             std::string_view content_view
         ) {
             const bool is_ini = detail::ends_with_ci(file_path, ".ini");
-            std::pair<std::vector<std::vector<std::string>>, int> matched_result{ {}, 0 };
+            std::pair<std::optional<DelimiterGroup>, int> matched_result{ std::nullopt, 0 };
             LexedLine lexed;
 
             for_each_line_view(content_view, [&](std::string_view raw_line, std::size_t) -> bool {
@@ -76,15 +59,15 @@ namespace lotm::ini {
                     return true;
                 }
 
-                for (std::size_t group_idx = 0; group_idx < INI_DELIMITER_RULES.size(); ++group_idx) {
-                    const auto& group_rules = INI_DELIMITER_RULES[group_idx];
+                for (std::size_t group_idx = 0; group_idx < INI_DELIMITER_GROUPS.size(); ++group_idx) {
+                    const auto group_rules = INI_DELIMITER_GROUPS[group_idx];
                     for (std::size_t level_idx = 0; level_idx < group_rules.size(); ++level_idx) {
                         if (is_ini && level_idx > 0) {
                             break;
                         }
                         if (match_delimiter_rule(lexed.line_tokens, group_rules[level_idx]) != nullptr) {
                             matched_result = {
-                                materialize_delimiter_group(INI_DELIMITERS[group_idx]),
+                                DelimiterGroup::from_builtin_unchecked(group_idx),
                                 static_cast<int>(level_idx)
                             };
                             return false; // Stop iterating lines
@@ -99,17 +82,12 @@ namespace lotm::ini {
 
     } // namespace
 
-    std::pair<std::vector<std::vector<std::string>>, int> recognize_structure(
+    std::pair<std::optional<DelimiterGroup>, int> recognize_structure(
         std::string_view file_path,
         std::optional<std::string_view> file_content
     ) {
         if (detail::ends_with_ci(file_path, ".str")) {
-            std::vector<std::string> str_delims;
-            str_delims.reserve(STR_DELIMITERS.size());
-            for (const auto kw : STR_DELIMITERS) {
-                str_delims.emplace_back(kw);
-            }
-            return { { std::move(str_delims), std::vector<std::string>{} }, 0 };
+            return { DelimiterGroup::from_str_schema(), 0 };
         }
 
         if (detail::ends_with_ci(file_path, ".ini") || detail::ends_with_ci(file_path, ".inc")) {
@@ -127,7 +105,7 @@ namespace lotm::ini {
             return recognize_structure_from_utf8(file_path, content_view);
         }
 
-        return { {}, 0 };
+        return { std::nullopt, 0 };
     }
 
     ConstructFile::ConstructFile(
@@ -199,7 +177,7 @@ namespace lotm::ini {
             ConstructFile& self;
             ~TransientStateGuard() noexcept {
                 self.context_stack_.clear();
-                self.active_rules_.clear();
+                self.user_supplied_delimiters_ = false;
             }
         } state_guard{ *this };
 
@@ -208,18 +186,25 @@ namespace lotm::ini {
         warnings.clear();
         context_stack_.clear();
         context_stack_.emplace_back(this);
+        user_supplied_delimiters_ = false;
 
         if (detail::ends_with_ci(name, ".str")) {
             StrDocument str_doc = StrParser::parse_file(name, strict, content_view);
 
             if (!preserve_metadata || delimiters.empty()) {
-                std::vector<std::string> str_delims;
-                str_delims.reserve(STR_DELIMITERS.size());
-                for (const auto kw : STR_DELIMITERS) {
-                    str_delims.emplace_back(kw);
-                }
-                delimiters = { std::move(str_delims), std::vector<std::string>{} };
+                delimiters.clear();
+                delimiters.push_back(DelimiterGroup::from_str_schema());
+                active_group = 0;
                 start_level = 0;
+            }
+            else if (!active_group.has_value()) {
+                active_group = 0;
+            }
+            else if (*active_group >= delimiters.size()) {
+                throw IniParseError(
+                    "Invalid active_group index (" + std::to_string(*active_group) +
+                    ") for delimiters list of size " + std::to_string(delimiters.size()) + "."
+                );
             }
 
             items.reserve(str_doc.entries.size());
@@ -238,19 +223,35 @@ namespace lotm::ini {
             return;
         }
 
-        if (!preserve_metadata || delimiters.empty()) {
-            auto [recognized_delims, recognized_start] = recognize_structure_from_utf8(name, content_view);
-            delimiters = std::move(recognized_delims);
-            if (!preserve_metadata || !delimiters.empty()) {
+        if (preserve_metadata && !delimiters.empty()) {
+            if (start_level < 0) {
+                throw IniParseError("start_level cannot be negative.");
+            }
+            if (!active_group.has_value()) {
+                active_group = 0;
+            }
+            else if (*active_group >= delimiters.size()) {
+                throw IniParseError(
+                    "Invalid active_group index (" + std::to_string(*active_group) +
+                    ") for delimiters list of size " + std::to_string(delimiters.size()) + "."
+                );
+            }
+            user_supplied_delimiters_ = true;
+        }
+        else {
+            delimiters.clear();
+            active_group.reset();
+            auto [recognized_group, recognized_start] = recognize_structure_from_utf8(name, content_view);
+            if (recognized_group.has_value()) {
+                delimiters.push_back(std::move(*recognized_group));
+                active_group = 0;
                 start_level = recognized_start;
+            }
+            else if (!preserve_metadata) {
+                start_level = 0;
             }
         }
 
-        active_rules_.clear();
-        active_rules_.reserve(delimiters.size());
-        for (const auto& level : delimiters) {
-            active_rules_.push_back(compile_delimiter_rules(level));
-        }
         current_level = start_level;
 
         std::string last_comment;
@@ -383,23 +384,39 @@ namespace lotm::ini {
             return;
         }
 
-        // At base level, check if the line starts a block from a different schema group
+        // At base level, check other groups in `delimiters` first, then built-in groups (unless user-supplied)
         if (current_level == start_level && !is_ini_end(lexed.words[0]) && !lexed.words[0].starts_with('#')) {
             const auto base_lookup_lvl = static_cast<std::size_t>(get_lookup_level());
-            for (std::size_t group_idx = 0; group_idx < INI_DELIMITER_RULES.size(); ++group_idx) {
-                const auto& group_rules = INI_DELIMITER_RULES[group_idx];
-                if (base_lookup_lvl < group_rules.size() &&
-                    match_delimiter_rule(lexed.line_tokens, group_rules[base_lookup_lvl]) != nullptr) {
-                    delimiters = materialize_delimiter_group(INI_DELIMITERS[group_idx]);
-                    active_rules_.clear();
-                    active_rules_.reserve(delimiters.size());
-                    for (const auto& level : delimiters) {
-                        active_rules_.push_back(compile_delimiter_rules(level));
-                    }
-                    if (handle_block_start(lexed.words, lexed.line_tokens, lexed.comment, line_num, last_comment)) {
-                        return;
+            bool switched = false;
+
+            for (std::size_t idx = 0; idx < delimiters.size(); ++idx) {
+                if (active_group.has_value() && idx == *active_group) {
+                    continue;
+                }
+                const DelimiterGroup& candidate = delimiters[idx];
+                if (base_lookup_lvl < candidate.size() &&
+                    match_delimiter_rule(lexed.line_tokens, candidate[base_lookup_lvl]) != nullptr) {
+                    active_group = idx;
+                    switched = true;
+                    break;
+                }
+            }
+
+            if (!switched && !user_supplied_delimiters_) {
+                for (std::size_t group_idx = 0; group_idx < INI_DELIMITER_GROUPS.size(); ++group_idx) {
+                    const auto group_rules = INI_DELIMITER_GROUPS[group_idx];
+                    if (base_lookup_lvl < group_rules.size() &&
+                        match_delimiter_rule(lexed.line_tokens, group_rules[base_lookup_lvl]) != nullptr) {
+                        delimiters.push_back(DelimiterGroup::from_builtin_unchecked(group_idx));
+                        active_group = delimiters.size() - 1;
+                        switched = true;
+                        break;
                     }
                 }
+            }
+
+            if (switched && handle_block_start(lexed.words, lexed.line_tokens, lexed.comment, line_num, last_comment)) {
+                return;
             }
         }
 
@@ -433,12 +450,17 @@ namespace lotm::ini {
         std::size_t line_num,
         std::string& last_comment
     ) {
-        const auto lookup_level = static_cast<std::size_t>(get_lookup_level());
-        if (lookup_level >= active_rules_.size()) {
+        if (!active_group.has_value() || *active_group >= delimiters.size()) {
             return false;
         }
 
-        const DelimiterRule* matched_rule = match_delimiter_rule(line_tokens, active_rules_[lookup_level]);
+        const auto lookup_level = static_cast<std::size_t>(get_lookup_level());
+        const DelimiterGroup& current_group = delimiters[*active_group];
+        if (lookup_level >= current_group.size()) {
+            return false;
+        }
+
+        const DelimiterRule* matched_rule = match_delimiter_rule(line_tokens, current_group[lookup_level]);
         if (matched_rule == nullptr) {
             return false;
         }

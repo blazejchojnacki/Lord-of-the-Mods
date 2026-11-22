@@ -26,6 +26,11 @@
 
 namespace lotm::ini {
 
+    static_assert(
+        MAX_DELIMITER_LEN == SAGE_MAX_BLOCK_NAME_LEN,
+        "MAX_DELIMITER_LEN must stay synchronized with SAGE_MAX_BLOCK_NAME_LEN."
+        );
+
     /**
      * @brief Iteratively serializes a sequence of non-owning node references without call-stack recursion.
      */
@@ -37,9 +42,9 @@ namespace lotm::ini {
     );
 
     /**
-     * @brief Recognizes the delimiter hierarchy and starting nesting depth of a SAGE .ini, .inc, or .str file.
+     * @brief Recognizes the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file.
      */
-    [[nodiscard]] std::pair<std::vector<std::vector<std::string>>, int> recognize_structure(
+    [[nodiscard]] std::pair<std::optional<DelimiterGroup>, int> recognize_structure(
         std::string_view file_path,
         std::optional<std::string_view> file_content = std::nullopt
     );
@@ -73,7 +78,8 @@ namespace lotm::ini {
     class ConstructFile : public SequenceMixin<ConstructFile, RootItem> {
     public:
         std::string name{};
-        std::vector<std::vector<std::string>> delimiters{};
+        std::vector<DelimiterGroup> delimiters{};
+        std::optional<std::size_t> active_group{};
         int start_level{ 0 };
         bool strict{ false };
         std::optional<std::string> file_content{};
@@ -152,8 +158,8 @@ namespace lotm::ini {
     private:
         using ContextPtr = std::variant<ConstructFile*, ConstructLevel*, ScriptNode*>;
 
-        std::vector<std::vector<DelimiterRule>> active_rules_{};
         std::vector<ContextPtr> context_stack_{};
+        bool user_supplied_delimiters_{ false };
 
         void construct_from_utf8_view(std::string_view content_view, bool preserve_metadata = false);
         [[nodiscard]] int get_lookup_level() const noexcept;
@@ -191,7 +197,7 @@ namespace lotm::ini {
     /**
      * @brief Loads and normalizes a structured (.ini, .inc, .str) or raw (.txt) file.
      */
-    [[nodiscard]] std::pair<std::string, std::vector<std::vector<std::string>>> load_file(
+    [[nodiscard]] std::pair<std::string, std::vector<DelimiterGroup>> load_file(
         std::string_view full_path
     );
 
