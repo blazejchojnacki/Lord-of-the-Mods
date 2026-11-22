@@ -32,8 +32,7 @@ from lotm.ini import (
 
 _WS_RE = re.compile(r"\s+")
 _EQUALS_TOKEN_RE = re.compile(r"\s*=\s*")
-_OVERRIDE_EXPR_RE = re.compile(r"^.+(?:\s*=\s*|\s+)override$", re.IGNORECASE)
-_FCURVE_CLASS_RE = re.compile(r"^.+\s*=\s*$")
+_LEADING_EQUALS_RE = re.compile(r"^=\s*(.+)$")
 _GROUP_HEADER_COMMENT_RE = re.compile(r"//\s*Group\s+(\d+)(?:\s*-\s*(.+))?$")
 _GROUP_LEVEL_ARRAY_RE = re.compile(
     r"inline\s+constexpr\s+auto\s+G(\d+)_L(\d+)\s*=\s*std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*;",
@@ -64,6 +63,15 @@ class SchemaLocation:
     level_idx: int
     label: str
     group_title: str = ""
+
+
+@dataclass(frozen=True)
+class SchemaCatalog:
+    """Parsed `ConstructClass` and `StructuredValue` delimiter tables from `schema.hpp`."""
+
+    class_lookup: dict[str, list[SchemaLocation]]
+    structured_value_lookup: dict[str, tuple[str, list[SchemaLocation]]]
+    group_titles: dict[int, str]
 
 
 @dataclass
@@ -107,7 +115,7 @@ class DelimiterStats:
     Attributes
     ----------
     delimiter : str
-        Case-sensitive delimiter string (e.g., ``"Object"``, ``"Draw"``, ``"<key> = FCurve"``).
+        Case-sensitive delimiter string (e.g., ``"Object"``, ``"Draw"``, ``"= FCurve"``).
     source_kind : str
         Source table family (``"INI"`` or ``"STR"``).
     schema_location : SchemaLocation | None
@@ -230,12 +238,12 @@ def _extract_group_titles(raw_hpp: str) -> dict[int, str]:
     return titles
 
 
-def _build_schema_lookup_from_header(
+def _build_schema_catalog_from_header(
     schema_header: Path = _DEFAULT_SCHEMA_HEADER,
-) -> tuple[dict[str, list[SchemaLocation]], dict[int, str]]:
+) -> SchemaCatalog:
     """
-    Build a case-insensitive lookup table mapping active `G<g>_L<l>` delimiters from
-    `schema.hpp` to their `SchemaLocation` entries in declaration order.
+    Build lookup tables mapping active `G<g>_L<l>` `ConstructClass` and `StructuredValue`
+    delimiters from `schema.hpp` to their `SchemaLocation` entries in declaration order.
     """
     header_path = Path(schema_header)
     if not header_path.is_file():
@@ -249,7 +257,10 @@ def _build_schema_lookup_from_header(
     group_titles = _extract_group_titles(raw_hpp)
     cleaned_hpp = _strip_line_comments_outside_quotes(raw_hpp)
 
-    lookup: dict[str, list[SchemaLocation]] = defaultdict(list)
+    class_lookup: dict[str, list[SchemaLocation]] = defaultdict(list)
+    sv_locs: dict[str, list[SchemaLocation]] = defaultdict(list)
+    sv_canonical: dict[str, str] = {}
+
     entries: list[tuple[int, int, str]] = []
     for match in _GROUP_LEVEL_ARRAY_RE.finditer(cleaned_hpp):
         group_idx = int(match.group(1))
@@ -261,132 +272,119 @@ def _build_schema_lookup_from_header(
 
     entries.sort(key=lambda item: (item[0], item[1]))
     for group_idx, level_idx, raw_token in entries:
+        title = group_titles.get(group_idx, f"Group {group_idx}")
+        loc = SchemaLocation(
+            group_idx=group_idx,
+            level_idx=level_idx,
+            label=f"G{group_idx}:L{level_idx}",
+            group_title=title,
+        )
+
+        norm_token = _normalize_equals_spacing(raw_token)
+        leading_eq_match = _LEADING_EQUALS_RE.match(norm_token)
+        if leading_eq_match:
+            rhs_canon = leading_eq_match.group(1).strip()
+            rhs_ci = rhs_canon.lower()
+            if rhs_ci:
+                sv_canonical.setdefault(rhs_ci, f"= {rhs_canon}")
+                if loc not in sv_locs[rhs_ci]:
+                    sv_locs[rhs_ci].append(loc)
+            continue
+
         base_ci = _strip_trailing_equals_token(raw_token).lower()
-        if base_ci:
-            title = group_titles.get(group_idx, f"Group {group_idx}")
-            loc = SchemaLocation(
-                group_idx=group_idx,
-                level_idx=level_idx,
-                label=f"G{group_idx}:L{level_idx}",
-                group_title=title,
-            )
-            if loc not in lookup[base_ci]:
-                lookup[base_ci].append(loc)
+        if base_ci and loc not in class_lookup[base_ci]:
+            class_lookup[base_ci].append(loc)
 
-    return lookup, group_titles
-
-
-def _is_fcurve_block(block: ConstructLevel) -> bool:
-    """Return True if `block` represents `<key> = FCurve` intercepted by `ini_parser.cpp`."""
-    if block.name.strip().lower() == "fcurve":
-        return True
-    raw_cls = _normalize_equals_spacing(block._class)
-    return bool(_FCURVE_CLASS_RE.match(raw_cls) and block.name.strip().lower() == "fcurve")
+    structured_value_lookup = {
+        rhs_ci: (sv_canonical[rhs_ci], locs) for rhs_ci, locs in sv_locs.items()
+    }
+    return SchemaCatalog(
+        class_lookup=dict(class_lookup),
+        structured_value_lookup=structured_value_lookup,
+        group_titles=group_titles,
+    )
 
 
-def _is_override_block(block: ConstructLevel) -> bool:
-    """
-    Return True if `block` matches `<key> = OVERRIDE` (or `<key> OVERRIDE` when `=` was omitted),
-    such as `AddEmotion = OVERRIDE` where `ConstructLevel._class` is `"AddEmotion OVERRIDE"` or
-    `"AddEmotion = OVERRIDE"`.
-    """
-    raw_cls = _normalize_equals_spacing(block._class)
-    canon_cls = _normalize_equals_spacing(block.canonical_class)
-    if _OVERRIDE_EXPR_RE.match(raw_cls) or _OVERRIDE_EXPR_RE.match(canon_cls):
-        return True
-    if _FCURVE_CLASS_RE.match(raw_cls) and (
-        block.name.strip().lower() == "override"
-        or block.identifier.strip().lower() == "override"
-    ):
-        return True
-    return False
+def _pick_preferred_location(
+    candidates: list[SchemaLocation] | None,
+    effective_level: int,
+) -> SchemaLocation | None:
+    """Return the first `SchemaLocation` matching `effective_level`, or the first overall match."""
+    if not candidates:
+        return None
+    for loc in candidates:
+        if loc.level_idx == effective_level:
+            return loc
+    return candidates[0]
 
 
-def _canonical_delimiter_and_equals(
-    block: ConstructLevel,
-    group_titles: dict[int, str],
-) -> tuple[str, bool, SchemaLocation | None]:
-    """
-    Return `(case_sensitive_delimiter, has_equals, special_schema_loc)` for a `ConstructLevel`.
-
-    Handles:
-    - `<key> = FCurve` blocks as a single `<key> = FCurve` delimiter with `has_equals=True`.
-    - `<key> = OVERRIDE` blocks as a single `<key> = OVERRIDE` delimiter mapped to `G4:L2`.
-    - Standard single-delimiter blocks with case preserved and trailing `'='` extracted as `has_equals`.
-    """
-    if _is_fcurve_block(block):
-        return (
-            "<key> = FCurve",
-            True,
-            SchemaLocation(
-                group_idx=9_000,
-                level_idx=2,
-                label="FCurve:L2",
-                group_title="Dynamic Rules (FCurve)",
-            ),
-        )
-
-    if _is_override_block(block):
-        has_equals = not block.missing_equals
-        return (
-            "<key> = OVERRIDE",
-            has_equals,
-            SchemaLocation(
-                group_idx=4,
-                level_idx=2,
-                label="G4:L2",
-                group_title=group_titles.get(4, "Group 4"),
-            ),
-        )
-
+def _extract_class_delimiter_and_equals(block: ConstructLevel) -> tuple[str, bool]:
+    """Extract the case-preserved `ConstructClass` delimiter name and `=` presence."""
     raw_text = block._class.strip() if block._class.strip() else block.canonical_class.strip()
     norm = _normalize_equals_spacing(raw_text)
     if not norm:
-        return "", False, None
+        return "", False
 
     parts = norm.split(" ")
     had_trailing_eq = len(parts) >= 2 and parts[-1] == "="
     while parts and parts[-1] == "=":
         parts.pop()
-    base_delim = " ".join(parts).strip()
-    if not base_delim:
-        base_delim = norm
+    base_delim = " ".join(parts).strip() or norm
 
     has_equals = (not block.missing_equals) and had_trailing_eq
-    return base_delim, has_equals, None
+    return base_delim, has_equals
+
+
+def _canonical_delimiter_and_equals(
+    block: ConstructLevel,
+    catalog: SchemaCatalog,
+    effective_level: int,
+) -> tuple[str, bool, SchemaLocation | None]:
+    """
+    Return `(case_sensitive_delimiter, has_equals, matched_schema_loc)` for a `ConstructLevel`.
+
+    Evaluates `ConstructClass` matches at `effective_level` first so class delimiters
+    (such as `Alpha = FCurve` at `G4:L1`) take precedence over `StructuredValue` rules
+    (`= FCurve` / `= OVERRIDE` at `G4:L2`), matching C++ `match_delimiter_rule()`.
+    """
+    base_delim, class_has_equals = _extract_class_delimiter_and_equals(block)
+    if not base_delim:
+        return "", False, None
+
+    class_candidates = catalog.class_lookup.get(base_delim.lower())
+    if class_candidates:
+        for loc in class_candidates:
+            if loc.level_idx == effective_level:
+                return base_delim, class_has_equals, loc
+
+    sv_key = _collapse_ws(block.name).lower()
+    if sv_key and sv_key in catalog.structured_value_lookup:
+        sv_display, sv_candidates = catalog.structured_value_lookup[sv_key]
+        sv_loc = _pick_preferred_location(sv_candidates, effective_level)
+        return sv_display, (not block.missing_equals), sv_loc
+
+    fallback_loc = _pick_preferred_location(class_candidates, effective_level)
+    return base_delim, class_has_equals, fallback_loc
 
 
 def _format_variant_display(delimiter: str, has_equals: bool) -> str:
-    """Format a delimiter variant for human-readable output (e.g. `'Draw ='` or `'<key> = OVERRIDE'`)."""
-    if delimiter == "<key> = FCurve":
-        return "<key> = FCurve"
-    if delimiter == "<key> = OVERRIDE":
-        return "<key> = OVERRIDE" if has_equals else "<key> OVERRIDE"
+    """Format a delimiter variant for human-readable output (e.g. `'Draw ='` or `'= FCurve'`)."""
+    if delimiter.startswith("= "):
+        return delimiter if has_equals else f"{delimiter} (no =)"
     if has_equals:
         return f"{delimiter} ="
     return delimiter
 
 
-def _resolve_schema_location(
-    schema_lookup: dict[str, list[SchemaLocation]],
+def _resolve_fallback_location(
     doc: ConstructFile,
     case_sensitive_delim: str,
     effective_level: int,
 ) -> SchemaLocation | None:
-    """
-    Resolve the first matching `(group_idx, level_idx)` (`G<group>:L<level>`) for
-    `case_sensitive_delim`, preferring a match at `effective_level` when available.
-    """
+    """Resolve a `SchemaLocation` from `doc.delimiters` when a delimiter is unmapped in `schema.hpp`."""
     target_ci = _strip_trailing_equals_token(case_sensitive_delim).lower()
     if not target_ci:
         return None
-
-    candidates = schema_lookup.get(target_ci)
-    if candidates:
-        for loc in candidates:
-            if loc.level_idx == effective_level:
-                return loc
-        return candidates[0]
 
     first_match: SchemaLocation | None = None
     for lvl_idx, level_items in enumerate(doc.delimiters):
@@ -409,8 +407,7 @@ def _resolve_schema_location(
 def _collect_ini_or_inc_hits(
     doc: ConstructFile,
     file_label: str,
-    schema_lookup: dict[str, list[SchemaLocation]],
-    group_titles: dict[int, str],
+    catalog: SchemaCatalog,
     stats_map: dict[tuple[str, str], DelimiterStats],
     file_errors: list[str],
 ) -> None:
@@ -426,14 +423,14 @@ def _collect_ini_or_inc_hits(
                 continue
 
             effective_level = max(0, (base_level + depth_offset) - replace_module_shift)
-            delim_name, has_equals, special_loc = _canonical_delimiter_and_equals(
-                item, group_titles
+            delim_name, has_equals, resolved_loc = _canonical_delimiter_and_equals(
+                item, catalog, effective_level
             )
             if not delim_name:
                 continue
 
-            loc = special_loc or _resolve_schema_location(
-                schema_lookup, doc, delim_name, effective_level
+            loc = resolved_loc or _resolve_fallback_location(
+                doc, delim_name, effective_level
             )
             key = ("INI", delim_name)
 
@@ -574,7 +571,7 @@ def analyze_corpus(
         raise FileNotFoundError(f"Corpus directory not found: {root}")
 
     files = _iter_target_files(root, recursive=recursive)
-    schema_lookup, group_titles = _build_schema_lookup_from_header(Path(schema_header))
+    catalog = _build_schema_catalog_from_header(Path(schema_header))
     stats_map: dict[tuple[str, str], DelimiterStats] = {}
     file_records: list[dict[str, Any]] = []
     ext_counts: dict[str, int] = defaultdict(int)
@@ -600,8 +597,7 @@ def analyze_corpus(
                 _collect_ini_or_inc_hits(
                     ini_doc,
                     file_label,
-                    schema_lookup,
-                    group_titles,
+                    catalog,
                     stats_map,
                     file_errors,
                 )
@@ -725,7 +721,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
             v = variants[var_key]
             level_label = v.get("level", "L0")
             has_eq = bool(v.get("has_equals", False))
-            display_label = v.get("display_label") or _format_variant_display(name, has_equals)
+            display_label = v.get("display_label") or _format_variant_display(name, has_eq)
             count = v["count"]
             exceeded = v.get("distinct_file_cap_exceeded", False)
             sample_files = v.get("sample_files", [])
