@@ -35,7 +35,7 @@ The parser natively handles the eccentricities of the SAGE engine format:
 
 *   **Quote-Aware & URL-Aware Comments:** The lexer tracks double-quoted string literals (`"..."`). Semicolons (`;`) and double slashes (`//`) inside localized strings are safely ignored. Furthermore, it ignores `//` immediately preceded by a colon, ensuring unquoted URLs (like `http://` in `WebpageURL` blocks) are never accidentally truncated as comments.
 *   **Opaque Lua Scripts:** `BeginScript` blocks are intercepted natively. Inner lines are consumed as raw text until `EndScript` is encountered, completely eliminating collisions with Lua's own `end` keywords (a common issue in files like `watertextures.ini`).
-*   **Dynamic `FCurve` Interception:** Lines matching `<key> = FCurve` are dynamically promoted into proper `ConstructLevel` blocks, avoiding wildcard hacks in the core delimiter tables.
+*   **Structured-Value Delimiters (`<key> = <delimiter>`):** Schema entries prefixed with `=` (such as `"= OVERRIDE"` and `"= FCurve"` in `G4_L2`) compile at `constexpr` time into `StructuredValue` rules that open a `ConstructLevel` for any valid key on the left-hand side (`_class = "<key> ="`, `name = "<delimiter>"`) while giving explicit `ConstructClass` rules precedence.
 *   **Transparent Wrappers:** Tags like `ReplaceModule` shift the internal schema lookup depth by 1, allowing their inner contents (like `Body = ActiveBody`) to map cleanly to standard inner-block schemas.
 *   **Multi-Flag Block Headers:** Block headers with two or more trailing tokens (such as `AnimationState = MOVING SPECIAL_ONE DAMAGED`) are handled gracefully: the first token becomes the `name`, and the remaining tokens are joined into the `identifier`.
 *   **Closure Token Tolerance:** Safely maps `End`, `END`, and `end` to structural closure rules case-insensitively.
@@ -44,7 +44,7 @@ The parser natively handles the eccentricities of the SAGE engine format:
 
 To protect tools and end-users from malicious mod files (e.g., Zip-bombs, path traversal attacks, or memory exhaustion), the parser enforces strict hardware and engine boundaries:
 
-*   **Nesting Depth Guard (`MAX_INI_DEPTH = 16`):** Strictly enforces a maximum nesting limit across standard blocks, `FCurve` blocks, and `BeginScript` transitions. Exceeding this depth throws an `IniParseError` to block stack-exhaustion attacks.
+*   **Nesting Depth Guard (`MAX_INI_DEPTH = 16`):** Strictly enforces a maximum nesting limit across standard blocks, structured-value blocks, and `BeginScript` transitions. Exceeding this depth throws an `IniParseError` to block stack-exhaustion attacks.
 *   **Maximum File Size Guard (`MAX_INI_FILE_SIZE = 64 MiB`):** Prevents Out-Of-Memory (OOM) denial-of-service payloads when reading oversized files or memory buffers.
 *   **Virtual Chroot Sandboxing (`validate_include`):** Canonicalizes UTF-8 paths relative to the current file's directory or the virtual root (e.g., `data/ini`). It verifies containment within the virtual root, actively blocking Local File Inclusion (LFI) via path traversal (`../`).
 *   **Legacy 32-Bit Engine Buffer Limits:** Enforces `SAGE_MAX_BLOCK_NAME_LEN` (256 bytes) on block classes/names and `SAGE_MAX_IDENTIFIER_LEN` (512 bytes) on identifiers. This is enforced across C++ constructors, parser transitions, and Python property setters to prevent buffer overflows in the 32-bit SAGE executable.
