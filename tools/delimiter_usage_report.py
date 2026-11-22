@@ -37,7 +37,7 @@ _EQUALS_SUFFIX_RE = re.compile(r"\s*=\s*$")
 @dataclass
 class VariantStats:
     """
-    Usage statistics for a specific (case_variant, equals_variant) combination.
+    Usage statistics for a specific (level, case_variant, equals_variant) combination.
 
     Attributes
     ----------
@@ -81,7 +81,7 @@ class DelimiterStats:
     total_count : int
         Total level-opening occurrences across all variants.
     variants : dict[str, VariantStats]
-        Keyed by ``"<case_variant>|<equals_presence>"`` where ``equals_presence``
+        Keyed by ``"L<level>|<case_variant>|<equals_presence>"`` where ``equals_presence``
         is ``"with_equals"`` or ``"without_equals"``.
     """
 
@@ -90,10 +90,16 @@ class DelimiterStats:
     total_count: int = 0
     variants: dict[str, VariantStats] = field(default_factory=dict)
 
-    def record_hit(self, case_variant: str, has_equals: bool, file_label: str) -> None:
-        """Record a level-opening match for a case and '=' presence variant."""
+    def record_hit(
+        self,
+        level: int,
+        case_variant: str,
+        has_equals: bool,
+        file_label: str,
+    ) -> None:
+        """Record a level-opening match for a schema level, case variant, and '=' presence."""
         eq_label = "with_equals" if has_equals else "without_equals"
-        variant_key = f"{case_variant}|{eq_label}"
+        variant_key = f"L{level}|{case_variant}|{eq_label}"
         stats = self.variants.get(variant_key)
         if stats is None:
             stats = VariantStats()
@@ -105,8 +111,9 @@ class DelimiterStats:
         """Serialize delimiter statistics into a JSON-compatible dictionary."""
         formatted_variants: dict[str, dict[str, Any]] = {}
         for key in sorted(self.variants.keys()):
-            case_part, eq_part = key.split("|", 1)
+            lvl_part, case_part, eq_part = key.split("|", 2)
             entry = self.variants[key].to_dict()
+            entry["level"] = lvl_part
             entry["case_variant"] = case_part
             entry["equals_variant"] = eq_part
             formatted_variants[key] = entry
@@ -146,14 +153,19 @@ def _collect_ini_or_inc_hits(
     stats_map: dict[str, DelimiterStats],
     file_errors: list[str],
 ) -> None:
-    """Walk a parsed `.ini` or `.inc` AST, tracking `ReplaceModule` shifts and `start_level`."""
+    """Walk a parsed `.ini` or `.inc` AST, tracking `start_level` and `ReplaceModule` shifts."""
     for err in doc.errors:
         file_errors.append(err)
 
-    def _walk(items: Any, replace_module_shift: int) -> None:
+    base_level = max(0, doc.start_level)
+
+    def _walk(items: Any, depth_offset: int, replace_module_shift: int) -> None:
         for item in items:
             if not isinstance(item, ConstructLevel):
                 continue
+
+            # Mirror ConstructFile::get_lookup_level(): max(0, current_level - shift).
+            effective_level = max(0, (base_level + depth_offset) - replace_module_shift)
 
             case_variant, has_equals = _extract_case_variant(item)
             norm_key = _normalize_token_key(case_variant)
@@ -163,19 +175,19 @@ def _collect_ini_or_inc_hits(
                 stat = DelimiterStats(delimiter=case_variant, source_kind="INI")
                 stats_map[norm_key] = stat
             stat.record_hit(
+                level=effective_level,
                 case_variant=case_variant,
                 has_equals=has_equals,
                 file_label=file_label,
             )
 
-            # Mirror ConstructFile::get_lookup_level() shift for ReplaceModule blocks.
             next_shift = replace_module_shift
             if norm_key == "replacemodule":
                 next_shift += 1
 
-            _walk(item.items, next_shift)
+            _walk(item.items, depth_offset + 1, next_shift)
 
-    _walk(doc.items, 0)
+    _walk(doc.items, 0, 0)
 
 
 def _collect_str_hits(
@@ -202,6 +214,7 @@ def _collect_str_hits(
             stat = DelimiterStats(delimiter=cleaned, source_kind="STR")
             stats_map[norm_key] = stat
         stat.record_hit(
+            level=0,
             case_variant=cleaned,
             has_equals=has_equals,
             file_label=file_label,
@@ -326,8 +339,8 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
     Returns
     -------
     str
-        Formatted Markdown report showing per-delimiter counts split by case variant and
-        `=` presence variant, listing file paths only when a variant occurs in at most 3 files.
+        Formatted Markdown report showing per-delimiter counts split by level, case variant,
+        and `=` presence variant, listing file paths only when a variant occurs in at most 3 files.
 
     Examples
     --------
@@ -339,10 +352,11 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
     ...         "source_kind": "INI",
     ...         "total_count": 1,
     ...         "variants": {
-    ...             "Weapon|without_equals": {
+    ...             "L0|Weapon|without_equals": {
     ...                 "count": 1,
     ...                 "distinct_file_cap_exceeded": False,
     ...                 "sample_files": ["weapon.ini"],
+    ...                 "level": "L0",
     ...                 "case_variant": "Weapon",
     ...                 "equals_variant": "without_equals",
     ...             }
@@ -363,7 +377,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         f"- **Unique Delimiters Observed:** {summary.get('unique_delimiters', 0)}",
         f"- **Files With Parser Errors:** {summary.get('files_with_errors', 0)}",
         "",
-        "### Delimiters by Case and `=` Variant",
+        "### Delimiters by Level, Case, and `=` Variant",
         "",
     ]
 
@@ -381,6 +395,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         variants = delim_entry.get("variants", {})
         for var_key in sorted(variants.keys()):
             v = variants[var_key]
+            level_label = v.get("level", "L0")
             case_var = v["case_variant"]
             eq_var = v["equals_variant"]
             count = v["count"]
@@ -395,7 +410,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
                 file_note = "none"
 
             lines.append(
-                f"- `{case_var}` (`{eq_var}`): **{count}** — files: {file_note}"
+                f"- `{level_label}` | `{case_var}` (`{eq_var}`): **{count}** — files: {file_note}"
             )
 
         lines.append("")
@@ -445,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     args.report_out.parent.mkdir(parents=True, exist_ok=True)
     args.report_out.write_text(readable, encoding="utf-8")
 
-    sys.stdout.write(readable)
+    # sys.stdout.write(readable)
     return 0
 
 
