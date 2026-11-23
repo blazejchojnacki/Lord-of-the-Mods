@@ -22,6 +22,8 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         ConstructFile empty_cf;
         CHECK(empty_cf.empty());
         CHECK(empty_cf.size() == 0);
+        CHECK(empty_cf.delimiters.empty());
+        CHECK_FALSE(empty_cf.active_group.has_value());
 
         empty_cf.name = "virtual_buffer";
         empty_cf.append(AstNode{ DefineNode{ "#define LEGACY_DEF 1", "" } });
@@ -57,13 +59,31 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_THROWS_AS(ConstructFile("bad.ext", false, ""), IniParseError);
     }
 
-    SECTION("construct_with_metadata preserves caller-supplied delimiters, StructuredValue rules, and infix '=' rules") {
+    SECTION("Delimiterless valid INI/INC leaves delimiters empty and active_group nullopt") {
+        const std::string macro_only =
+            "#define HERO_DAMAGE 120\n"
+            "; standalone comment\n"
+            "StandaloneProp = 42\n";
+        ConstructFile cf{ "macros.inc", true, macro_only };
+        CHECK(cf.errors.empty());
+        CHECK(cf.delimiters.empty());
+        CHECK_FALSE(cf.active_group.has_value());
+        CHECK(cf.start_level == 0);
+        REQUIRE(cf.size() == 3);
+    }
+
+    SECTION("construct_with_metadata preserves caller-supplied DelimiterGroups, isolates from built-ins, and validates active_group") {
         ConstructFile meta_cf;
         meta_cf.name = "custom.inc";
         meta_cf.delimiters = {
-            { "CustomRoot" },
-            { "CustomInner", "Custom = Pair", "Tag : Key", "= CustomCurve" },
-            {}
+            DelimiterGroup{ std::vector<std::vector<std::string>>{
+                { "CustomRoot" },
+                { "CustomInner", "Custom = Pair", "Tag : Key", "= CustomCurve" }
+            } },
+            DelimiterGroup{ std::vector<std::vector<std::string>>{
+                { "AltRoot" },
+                { "AltInner" }
+            } }
         };
         meta_cf.start_level = 1;
         meta_cf.strict = true;
@@ -80,12 +100,20 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
             "End\n"
             "Height = CustomCurve CurveTag\n"
             "    Point = 1\n"
-            "End\n";
+            "End\n"
+            "AltInner SwitchedBlock\n"
+            "    Flag = YES\n"
+            "End\n"
+            "CustomInner ReturnedBlock\n"
+            "End\n"
+            "Draw = W3DScriptedModelDraw ShouldStayStatement\n";
 
         meta_cf.construct_with_metadata();
         CHECK(meta_cf.start_level == 1);
         CHECK(meta_cf.warnings.size() == 1);
-        REQUIRE(meta_cf.size() == 5);
+        REQUIRE(meta_cf.delimiters.size() == 2);
+        CHECK(meta_cf.active_group == 0);
+        REQUIRE(meta_cf.size() == 8);
 
         const auto& blk0 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[0]));
         CHECK(blk0._class == "CustomInner");
@@ -117,21 +145,62 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(blk4.identifier == "CurveTag");
         CHECK_FALSE(blk4.missing_equals);
 
-        // Disk-backed construct_with_metadata and .str construct_with_metadata
+        const auto& blk5 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[5]));
+        CHECK(blk5._class == "AltInner");
+        CHECK(blk5.name == "SwitchedBlock");
+
+        const auto& blk6 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[6]));
+        CHECK(blk6._class == "CustomInner");
+        CHECK(blk6.name == "ReturnedBlock");
+
+        // Built-in G4_L1 "Draw =" was NOT matched because user-supplied groups are isolated from built-ins
+        REQUIRE(std::holds_alternative<StatementNode>(std::get<AstNode>(meta_cf[7])));
+        CHECK(std::get<StatementNode>(std::get<AstNode>(meta_cf[7])).text == "Draw = W3DScriptedModelDraw ShouldStayStatement");
+
+        // Disk-backed construct_with_metadata
         const fs::path disk_inc = temp.write_file("disk_meta.inc", "CustomInner DiskBlock\nEnd\n");
         ConstructFile disk_meta;
         disk_meta.name = disk_inc.string();
-        disk_meta.delimiters = { { "CustomRoot" },{ "CustomInner" },{} };
+        disk_meta.delimiters = {
+            DelimiterGroup{ std::vector<std::vector<std::string>>{ { "CustomRoot" },{ "CustomInner" } } }
+        };
         disk_meta.start_level = 1;
         disk_meta.strict = true;
         disk_meta.construct_with_metadata();
         REQUIRE(disk_meta.size() == 1);
+        CHECK(disk_meta.active_group == 0);
 
+        // .str construct_with_metadata: auto-populated, caller-supplied default active_group, and out-of-range active_group
         ConstructFile str_meta;
         str_meta.name = "meta.str";
         str_meta.file_content = "OBJECT:Hero\n    \"Aragorn\"\nEnd\n";
         str_meta.construct_with_metadata();
         REQUIRE(str_meta.size() == 1);
+        REQUIRE(str_meta.delimiters.size() == 1);
+        CHECK(str_meta.delimiters[0].is_str_schema());
+        CHECK(str_meta.active_group == 0);
+
+        str_meta.active_group.reset();
+        str_meta.construct_with_metadata();
+        CHECK(str_meta.active_group == 0);
+
+        str_meta.active_group = 5;
+        CHECK_THROWS_AS(str_meta.construct_with_metadata(), IniParseError);
+
+        // Validation guards on user-supplied metadata for .ini/.inc
+        ConstructFile bad_active;
+        bad_active.name = "bad_active.ini";
+        bad_active.delimiters = { DelimiterGroup::from_builtin(0) };
+        bad_active.active_group = 2;
+        bad_active.file_content = "Armor A\nEnd\n";
+        CHECK_THROWS_AS(bad_active.construct_with_metadata(), IniParseError);
+
+        ConstructFile neg_start;
+        neg_start.name = "neg_start.inc";
+        neg_start.delimiters = { DelimiterGroup::from_builtin(0) };
+        neg_start.start_level = -1;
+        neg_start.file_content = "Armor A\nEnd\n";
+        CHECK_THROWS_AS(neg_start.construct_with_metadata(), IniParseError);
 
         ConstructFile invalid_meta;
         invalid_meta.name = "invalid.ext";
@@ -149,10 +218,13 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         ConstructFile cf{ "lotr.str", false, str_content };
         CHECK(cf.errors.size() == 1);
         REQUIRE(cf.size() == 3);
+        REQUIRE(cf.delimiters.size() == 1);
+        CHECK(cf.delimiters[0].is_str_schema());
+        CHECK(cf.active_group == 0);
         CHECK_FALSE(cf.print().empty());
     }
 
-    SECTION("Handles #define ordering, #include, ReplaceModule depth shift, StructuredValue blocks (FCurve, OVERRIDE), BeginScript, multi-flag headers, and .inc schema switching") {
+    SECTION("Handles #define ordering, #include, ReplaceModule depth shift, StructuredValue blocks (FCurve, OVERRIDE), BeginScript, multi-flag headers, and deduplicated multi-group switching") {
         const std::string ini_content =
             "#include \"..\\first_include.inc\" ; inc before define\n"
             "#define DAMAGE_MACRO 100 ; macro cmt\n"
@@ -200,6 +272,9 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
             "        End\n"
             "    End\n"
             "ENd\n"
+            "Armor SecondArmor\n"
+            "    Armor = DEFAULT 25%\n"
+            "End\n"
             "; trailing file comment\n";
 
         ConstructFile cf{ "hero.ini", true, ini_content };
@@ -209,6 +284,14 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         const auto& def_node = std::get<DefineNode>(std::get<AstNode>(cf[1]));
         CHECK(def_node.text == "#define DAMAGE_MACRO 100");
         CHECK(def_node.comment == "; macro cmt");
+
+        // Verify G0 -> G4 -> G0 deduplication and active_group tracking
+        REQUIRE(cf.delimiters.size() == 2);
+        CHECK(cf.delimiters[0].is_static());
+        CHECK(cf.delimiters[0].schema_index() == 0);
+        CHECK(cf.delimiters[1].is_static());
+        CHECK(cf.delimiters[1].schema_index() == 4);
+        CHECK(cf.active_group == 0);
 
         // Verify symmetric ConstructLevel layout for StructuredValue blocks
         const ConstructLevel* add_emotion = cf.find_block("AddEmotion", "OVERRIDE", std::nullopt, true);
@@ -248,19 +331,27 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         ConstructFile reparsed{ "hero.ini", true, printed };
         CHECK(reparsed.print() == printed);
 
-        // Verify .inc base-level schema switching at start_level > 0 (level 1 blocks across different schema groups)
+        // Verify .inc base-level schema switching at start_level > 0 (level 1 blocks across G4 -> G24 -> G4)
         const std::string inc_switch_content =
             "Draw = W3DScriptedModelDraw ModuleTag_01\n"
             "    ExtraPublicBone = BONE01\n"
             "End\n"
             "DamageNugget\n"
             "    Damage = 50\n"
+            "End\n"
+            "Body = ActiveBody ModuleTag_02\n"
+            "    MaxHealth = 500\n"
             "End\n";
         ConstructFile inc_cf{ "mixed_level1.inc", true, inc_switch_content };
         CHECK(inc_cf.start_level == 1);
-        REQUIRE(inc_cf.size() == 2);
+        REQUIRE(inc_cf.size() == 3);
+        REQUIRE(inc_cf.delimiters.size() == 2);
+        CHECK(inc_cf.delimiters[0].schema_index() == 4);
+        CHECK(inc_cf.delimiters[1].schema_index() == 24);
+        CHECK(inc_cf.active_group == 0);
         CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[0]))._class == "Draw =");
         CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[1]))._class == "DamageNugget");
+        CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[2]))._class == "Body =");
     }
 
     SECTION("Handles negative level End and unclosed EOF in strict and non-strict modes") {

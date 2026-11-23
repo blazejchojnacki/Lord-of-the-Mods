@@ -19,14 +19,26 @@ namespace fs = std::filesystem;
 TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock handling", "[ini][io]") {
     TempDirFixture temp;
 
-    SECTION("load_file handles .ini, empty .ini fallback, .txt, and propagates security exceptions") {
+    SECTION("load_file handles .ini, multi-group .ini, empty .ini fallback, .txt, and propagates security exceptions") {
         CHECK_THROWS_AS(load_file(""), IniParseError);
         CHECK_THROWS_AS(load_file((temp.root() / "nonexistent.ini").string()), IniParseError);
 
         const fs::path valid_ini = temp.write_file("armor.ini", "Armor TestArmor\n  Armor = DEFAULT 10%\nEnd\n");
         const auto [ini_text, ini_delims] = load_file(valid_ini.string());
         CHECK(ini_text.find("Armor TestArmor") != std::string::npos);
-        CHECK_FALSE(ini_delims.empty());
+        REQUIRE(ini_delims.size() == 1);
+        CHECK(ini_delims[0].is_static());
+        CHECK(ini_delims[0].schema_index() == 0);
+
+        const fs::path multi_ini = temp.write_file(
+            "multi_group.ini",
+            "Armor TestArmor\nEnd\nObject TestUnit\nEnd\n"
+        );
+        const auto [multi_text, multi_delims] = load_file(multi_ini.string());
+        CHECK(multi_text.find("Object TestUnit") != std::string::npos);
+        REQUIRE(multi_delims.size() == 2);
+        CHECK(multi_delims[0].schema_index() == 0);
+        CHECK(multi_delims[1].schema_index() == 4);
 
         const fs::path empty_ini = temp.write_file("empty.ini", "   \r\n  ");
         const auto [raw_fallback, empty_delims] = load_file(empty_ini.string());

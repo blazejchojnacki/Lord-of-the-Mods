@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/ini/test_schema.cpp
- * @brief Unit tests for compile-time and runtime delimiter schema rules in lotm::ini.
+ * @brief Unit tests for compile-time and runtime delimiter schema rules and DelimiterGroup in lotm::ini.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -14,8 +14,10 @@
 
 #include <array>
 #include <vector>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 using namespace lotm::ini;
 
@@ -111,12 +113,19 @@ TEST_CASE("Compile-time and runtime delimiter schema rules", "[ini][schema]") {
         STATIC_REQUIRE(overflow_rule.equals_after_word == 1);
         STATIC_REQUIRE(overflow_rule.expects_equals);
 
+        // DelimiterRule equality
+        STATIC_REQUIRE(eq_rule == compile_delimiter_rule("AddEmotion = OVERRIDE"));
+        STATIC_REQUIRE_FALSE(eq_rule == sv_rule);
+        STATIC_REQUIRE_FALSE(trailing_eq_rule == compile_delimiter_rule("Draw"));
+
         // Runtime checks to exercise all compile_delimiter_rule branches in coverage builds
         const auto rt_sv = compile_delimiter_rule("= OVERRIDE");
         CHECK(rt_sv.kind == DelimiterKind::StructuredValue);
         CHECK(rt_sv.expects_equals);
         CHECK(rt_sv.equals_after_word == 1);
         CHECK(rt_sv.tokens().size() == 1);
+        CHECK(rt_sv == compile_delimiter_rule("= OVERRIDE"));
+        CHECK_FALSE(rt_sv == compile_delimiter_rule("= FCurve"));
 
         const auto rt_colon = compile_delimiter_rule("CONTROLBAR : Button");
         CHECK(rt_colon.token_count == 3);
@@ -151,8 +160,8 @@ TEST_CASE("Compile-time and runtime delimiter schema rules", "[ini][schema]") {
         CHECK(compiled[3].raw == "= Multi Val");
         CHECK(compiled[4].raw == "= FCurve");
 
-        // Verify compile-time G4_L2_RULES contains both StructuredValue rules at the tail
-        const auto& g4_l2_rules = schema_tables::G4_L2_RULES;
+        // Verify compile-time G4_L2 contains both StructuredValue rules at the tail
+        const auto& g4_l2_rules = schema_tables::G4_L2;
         REQUIRE(g4_l2_rules.size() >= 2);
         CHECK(g4_l2_rules[g4_l2_rules.size() - 2].kind == DelimiterKind::StructuredValue);
         CHECK(g4_l2_rules[g4_l2_rules.size() - 2].raw == "= OVERRIDE");
@@ -262,5 +271,146 @@ TEST_CASE("Compile-time and runtime delimiter schema rules", "[ini][schema]") {
         const DelimiterRule* m_skip_empty = match_delimiter_rule(lex_fcurve.line_tokens, rules_with_empty);
         REQUIRE(m_skip_empty != nullptr);
         CHECK(m_skip_empty->raw == "= FCurve");
+    }
+}
+
+TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equality", "[ini][schema][delimiter_group]") {
+    SECTION("Default empty group, built-in INI groups, and built-in STR group") {
+        const DelimiterGroup empty_grp;
+        CHECK(empty_grp.empty());
+        CHECK(empty_grp.size() == 0);
+        CHECK(empty_grp.origin() == SchemaOrigin::Empty);
+        CHECK_FALSE(empty_grp.is_static());
+        CHECK_FALSE(empty_grp.is_str_schema());
+        CHECK_FALSE(empty_grp.schema_index().has_value());
+        CHECK(empty_grp.to_strings().empty());
+        CHECK(empty_grp.levels().empty());
+
+        const DelimiterGroup empty_from_vec{ std::vector<std::vector<std::string>>{} };
+        CHECK(empty_from_vec.empty());
+        CHECK(empty_from_vec.origin() == SchemaOrigin::Empty);
+        CHECK(empty_from_vec == empty_grp);
+
+        REQUIRE(DelimiterGroup::builtin_count() == INI_DELIMITER_GROUPS.size());
+        REQUIRE(DelimiterGroup::builtin_count() > 4);
+
+        const DelimiterGroup g4 = DelimiterGroup::from_builtin(4);
+        CHECK_FALSE(g4.empty());
+        CHECK(g4.size() == 4);
+        CHECK(g4.origin() == SchemaOrigin::BuiltinIni);
+        CHECK(g4.is_static());
+        CHECK_FALSE(g4.is_str_schema());
+        REQUIRE(g4.schema_index().has_value());
+        CHECK(*g4.schema_index() == 4);
+        CHECK(g4.levels().data() == INI_DELIMITER_GROUPS[4].data());
+        CHECK(g4[0][0].raw == "Object");
+        CHECK(g4.to_strings().size() == 4);
+        CHECK(g4 == DelimiterGroup::from_builtin_unchecked(4));
+        CHECK_FALSE(g4 == DelimiterGroup::from_builtin(0));
+
+        CHECK_THROWS_AS(DelimiterGroup::from_builtin(DelimiterGroup::builtin_count()), std::out_of_range);
+
+        const DelimiterGroup str_grp = DelimiterGroup::from_str_schema();
+        CHECK(str_grp.size() == 1);
+        CHECK(str_grp.origin() == SchemaOrigin::BuiltinStr);
+        CHECK(str_grp.is_static());
+        CHECK(str_grp.is_str_schema());
+        CHECK_FALSE(str_grp.schema_index().has_value());
+        CHECK(str_grp[0].size() == STR_DELIMITER_LEVEL.size());
+        CHECK(str_grp.levels().data() == STR_DELIMITER_GROUP.data());
+        CHECK(str_grp == DelimiterGroup::from_str_schema());
+        CHECK_FALSE(str_grp == g4);
+    }
+
+    SECTION("Custom DelimiterGroup compiles, sorts, preserves SSO/move safety, and compares structurally") {
+        std::vector<std::vector<std::string>> raw = {
+            { "Root" },
+            { "= Curve", "A", "Two Words", "LongerDelimiterNameExceedingSmallStringOptimization" }
+        };
+        DelimiterGroup custom{ raw };
+        // Mutate and clear original input to ensure zero reliance on caller strings
+        raw[0][0] = "MUTATED";
+        raw.clear();
+
+        CHECK(custom.origin() == SchemaOrigin::Custom);
+        CHECK_FALSE(custom.is_static());
+        CHECK_FALSE(custom.is_str_schema());
+        CHECK_FALSE(custom.schema_index().has_value());
+        REQUIRE(custom.size() == 2);
+        REQUIRE(custom[1].size() == 4);
+        CHECK(custom[1][0].raw == "Two Words");
+        CHECK(custom[1][1].raw == "A");
+        CHECK(custom[1][2].raw == "LongerDelimiterNameExceedingSmallStringOptimization");
+        CHECK(custom[1][3].raw == "= Curve");
+
+        // Copy and move operations preserve valid string_view slices
+        DelimiterGroup copied{ custom };
+        CHECK(copied == custom);
+
+        DelimiterGroup copy_assigned;
+        copy_assigned = copied;
+        CHECK(copy_assigned == custom);
+
+        DelimiterGroup moved{ std::move(copied) };
+        CHECK(copied.empty());
+        CHECK(copied.origin() == SchemaOrigin::Empty);
+        CHECK(moved == custom);
+
+        DelimiterGroup move_assigned;
+        move_assigned = std::move(copy_assigned);
+        CHECK(copy_assigned.empty());
+        CHECK(move_assigned == custom);
+
+        const auto lex_sv = lex_line("Height = Curve Tag1");
+        const DelimiterRule* matched = match_delimiter_rule(lex_sv.line_tokens, move_assigned[1]);
+        REQUIRE(matched != nullptr);
+        CHECK(matched->raw == "= Curve");
+        CHECK(matched->kind == DelimiterKind::StructuredValue);
+
+        // Structural equality between custom group and equivalent built-in group (G1)
+        const DelimiterGroup custom_g1{ std::vector<std::vector<std::string>>{
+            { "ArmySummaryDescription" },
+            { "UnitCategory" }
+        } };
+        CHECK(custom_g1 == DelimiterGroup::from_builtin(1));
+
+        // Structural inequality checks (different level count, different level size, different rule)
+        const DelimiterGroup diff_levels{ std::vector<std::vector<std::string>>{
+            { "ArmySummaryDescription" }
+        } };
+        const DelimiterGroup diff_size{ std::vector<std::vector<std::string>>{
+            { "ArmySummaryDescription", "Extra" },
+            { "UnitCategory" }
+        } };
+        const DelimiterGroup diff_rule{ std::vector<std::vector<std::string>>{
+            { "ArmySummaryDescription" },
+            { "DifferentCategory" }
+        } };
+        CHECK_FALSE(custom_g1 == diff_levels);
+        CHECK_FALSE(custom_g1 == diff_size);
+        CHECK_FALSE(custom_g1 == diff_rule);
+    }
+
+    SECTION("Custom DelimiterGroup prevalidation rejects malformed specifications") {
+        auto make_single = [](std::string spec) {
+            return DelimiterGroup{ std::vector<std::vector<std::string>>{ { std::move(spec) } } };
+            };
+
+        CHECK_THROWS_AS(make_single(""), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("   \t  "), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("="), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("  =  "), std::invalid_argument);
+        CHECK_THROWS_AS(make_single(":"), std::invalid_argument);
+        CHECK_THROWS_AS(make_single(" : : "), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("Bad\nLine"), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("Bad\rLine"), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("Object ; comment"), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("Object // comment"), std::invalid_argument);
+        CHECK_THROWS_AS(make_single("T1 T2 T3 T4 T5 T6 T7 T8 T9"), std::invalid_argument);
+        CHECK_THROWS_AS(make_single(std::string(MAX_DELIMITER_LEN + 1, 'X')), std::invalid_argument);
+
+        // Exact boundary MAX_DELIMITER_LEN succeeds even with trailing " ="
+        CHECK_NOTHROW(make_single(std::string(MAX_DELIMITER_LEN, 'A') + " ="));
+        CHECK_NOTHROW(make_single("= " + std::string(MAX_DELIMITER_LEN, 'B')));
     }
 }
