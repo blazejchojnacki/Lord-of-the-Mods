@@ -35,7 +35,8 @@ _EQUALS_TOKEN_RE = re.compile(r"\s*=\s*")
 _LEADING_EQUALS_RE = re.compile(r"^=\s*(.+)$")
 _GROUP_HEADER_COMMENT_RE = re.compile(r"//\s*Group\s+(\d+)(?:\s*-\s*(.+))?$")
 _GROUP_LEVEL_ARRAY_RE = re.compile(
-    r"inline\s+constexpr\s+auto\s+G(\d+)_L(\d+)\s*=\s*std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*;",
+    r"inline\s+constexpr\s+auto\s+G(\d+)_L(\d+)\s*=\s*(?:compile_static_rules\s*\(\s*)?"
+    r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
     re.DOTALL,
 )
 _QUOTED_STR_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
@@ -243,7 +244,8 @@ def _build_schema_catalog_from_header(
 ) -> SchemaCatalog:
     """
     Build lookup tables mapping active `G<g>_L<l>` `ConstructClass` and `StructuredValue`
-    delimiters from `schema.hpp` to their `SchemaLocation` entries in declaration order.
+    delimiters from `schema.hpp` (or sibling `schema_tables.hpp`) to their `SchemaLocation`
+    entries in declaration order.
     """
     header_path = Path(schema_header)
     if not header_path.is_file():
@@ -254,8 +256,15 @@ def _build_schema_catalog_from_header(
         )
 
     raw_hpp = header_path.read_text(encoding="utf-8", errors="replace")
-    group_titles = _extract_group_titles(raw_hpp)
     cleaned_hpp = _strip_line_comments_outside_quotes(raw_hpp)
+
+    if not _GROUP_LEVEL_ARRAY_RE.search(cleaned_hpp):
+        sibling_tables = header_path.with_name("schema_tables.hpp")
+        if sibling_tables.is_file():
+            raw_hpp = sibling_tables.read_text(encoding="utf-8", errors="replace")
+            cleaned_hpp = _strip_line_comments_outside_quotes(raw_hpp)
+
+    group_titles = _extract_group_titles(raw_hpp)
 
     class_lookup: dict[str, list[SchemaLocation]] = defaultdict(list)
     sv_locs: dict[str, list[SchemaLocation]] = defaultdict(list)
@@ -376,31 +385,49 @@ def _format_variant_display(delimiter: str, has_equals: bool) -> str:
     return delimiter
 
 
+def _normalize_lookup_key(raw_delim: str) -> str:
+    """Normalize a raw delimiter specification into a case-insensitive lookup key."""
+    norm = _normalize_equals_spacing(raw_delim)
+    leading = _LEADING_EQUALS_RE.match(norm)
+    if leading:
+        return f"= {leading.group(1).strip()}".lower()
+    return _strip_trailing_equals_token(raw_delim).lower()
+
+
 def _resolve_fallback_location(
     doc: ConstructFile,
     case_sensitive_delim: str,
     effective_level: int,
+    group_titles: dict[int, str],
 ) -> SchemaLocation | None:
-    """Resolve a `SchemaLocation` from `doc.delimiters` when a delimiter is unmapped in `schema.hpp`."""
-    target_ci = _strip_trailing_equals_token(case_sensitive_delim).lower()
+    """Resolve a `SchemaLocation` from `doc.delimiters` (`list[DelimiterGroup]`) when unmapped in `schema.hpp`."""
+    target_ci = _normalize_lookup_key(case_sensitive_delim)
     if not target_ci:
         return None
 
     first_match: SchemaLocation | None = None
-    for lvl_idx, level_items in enumerate(doc.delimiters):
-        for raw_delim in level_items:
-            base_ci = _strip_trailing_equals_token(raw_delim).lower()
-            if base_ci == target_ci:
-                loc = SchemaLocation(
-                    group_idx=9_998,
-                    level_idx=lvl_idx,
-                    label=f"G?:L{lvl_idx}",
-                    group_title="Unmapped Group",
-                )
-                if lvl_idx == effective_level:
-                    return loc
-                if first_match is None:
-                    first_match = loc
+    for group in doc.delimiters:
+        schema_idx = group.schema_index
+        grp_idx = schema_idx if schema_idx is not None else 9_998
+        grp_prefix = f"G{schema_idx}" if schema_idx is not None else "G?"
+        grp_title = (
+            group_titles.get(schema_idx, f"Group {schema_idx}")
+            if schema_idx is not None
+            else "Unmapped Group"
+        )
+        for lvl_idx, level_items in enumerate(group):
+            for raw_delim in level_items:
+                if _normalize_lookup_key(raw_delim) == target_ci:
+                    loc = SchemaLocation(
+                        group_idx=grp_idx,
+                        level_idx=lvl_idx,
+                        label=f"{grp_prefix}:L{lvl_idx}",
+                        group_title=grp_title,
+                    )
+                    if lvl_idx == effective_level:
+                        return loc
+                    if first_match is None:
+                        first_match = loc
     return first_match
 
 
@@ -430,7 +457,7 @@ def _collect_ini_or_inc_hits(
                 continue
 
             loc = resolved_loc or _resolve_fallback_location(
-                doc, delim_name, effective_level
+                doc, delim_name, effective_level, catalog.group_titles
             )
             key = ("INI", delim_name)
 
