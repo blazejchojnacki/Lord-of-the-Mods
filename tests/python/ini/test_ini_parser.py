@@ -61,7 +61,9 @@ def test_buffer_protocol_ingestion() -> None:
     delims_bytes, lvl_bytes = ini.recognize_structure("dummy.ini", ini_content)
     delims_mv, lvl_mv = ini.recognize_structure("dummy.ini", memoryview(ini_content))
     assert lvl_str == lvl_bytes == lvl_mv == 0
+    assert delims_str is not None
     assert delims_str == delims_bytes == delims_mv
+    assert delims_str.schema_index == 4
 
     # Test bytes, bytearray, memoryview, and empty b"" ingestion for parse_ini (ConstructFile)
     doc_bytes = ini.parse_ini("dummy.ini", file_content=ini_content)
@@ -130,12 +132,14 @@ def test_structured_value_delimiters_parsing_and_recognition() -> None:
         "Angle FCurve\nEnd\n",
     ):
         delims, start_lvl = ini.recognize_structure("snippet.inc", sample)
+        assert delims is not None
         assert start_lvl == 2
-        assert len(delims) == 5
+        assert len(delims) == 4
+        assert delims.schema_index == 4
 
     # .ini files only inspect level 0, so L2 StructuredValue lines do not trigger recognition
     ini_delims, ini_lvl = ini.recognize_structure("only.ini", "Size = FCurve\nEnd\n")
-    assert ini_delims == []
+    assert ini_delims is None
     assert ini_lvl == 0
 
     # Parse arbitrary keys with and without '=' inside a G4 Object/Behavior hierarchy

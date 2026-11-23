@@ -10,10 +10,88 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from lotm import _core, ini
+
+
+def test_delimiter_group_bindings_and_validation() -> None:
+    """Verify DelimiterGroup factories, properties, sequence protocol, equality, repr, and prevalidation."""
+    empty_group = ini.DelimiterGroup()
+    assert len(empty_group) == 0
+    assert not empty_group.is_static
+    assert not empty_group.is_str_schema
+    assert empty_group.schema_index is None
+    assert empty_group.to_list() == []
+    assert list(empty_group) == []
+    assert empty_group == ini.DelimiterGroup([])
+    assert "origin='empty'" in repr(empty_group)
+
+    assert ini.DelimiterGroup.builtin_count() > 4
+
+    g4 = ini.DelimiterGroup.from_builtin(4)
+    assert len(g4) == 4
+    assert g4.is_static
+    assert not g4.is_str_schema
+    assert g4.schema_index == 4
+    assert "Object" in g4[0]
+    assert "= FCurve" in g4[-2]
+    assert "= OVERRIDE" in g4[2]
+    assert list(g4) == g4.to_list()
+    assert g4 == ini.DelimiterGroup.from_builtin(4)
+    assert g4 != ini.DelimiterGroup.from_builtin(0)
+    assert "origin='builtin'" in repr(g4)
+    assert "index=4" in repr(g4)
+
+    with pytest.raises(IndexError):
+        _ = g4[10]
+    with pytest.raises(IndexError):
+        _ = g4[-10]
+    with pytest.raises(IndexError):
+        ini.DelimiterGroup.from_builtin(ini.DelimiterGroup.builtin_count())
+
+    str_group = ini.DelimiterGroup.from_str_schema()
+    assert len(str_group) == 1
+    assert str_group.is_static
+    assert str_group.is_str_schema
+    assert str_group.schema_index is None
+    assert "OBJECT" in str_group[0]
+    assert str_group == ini.DelimiterGroup.from_str_schema()
+    assert str_group != g4
+    assert "origin='str'" in repr(str_group)
+
+    custom_group = ini.DelimiterGroup(
+        [["CustomRoot"], ["= Curve", "Single", "Two Words"]]
+    )
+    assert len(custom_group) == 2
+    assert not custom_group.is_static
+    assert not custom_group.is_str_schema
+    assert custom_group.schema_index is None
+    assert custom_group[0] == ["CustomRoot"]
+    assert custom_group[1] == ["Two Words", "Single", "= Curve"]
+    assert "origin='custom'" in repr(custom_group)
+
+    # Structural equality against built-in G1
+    custom_g1 = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
+    assert custom_g1 == ini.DelimiterGroup.from_builtin(1)
+
+    # Prevalidation rejects malformed delimiter specs
+    for bad_spec in (
+        "",
+        "   \t  ",
+        "=",
+        " : ",
+        "Bad\nLine",
+        "Bad\rLine",
+        "Object ; comment",
+        "Object // comment",
+        "T1 T2 T3 T4 T5 T6 T7 T8 T9",
+        "X" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1),
+    ):
+        with pytest.raises(ValueError):
+            ini.DelimiterGroup([[bad_spec]])
 
 
 def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
@@ -261,27 +339,33 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
     empty_cf = ini.ConstructFile()
     assert len(empty_cf) == 0
     assert empty_cf.name == ""
+    assert empty_cf.delimiters == []
+    assert empty_cf.active_group is None
 
-    # 5-argument metadata constructor with empty name (does not auto-construct)
+    # Metadata constructor with empty name (does not auto-construct)
+    weapon_group = ini.DelimiterGroup([["Weapon"]])
     meta_empty = ini.ConstructFile(
         name="",
-        delimiters=[["Weapon"], []],
+        delimiters=[weapon_group],
         start_level=0,
         strict=False,
         file_content=None,
     )
     assert len(meta_empty) == 0
+    assert meta_empty.delimiters == [weapon_group]
 
-    # 5-argument metadata constructor with non-empty name and content (preserves metadata and auto-constructs)
+    # Metadata constructor with non-empty name and content (preserves metadata and auto-constructs)
+    custom_group = ini.DelimiterGroup([["CustomRoot"], ["CustomWeapon"]])
     meta_parsed = ini.ConstructFile(
         name="inline.inc",
-        delimiters=[["CustomRoot"], ["CustomWeapon"], []],
+        delimiters=[custom_group],
         start_level=1,
         strict=True,
         file_content="CustomWeapon GondorBow\n    AttackRange = 300\nEnd\n",
     )
     assert len(meta_parsed) == 1
     assert meta_parsed.start_level == 1
+    assert meta_parsed.active_group == 0
     assert "ConstructFile" in repr(meta_parsed)
 
     # Verify in-place reference semantics on ConstructFile indexing and iteration
@@ -296,7 +380,8 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
 
     # Property read/write accessors
     meta_parsed.name = "inline.ini"
-    meta_parsed.delimiters = [["Weapon"], []]
+    meta_parsed.delimiters = [weapon_group]
+    meta_parsed.active_group = 0
     meta_parsed.start_level = 0
     meta_parsed.strict = False
     meta_parsed.file_content = "Weapon GondorBow\nEnd\n"
@@ -306,9 +391,10 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
 
     meta_parsed.construct()
     assert meta_parsed.errors == []
+    assert meta_parsed.active_group == 0
     expected_cf = ini.ConstructFile(
         name="inline.ini",
-        delimiters=[["Weapon"], []],
+        delimiters=[weapon_group],
         start_level=0,
         strict=False,
         file_content="Weapon GondorBow\nEnd\n",
@@ -343,6 +429,88 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
     assert reparsed.print() == reconstructed
 
 
+def test_construct_file_multi_group_tracking_and_metadata_isolation() -> None:
+    """Verify multi-group deduplication, delimiterless files, user-group isolation, and strict typing."""
+    # Multi-group switching G0 -> G4 -> G0 deduplicates groups and tracks active_group
+    multi_doc = ini.parse_ini(
+        "multi.ini",
+        strict=True,
+        file_content=(
+            "Armor FirstArmor\n"
+            "    Armor = DEFAULT 50%\n"
+            "End\n"
+            "Object GondorHero\n"
+            "    Side = Men\n"
+            "End\n"
+            "Armor SecondArmor\n"
+            "    Armor = DEFAULT 25%\n"
+            "End\n"
+        ),
+    )
+    assert len(multi_doc.delimiters) == 2
+    assert multi_doc.delimiters[0].is_static
+    assert multi_doc.delimiters[0].schema_index == 0
+    assert multi_doc.delimiters[1].is_static
+    assert multi_doc.delimiters[1].schema_index == 4
+    assert multi_doc.active_group == 0
+
+    # Delimiterless valid file leaves delimiters empty and active_group None
+    macro_doc = ini.parse_ini(
+        "macros.inc",
+        strict=True,
+        file_content="#define HERO_DAMAGE 100\nStandaloneProp = 42\n",
+    )
+    assert macro_doc.delimiters == []
+    assert macro_doc.active_group is None
+    assert len(macro_doc) == 2
+
+    # User-supplied DelimiterGroups switch among themselves without falling back to built-in groups
+    group_a = ini.DelimiterGroup([["RootA"], ["InnerA"]])
+    group_b = ini.DelimiterGroup([["RootB"], ["InnerB"]])
+    isolated = ini.ConstructFile(
+        name="isolated.inc",
+        delimiters=[group_a, group_b],
+        start_level=1,
+        strict=True,
+        file_content=(
+            "InnerA One\n"
+            "End\n"
+            "InnerB Two\n"
+            "End\n"
+            "Draw = W3DScriptedModelDraw ShouldRemainStatement\n"
+        ),
+        active_group=0,
+    )
+    assert len(isolated.delimiters) == 2
+    assert isolated.active_group == 1
+    assert len(isolated) == 3
+    assert isinstance(isolated[0], ini.ConstructLevel)
+    assert isinstance(isolated[1], ini.ConstructLevel)
+    assert isinstance(isolated[2], ini.StatementNode)
+
+    # Out-of-range active_group raises IniParseError
+    with pytest.raises(ini.IniParseError):
+        ini.ConstructFile(
+            name="bad_active.ini",
+            delimiters=[ini.DelimiterGroup.from_builtin(0)],
+            start_level=0,
+            strict=True,
+            file_content="Armor A\nEnd\n",
+            active_group=3,
+        )
+
+    # Strict typing: raw nested string lists are rejected instead of silently accepted
+    raw_lists: Any = [[["Weapon"]]]
+    with pytest.raises(TypeError):
+        ini.ConstructFile(
+            name="strict_type.ini",
+            delimiters=raw_lists,
+            start_level=0,
+            strict=True,
+            file_content="Weapon Sword\nEnd\n",
+        )
+
+
 def test_module_level_functions_and_security_guards(
     ini_mod_directory: Path,
     sample_ini_file: Path,
@@ -351,6 +519,8 @@ def test_module_level_functions_and_security_guards(
     """Verify recognize_structure, recognize_structure_buffer, validate_include, load_file, and scan_file_for_errors."""
     delims, start_lvl = ini.recognize_structure(sample_ini_file)
     assert start_lvl == 0
+    assert delims is not None
+    assert delims.is_static
     assert len(delims) > 0
 
     buf_delims, buf_start = _core.ini.recognize_structure_buffer(
@@ -358,7 +528,9 @@ def test_module_level_functions_and_security_guards(
         b"Object GondorFighter\n  Side = Men\nEnd\n",
     )
     assert buf_start == 0
-    assert len(buf_delims) > 0
+    assert buf_delims is not None
+    assert buf_delims.schema_index == 4
+    assert len(buf_delims) == 4
 
     # validate_include inside virtual root vs missing relative file vs path traversal escape
     vroot = ini_mod_directory / "data" / "ini"
@@ -379,7 +551,9 @@ def test_module_level_functions_and_security_guards(
     # load_file on .ini and .txt
     ini_text, loaded_delims = ini.load_file(sample_ini_file)
     assert "Object GondorAragorn" in ini_text
-    assert len(loaded_delims) > 0
+    assert len(loaded_delims) == 1
+    assert isinstance(loaded_delims[0], ini.DelimiterGroup)
+    assert loaded_delims[0].schema_index == 4
 
     txt_path = ini_mod_directory / "notes.txt"
     txt_text, txt_delims = ini.load_file(txt_path)
@@ -514,7 +688,7 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     # Custom StructuredValue delimiter supplied through explicit ConstructFile metadata
     custom_cf = ini.ConstructFile(
         name="custom_sv.inc",
-        delimiters=[["CustomRoot"], ["= CustomCurve"], []],
+        delimiters=[ini.DelimiterGroup([["CustomRoot"], ["= CustomCurve"]])],
         start_level=1,
         strict=True,
         file_content="Height = CustomCurve CurveTag\n    Point = 1\nEnd\n",
