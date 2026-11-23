@@ -175,6 +175,69 @@ namespace lotm::python {
         sub.attr("SAGE_MAX_IDENTIFIER_LEN") = lotm::ini::SAGE_MAX_IDENTIFIER_LEN;
         sub.attr("DEFAULT_END") = std::string{ lotm::ini::DEFAULT_END };
 
+        nb::class_<lotm::ini::DelimiterGroup>(
+            sub, "DelimiterGroup", "Immutable handle to a pre-compiled schema group of delimiter levels"
+        )
+            .def(nb::init<>(), "Creates an empty DelimiterGroup")
+            .def(nb::init<const std::vector<std::vector<std::string>>&>(),
+                nb::arg("levels"),
+                "Prevalidates and compiles a sequence of delimiter string levels into an immutable DelimiterGroup")
+            .def_static("from_builtin", &lotm::ini::DelimiterGroup::from_builtin,
+                nb::arg("group_index"),
+                "Returns a zero-copy handle to a built-in INI/INC schema group by index")
+            .def_static("from_str_schema", &lotm::ini::DelimiterGroup::from_str_schema,
+                "Returns a zero-copy handle to the built-in .str localization schema group")
+            .def_static("builtin_count", &lotm::ini::DelimiterGroup::builtin_count,
+                "Returns the total number of built-in INI/INC delimiter groups")
+            .def_prop_ro("is_static", &lotm::ini::DelimiterGroup::is_static,
+                "True if backed directly by compile-time .rodata schema tables")
+            .def_prop_ro("is_str_schema", &lotm::ini::DelimiterGroup::is_str_schema,
+                "True if this group represents the built-in .str schema")
+            .def_prop_ro("schema_index", &lotm::ini::DelimiterGroup::schema_index,
+                "Built-in INI/INC group index, or None for custom, empty, or .str groups")
+            .def("to_list", &lotm::ini::DelimiterGroup::to_strings,
+                "Materializes all compiled levels as a nested list of raw delimiter strings")
+            .def("__len__", &lotm::ini::DelimiterGroup::size)
+            .def("__getitem__", [](const lotm::ini::DelimiterGroup& self, Py_ssize_t index) {
+            const std::size_t idx = normalize_py_index(index, self.size());
+            const auto level = self[idx];
+            std::vector<std::string> out;
+            out.reserve(level.size());
+            for (const auto& rule : level) {
+                out.emplace_back(rule.raw);
+            }
+            return out;
+                }, nb::arg("index"), "Returns the list of raw delimiter strings at the given nesting level")
+            .def("__iter__", [](const lotm::ini::DelimiterGroup& self) {
+            return nb::cast(self.to_strings()).attr("__iter__")();
+                }, "Iterates over nesting levels as lists of raw delimiter strings")
+            .def("__eq__", [](const lotm::ini::DelimiterGroup& self, const lotm::ini::DelimiterGroup& other) {
+            return self == other;
+                })
+            .def("__repr__", [](const lotm::ini::DelimiterGroup& self) {
+            std::string out = "<DelimiterGroup origin='";
+            switch (self.origin()) {
+            case lotm::ini::SchemaOrigin::Empty:
+                out += "empty";
+                break;
+            case lotm::ini::SchemaOrigin::BuiltinIni:
+                out += "builtin";
+                break;
+            case lotm::ini::SchemaOrigin::BuiltinStr:
+                out += "str";
+                break;
+            case lotm::ini::SchemaOrigin::Custom:
+                out += "custom";
+                break;
+            }
+            out += "'";
+            if (const auto idx = self.schema_index(); idx.has_value()) {
+                out += " index=" + std::to_string(*idx);
+            }
+            out += " levels=" + std::to_string(self.size()) + ">";
+            return out;
+                });
+
         nb::class_<lotm::ini::FormatOptions>(sub, "FormatOptions", "Configurable serialization rules for AST printing and formatting")
             .def("__init__", [](lotm::ini::FormatOptions* t,
                 std::string indent,
@@ -534,15 +597,17 @@ namespace lotm::python {
                 "Initializes and parses a SAGE .ini, .inc, or .str configuration document")
             .def("__init__", [](lotm::ini::ConstructFile* t,
                 const std::filesystem::path& name,
-                std::vector<std::vector<std::string>> delimiters,
+                std::vector<lotm::ini::DelimiterGroup> delimiters,
                 int start_level,
                 bool strict,
-                std::optional<std::string> file_content) {
+                std::optional<std::string> file_content,
+                std::optional<std::size_t> active_group) {
                     std::string name_str = to_utf8(name);
                     nb::gil_scoped_release release;
                     new (t) lotm::ini::ConstructFile();
                     t->name = std::move(name_str);
                     t->delimiters = std::move(delimiters);
+                    t->active_group = active_group;
                     t->start_level = start_level;
                     t->strict = strict;
                     t->file_content = std::move(file_content);
@@ -552,10 +617,11 @@ namespace lotm::python {
                     }
                 },
                 nb::arg("name"),
-                nb::arg("delimiters") = std::vector<std::vector<std::string>>{},
+                nb::arg("delimiters") = std::vector<lotm::ini::DelimiterGroup>{},
                 nb::arg("start_level") = 0,
                 nb::arg("strict") = false,
                 nb::arg("file_content") = nb::none(),
+                nb::arg("active_group") = nb::none(),
                 "Initializes a ConstructFile with explicit metadata attributes")
             .def("__init__", [](lotm::ini::ConstructFile* t,
                 const std::filesystem::path& name,
@@ -569,7 +635,9 @@ namespace lotm::python {
                 nb::arg("name"), nb::arg("strict"), nb::arg("file_buffer"),
                 "Initializes and parses a configuration document from a Python memoryview or bytes buffer")
             .def_rw("name", &lotm::ini::ConstructFile::name, "File path or document name")
-            .def_rw("delimiters", &lotm::ini::ConstructFile::delimiters, "Active schema delimiter hierarchy")
+            .def_rw("delimiters", &lotm::ini::ConstructFile::delimiters, "Active and observed schema delimiter groups")
+            .def_rw("active_group", &lotm::ini::ConstructFile::active_group,
+                "Index of the currently active DelimiterGroup in delimiters, or None")
             .def_rw("start_level", &lotm::ini::ConstructFile::start_level, "Recognized starting nesting depth")
             .def_rw("strict", &lotm::ini::ConstructFile::strict, "Whether to raise IniParseError on delimiter mismatches")
             .def_rw("file_content", &lotm::ini::ConstructFile::file_content, "Optional in-memory source buffer")
@@ -625,7 +693,7 @@ namespace lotm::python {
             },
             nb::arg("file_path"),
             nb::arg("file_content") = nb::none(),
-            "Recognizes the delimiter hierarchy and starting nesting depth of a SAGE .ini, .inc, or .str file");
+            "Recognizes the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file");
 
         sub.def("recognize_structure_buffer", [](const std::filesystem::path& file_path, nb::object file_buffer) {
             const std::string path_str = to_utf8(file_path);
@@ -635,7 +703,7 @@ namespace lotm::python {
             return lotm::ini::recognize_structure(path_str, content_view);
             },
             nb::arg("file_path"), nb::arg("file_buffer"),
-            "Recognizes the delimiter hierarchy and starting nesting depth from a Python memoryview or bytes buffer");
+            "Recognizes the delimiter group and starting nesting depth from a Python memoryview or bytes buffer");
 
         sub.def("validate_include", &lotm::ini::validate_include,
             nb::arg("node"),
