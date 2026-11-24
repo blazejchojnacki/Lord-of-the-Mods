@@ -1,0 +1,348 @@
+"""
+@file tools/schema_suite/loader.py
+@brief Schema header parser, editable Python schema exporter, and candidate schema loader.
+
+Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+Part of the Lord of the Mods (lotm) project.
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from lotm.ini import DelimiterGroup
+
+_GROUP_HEADER_COMMENT_RE = re.compile(r"//\s*Group\s+(\d+)(?:\s*-\s*(.+))?$")
+_GROUP_LEVEL_ARRAY_RE = re.compile(
+    r"inline\s+constexpr\s+auto\s+G(\d+)_L(\d+)\s*=\s*(?:compile_static_rules\s*\(\s*)?"
+    r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
+    re.DOTALL,
+)
+_LINE_QUOTED_DELIM_RE = re.compile(
+    r'^\s*"((?:\\.|[^"\\])*)"\s*,?\s*(?://\s*(.*))?$'
+)
+_NON_IDENT_RE = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _find_default_schema_header() -> Path:
+    """Locate `include/ini/schema.hpp` by walking up from this module or the current directory."""
+    starts = [Path(__file__).resolve().parent, Path.cwd().resolve()]
+    for start in starts:
+        for parent in (start, *start.parents):
+            candidate = parent / "include" / "ini" / "schema.hpp"
+            if candidate.is_file():
+                return candidate
+    return Path("include/ini/schema.hpp")
+
+
+DEFAULT_SCHEMA_HEADER = _find_default_schema_header()
+
+
+@dataclass(frozen=True)
+class NamedSchemaGroup:
+    """
+    A named candidate delimiter group paired with its compiled C++ `DelimiterGroup`.
+
+    Attributes
+    ----------
+    name : str
+        Human-readable schema group name (key from `SCHEMA_GROUPS`).
+    raw_levels : tuple[tuple[str, ...], ...]
+        Original delimiter specifications in declaration order per nesting level.
+    compiled : DelimiterGroup
+        Prevalidated, compiled C++ `DelimiterGroup` handle ready for `ConstructFile`.
+    """
+
+    name: str
+    raw_levels: tuple[tuple[str, ...], ...]
+    compiled: DelimiterGroup
+
+
+@dataclass(frozen=True)
+class CandidateSchema:
+    """
+    Ordered collection of named candidate schema groups loaded from a Python file.
+
+    Attributes
+    ----------
+    source_path : Path
+        Filesystem path of the loaded candidate schema `.py` file.
+    groups : tuple[NamedSchemaGroup, ...]
+        Ordered named groups in declaration order.
+    """
+
+    source_path: Path
+    groups: tuple[NamedSchemaGroup, ...]
+
+    @property
+    def compiled_groups(self) -> list[DelimiterGroup]:
+        """Return the ordered list of compiled C++ `DelimiterGroup` objects."""
+        return [grp.compiled for grp in self.groups]
+
+
+@dataclass(frozen=True)
+class _ExportedGroup:
+    """Internal representation of a C++ schema group extracted for Python export."""
+
+    group_idx: int
+    name: str
+    header_comment: str
+    levels: list[list[tuple[str, str]]]
+
+
+def _resolve_tables_header(schema_header: Path) -> Path:
+    """Resolve `schema.hpp` or fallback to sibling `schema_tables.hpp` if tables are split."""
+    header_path = Path(schema_header)
+    if not header_path.is_file():
+        header_path = _find_default_schema_header()
+    if not header_path.is_file():
+        raise FileNotFoundError(
+            f"schema.hpp not found at '{schema_header}'. Pass --schema-header with a valid path."
+        )
+
+    raw_text = header_path.read_text(encoding="utf-8", errors="replace")
+    if _GROUP_LEVEL_ARRAY_RE.search(raw_text):
+        return header_path
+
+    sibling = header_path.with_name("schema_tables.hpp")
+    if sibling.is_file():
+        sibling_text = sibling.read_text(encoding="utf-8", errors="replace")
+        if _GROUP_LEVEL_ARRAY_RE.search(sibling_text):
+            return sibling
+
+    raise ValueError(
+        f"No G<n>_L<m> constexpr schema arrays found in '{header_path}' or sibling schema_tables.hpp."
+    )
+
+
+def _derive_group_key(group_idx: int, raw_desc: str, used_keys: set[str]) -> str:
+    """Derive a clean, unique Python dictionary key from a C++ `// Group N - desc` comment."""
+    cleaned = raw_desc.strip()
+    if cleaned:
+        first_part = cleaned.split("(")[0].split(",")[0].strip()
+        first_part = first_part.replace("ini/default/", "").replace("ini/", "")
+        first_part = first_part.replace(".ini", "").replace("...", "")
+        tokens = [tok for tok in _NON_IDENT_RE.split(first_part) if tok]
+        slug = "".join(tok[:1].upper() + tok[1:] for tok in tokens[:4])
+    else:
+        slug = ""
+
+    base = f"G{group_idx}_{slug}" if slug else f"G{group_idx}"
+    key = base
+    suffix = 2
+    while key in used_keys:
+        key = f"{base}_{suffix}"
+        suffix += 1
+    used_keys.add(key)
+    return key
+
+
+def _parse_cpp_schema_groups(schema_header: Path) -> list[_ExportedGroup]:
+    """Extract ordered `G<n>_L<m>` delimiter entries and inline comments from C++ schema tables."""
+    resolved = _resolve_tables_header(schema_header)
+    raw_hpp = resolved.read_text(encoding="utf-8", errors="replace")
+
+    titles: dict[int, str] = {}
+    for line in raw_hpp.splitlines():
+        match = _GROUP_HEADER_COMMENT_RE.search(line.strip())
+        if match:
+            titles[int(match.group(1))] = (match.group(2) or "").strip()
+
+    groups_map: dict[int, dict[int, list[tuple[str, str]]]] = {}
+    for match in _GROUP_LEVEL_ARRAY_RE.finditer(raw_hpp):
+        grp_idx = int(match.group(1))
+        lvl_idx = int(match.group(2))
+        body = match.group(3)
+        level_entries: list[tuple[str, str]] = []
+        for raw_line in body.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("//"):
+                continue
+            line_match = _LINE_QUOTED_DELIM_RE.match(stripped)
+            if not line_match:
+                continue
+            delim_str = line_match.group(1).encode("utf-8").decode("unicode_escape")
+            inline_cmt = (line_match.group(2) or "").strip()
+            level_entries.append((delim_str, inline_cmt))
+        groups_map.setdefault(grp_idx, {})[lvl_idx] = level_entries
+
+    exported: list[_ExportedGroup] = []
+    used_keys: set[str] = set()
+    for grp_idx in sorted(groups_map.keys()):
+        lvl_dict = groups_map[grp_idx]
+        max_lvl = max(lvl_dict.keys())
+        ordered_levels = [lvl_dict.get(i, []) for i in range(max_lvl + 1)]
+        desc = titles.get(grp_idx, "")
+        key = _derive_group_key(grp_idx, desc, used_keys)
+        exported.append(
+            _ExportedGroup(
+                group_idx=grp_idx,
+                name=key,
+                header_comment=desc,
+                levels=ordered_levels,
+            )
+        )
+    return exported
+
+
+def export_schema_python(
+    output_path: str | os.PathLike[str],
+    *,
+    schema_header: str | os.PathLike[str] = DEFAULT_SCHEMA_HEADER,
+) -> int:
+    """
+    Export built-in C++ schema tables into an editable, commentable Python schema file.
+
+    Parameters
+    ----------
+    output_path : str | os.PathLike[str]
+        Destination `.py` file path to write.
+    schema_header : str | os.PathLike[str], default=DEFAULT_SCHEMA_HEADER
+        Path to `include/ini/schema.hpp` (or sibling `schema_tables.hpp`).
+
+    Returns
+    -------
+    int
+        Number of schema groups exported.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the C++ schema header cannot be found.
+    ValueError
+        If no schema group arrays are present in the header.
+    """
+    groups = _parse_cpp_schema_groups(Path(schema_header))
+    lines: list[str] = [
+        '"""',
+        "Editable candidate schema generated from include/ini/schema.hpp.",
+        "",
+        "Modify SCHEMA_GROUPS freely to test renaming, fusing, splitting, moving delimiters",
+        "across levels, toggling trailing/leading '=', or commenting entries out with '#'.",
+        "",
+        "Run validation with:",
+        "    python tools/test_schema_candidate.py <corpus_dir> --schema <this_file.py>",
+        '"""',
+        "",
+        "SCHEMA_GROUPS: dict[str, list[list[str]]] = {",
+    ]
+
+    for grp in groups:
+        if grp.header_comment:
+            lines.append(f"    # Group {grp.group_idx} - {grp.header_comment}")
+        else:
+            lines.append(f"    # Group {grp.group_idx}")
+        lines.append(f"    {json.dumps(grp.name)}: [")
+        for lvl_idx, entries in enumerate(grp.levels):
+            lines.append(f"        # L{lvl_idx}")
+            lines.append("        [")
+            for delim_str, inline_cmt in entries:
+                encoded = json.dumps(delim_str)
+                if inline_cmt:
+                    lines.append(f"            {encoded},  # {inline_cmt}")
+                else:
+                    lines.append(f"            {encoded},")
+            lines.append("        ],")
+        lines.append("    ],")
+
+    lines.append("}")
+    lines.append("")
+
+    dest = Path(output_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("\n".join(lines), encoding="utf-8")
+    return len(groups)
+
+
+def load_candidate_schema(schema_path: str | os.PathLike[str]) -> CandidateSchema:
+    """
+    Dynamically load and prevalidate `SCHEMA_GROUPS` from an editable Python schema file.
+
+    Parameters
+    ----------
+    schema_path : str | os.PathLike[str]
+        Path to a `.py` file exporting `SCHEMA_GROUPS: dict[str, list[list[str]]]`.
+
+    Returns
+    -------
+    CandidateSchema
+        Validated and compiled named schema groups ready for static analysis and evaluation.
+
+    Raises
+    ------
+    FileNotFoundError
+        If `schema_path` does not exist.
+    TypeError
+        If `SCHEMA_GROUPS` has an invalid structure or non-string delimiter entries.
+    ValueError
+        If `SCHEMA_GROUPS` is missing/empty or any delimiter fails C++ `DelimiterGroup` validation.
+    """
+    path = Path(schema_path).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Candidate schema file not found: {path}")
+
+    spec = importlib.util.spec_from_file_location("_lotm_candidate_schema", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"Failed to load Python module spec from '{path}'.")
+
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    raw_mapping = getattr(module, "SCHEMA_GROUPS", None)
+    if not isinstance(raw_mapping, Mapping):
+        raise ValueError(
+            f"Candidate schema '{path}' must define a mapping named SCHEMA_GROUPS."
+        )
+    if not raw_mapping:
+        raise ValueError(f"SCHEMA_GROUPS in '{path}' cannot be empty.")
+
+    named_groups: list[NamedSchemaGroup] = []
+    for group_name, raw_levels in raw_mapping.items():
+        if not isinstance(group_name, str) or not group_name.strip():
+            raise TypeError(
+                f"Schema group key {group_name!r} must be a non-empty string."
+            )
+        if not isinstance(raw_levels, Sequence) or isinstance(raw_levels, (str, bytes)):
+            raise TypeError(
+                f"Group '{group_name}' must map to a sequence of delimiter level lists."
+            )
+
+        materialized_levels: list[list[str]] = []
+        for lvl_idx, level_seq in enumerate(raw_levels):
+            if not isinstance(level_seq, Sequence) or isinstance(level_seq, (str, bytes)):
+                raise TypeError(
+                    f"Group '{group_name}' level L{lvl_idx} must be a sequence of strings."
+                )
+            level_strs: list[str] = []
+            for item_idx, item in enumerate(level_seq):
+                if not isinstance(item, str):
+                    raise TypeError(
+                        f"Group '{group_name}' L{lvl_idx}[{item_idx}] must be str, "
+                        f"got {type(item).__name__}."
+                    )
+                level_strs.append(item)
+            materialized_levels.append(level_strs)
+
+        try:
+            compiled = DelimiterGroup(materialized_levels)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid delimiter in group '{group_name}': {exc}"
+            ) from exc
+
+        named_groups.append(
+            NamedSchemaGroup(
+                name=group_name,
+                raw_levels=tuple(tuple(lvl) for lvl in materialized_levels),
+                compiled=compiled,
+            )
+        )
+
+    return CandidateSchema(source_path=path, groups=tuple(named_groups))
