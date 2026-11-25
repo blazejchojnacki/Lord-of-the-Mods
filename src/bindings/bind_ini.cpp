@@ -179,9 +179,10 @@ namespace lotm::python {
             sub, "DelimiterGroup", "Immutable handle to a pre-compiled schema group of delimiter levels"
         )
             .def(nb::init<>(), "Creates an empty DelimiterGroup")
-            .def(nb::init<const std::vector<std::vector<std::string>>&>(),
+            .def(nb::init<const std::vector<std::vector<std::string>>&, const std::vector<std::size_t>&>(),
                 nb::arg("levels"),
-                "Prevalidates and compiles a sequence of delimiter string levels into an immutable DelimiterGroup")
+                nb::arg("optional_levels") = std::vector<std::size_t>{},
+                "Prevalidates and compiles a sequence of delimiter string levels and optional level indices into an immutable DelimiterGroup")
             .def_static("from_builtin", &lotm::ini::DelimiterGroup::from_builtin,
                 nb::arg("group_index"),
                 "Returns a zero-copy handle to a built-in INI/INC schema group by index")
@@ -195,6 +196,17 @@ namespace lotm::python {
                 "True if this group represents the built-in .str schema")
             .def_prop_ro("schema_index", &lotm::ini::DelimiterGroup::schema_index,
                 "Built-in INI/INC group index, or None for custom, empty, or .str groups")
+            .def_prop_ro("optional_levels", &lotm::ini::DelimiterGroup::optional_levels,
+                "Sorted list of schema level indices marked as optional wrappers")
+            .def("is_optional_level", &lotm::ini::DelimiterGroup::is_optional_level,
+                nb::arg("schema_index"),
+                "Returns True if the given schema level index is an optional wrapper level")
+            .def("mandatory_depth_of", &lotm::ini::DelimiterGroup::mandatory_depth_of,
+                nb::arg("schema_index"),
+                "Counts mandatory (non-optional) levels strictly preceding schema_index")
+            .def("first_schema_index_for_depth", &lotm::ini::DelimiterGroup::first_schema_index_for_depth,
+                nb::arg("logical_depth"),
+                "Returns the smallest schema level index mapping to logical_depth, or len(self) if none")
             .def("to_list", &lotm::ini::DelimiterGroup::to_strings,
                 "Materializes all compiled levels as a nested list of raw delimiter strings")
             .def("__len__", &lotm::ini::DelimiterGroup::size)
@@ -234,7 +246,18 @@ namespace lotm::python {
             if (const auto idx = self.schema_index(); idx.has_value()) {
                 out += " index=" + std::to_string(*idx);
             }
-            out += " levels=" + std::to_string(self.size()) + ">";
+            out += " levels=" + std::to_string(self.size());
+            if (const auto opt = self.optional_levels(); !opt.empty()) {
+                out += " optional=[";
+                for (std::size_t i = 0; i < opt.size(); ++i) {
+                    if (i > 0) {
+                        out += ", ";
+                    }
+                    out += std::to_string(opt[i]);
+                }
+                out += "]";
+            }
+            out += ">";
             return out;
                 });
 
