@@ -18,12 +18,16 @@ from lotm import _core, ini
 
 
 def test_delimiter_group_bindings_and_validation() -> None:
-    """Verify DelimiterGroup factories, properties, sequence protocol, equality, repr, and prevalidation."""
+    """Verify DelimiterGroup factories, optional levels, properties, sequence protocol, equality, repr, and prevalidation."""
     empty_group = ini.DelimiterGroup()
     assert len(empty_group) == 0
     assert not empty_group.is_static
     assert not empty_group.is_str_schema
     assert empty_group.schema_index is None
+    assert empty_group.optional_levels == []
+    assert not empty_group.is_optional_level(0)
+    assert empty_group.mandatory_depth_of(0) == 0
+    assert empty_group.first_schema_index_for_depth(0) == 0
     assert empty_group.to_list() == []
     assert list(empty_group) == []
     assert empty_group == ini.DelimiterGroup([])
@@ -32,23 +36,38 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert ini.DelimiterGroup.builtin_count() > 4
 
     g4 = ini.DelimiterGroup.from_builtin(4)
-    assert len(g4) == 4
+    assert len(g4) > 0
     assert g4.is_static
     assert not g4.is_str_schema
     assert g4.schema_index == 4
+    assert g4.optional_levels == [1]
+    assert not g4.is_optional_level(0)
+    assert g4.is_optional_level(1)
+    assert not g4.is_optional_level(len(g4))
+    assert g4.mandatory_depth_of(0) == 0
+    assert g4.mandatory_depth_of(1) == 1
+    assert g4.mandatory_depth_of(2) == 1
+    assert g4.first_schema_index_for_depth(0) == 0
+    assert g4.first_schema_index_for_depth(1) == 1
+    assert g4.first_schema_index_for_depth(-1) == len(g4)
+
+    l2_idx = g4.first_schema_index_for_depth(2)
+    assert g4.mandatory_depth_of(l2_idx) == 2
     assert "Object" in g4[0]
-    assert "= FCurve" in g4[-2]
-    assert "= OVERRIDE" in g4[2]
+    assert "ReplaceModule" in g4[1]
+    assert "= FCurve" in g4[l2_idx]
+    assert "= OVERRIDE" in g4[l2_idx]
     assert list(g4) == g4.to_list()
     assert g4 == ini.DelimiterGroup.from_builtin(4)
     assert g4 != ini.DelimiterGroup.from_builtin(0)
     assert "origin='builtin'" in repr(g4)
     assert "index=4" in repr(g4)
+    assert "optional=[1]" in repr(g4)
 
     with pytest.raises(IndexError):
-        _ = g4[10]
+        _ = g4[len(g4) + 5]
     with pytest.raises(IndexError):
-        _ = g4[-10]
+        _ = g4[-(len(g4) + 5)]
     with pytest.raises(IndexError):
         ini.DelimiterGroup.from_builtin(ini.DelimiterGroup.builtin_count())
 
@@ -57,6 +76,7 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert str_group.is_static
     assert str_group.is_str_schema
     assert str_group.schema_index is None
+    assert str_group.optional_levels == []
     assert "OBJECT" in str_group[0]
     assert str_group == ini.DelimiterGroup.from_str_schema()
     assert str_group != g4
@@ -69,9 +89,23 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert not custom_group.is_static
     assert not custom_group.is_str_schema
     assert custom_group.schema_index is None
+    assert custom_group.optional_levels == []
     assert custom_group[0] == ["CustomRoot"]
     assert custom_group[1] == ["Two Words", "Single", "= Curve"]
     assert "origin='custom'" in repr(custom_group)
+
+    # Custom DelimiterGroup with optional_levels
+    opt_levels = [["Root"], ["WrapA", "WrapB"], ["Mod"], ["Leaf"]]
+    custom_opt = ini.DelimiterGroup(opt_levels, optional_levels=[1])
+    assert custom_opt.optional_levels == [1]
+    assert custom_opt.is_optional_level(1)
+    assert custom_opt.mandatory_depth_of(1) == 1
+    assert custom_opt.mandatory_depth_of(2) == 1
+    assert custom_opt.mandatory_depth_of(3) == 2
+    assert custom_opt.first_schema_index_for_depth(1) == 1
+    assert custom_opt.first_schema_index_for_depth(2) == 3
+    assert "optional=[1]" in repr(custom_opt)
+    assert custom_opt != ini.DelimiterGroup(opt_levels)
 
     # Structural equality against built-in G1
     custom_g1 = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
@@ -92,6 +126,16 @@ def test_delimiter_group_bindings_and_validation() -> None:
     ):
         with pytest.raises(ValueError):
             ini.DelimiterGroup([[bad_spec]])
+
+    # Prevalidation rejects invalid optional_levels indices
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([], optional_levels=[0])
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([["L0"], ["L1"], ["L2"]], optional_levels=[0])
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([["L0"], ["L1"], ["L2"]], optional_levels=[2])
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([["L0"], ["L1"], ["L2"]], optional_levels=[5])
 
 
 def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
@@ -511,6 +555,111 @@ def test_construct_file_multi_group_tracking_and_metadata_isolation() -> None:
         )
 
 
+def test_optional_module_wrappers_and_non_stackability() -> None:
+    """Verify AddModule/ReplaceModule/InheritableModule optional wrapping, non-stackability, and custom optional groups."""
+    wrapped_ini = (
+        "Object GondorUnit\n"
+        "    AddModule\n"
+        "        Behavior = EmotionTrackerUpdate ModuleTag_Add\n"
+        "            AddEmotion = OVERRIDE\n"
+        "                Duration = 3000\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "    ReplaceModule ModuleTag_OldBody\n"
+        "        Body = ActiveBody ModuleTag_NewBody\n"
+        "            MaxHealth = 2000\n"
+        "        End\n"
+        "    End\n"
+        "    InheritableModule\n"
+        "        Draw = W3DScriptedModelDraw ModuleTag_WrapDraw\n"
+        "            DefaultModelConditionState\n"
+        "                Model = GUUnit_SKN\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "    Draw = W3DScriptedModelDraw ModuleTag_DirectDraw\n"
+        "        DefaultModelConditionState\n"
+        "            Model = GUDirect_SKN\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("wrappers.ini", strict=True, file_content=wrapped_ini)
+    assert doc.errors == []
+    assert doc.warnings == []
+    assert doc.print() == wrapped_ini + "\n"
+
+    # Stacked module wrappers must not open a nested block
+    stacked_ini = (
+        "Object BadStack\n"
+        "    ReplaceModule ModTag_01\n"
+        "        AddModule\n"
+        "            Body = ActiveBody ModTag_02\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    with pytest.raises(ini.IniParseError):
+        ini.parse_ini("stacked.ini", strict=True, file_content=stacked_ini)
+
+    lenient_stacked = ini.parse_ini(
+        "stacked.ini", strict=False, file_content=stacked_ini
+    )
+    assert len(lenient_stacked.errors) == 1
+
+    # Custom DelimiterGroup with optional_levels supports wrapped + unwrapped siblings and rejects stacking
+    custom_opt_group = ini.DelimiterGroup(
+        [["CustomRoot"], ["CustomWrap"], ["CustomMod"], ["CustomLeaf"]],
+        optional_levels=[1],
+    )
+    custom_payload = (
+        "CustomRoot Alpha\n"
+        "    CustomWrap Tag1\n"
+        "        CustomMod ModA\n"
+        "            CustomLeaf LeafA\n"
+        "                Val = 1\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "    CustomMod ModB\n"
+        "        CustomLeaf LeafB\n"
+        "            Val = 2\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    custom_doc = ini.ConstructFile(
+        name="custom_opt.ini",
+        delimiters=[custom_opt_group],
+        start_level=0,
+        strict=True,
+        file_content=custom_payload,
+    )
+    assert custom_doc.errors == []
+    assert custom_doc.print() == custom_payload + "\n"
+
+    custom_stacked = (
+        "CustomRoot Alpha\n"
+        "    CustomWrap Tag1\n"
+        "        CustomWrap Tag2\n"
+        "            CustomMod ModA\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    with pytest.raises(ini.IniParseError):
+        ini.ConstructFile(
+            name="custom_stacked.ini",
+            delimiters=[custom_opt_group],
+            start_level=0,
+            strict=True,
+            file_content=custom_stacked,
+        )
+
+
 def test_module_level_functions_and_security_guards(
     ini_mod_directory: Path,
     sample_ini_file: Path,
@@ -529,8 +678,7 @@ def test_module_level_functions_and_security_guards(
     )
     assert buf_start == 0
     assert buf_delims is not None
-    assert buf_delims.schema_index == 4
-    assert len(buf_delims) == 4
+    assert buf_delims == ini.DelimiterGroup.from_builtin(4)
 
     # validate_include inside virtual root vs missing relative file vs path traversal escape
     vroot = ini_mod_directory / "data" / "ini"

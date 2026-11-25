@@ -63,7 +63,7 @@ def test_buffer_protocol_ingestion() -> None:
     assert lvl_str == lvl_bytes == lvl_mv == 0
     assert delims_str is not None
     assert delims_str == delims_bytes == delims_mv
-    assert delims_str.schema_index == 4
+    assert delims_str == ini.DelimiterGroup.from_builtin(4)
 
     # Test bytes, bytearray, memoryview, and empty b"" ingestion for parse_ini (ConstructFile)
     doc_bytes = ini.parse_ini("dummy.ini", file_content=ini_content)
@@ -123,8 +123,21 @@ def test_utf8_bom_and_cp1252_encoding_fallback(tmp_path: Path) -> None:
 
 
 def test_structured_value_delimiters_parsing_and_recognition() -> None:
-    """Verify recognize_structure and parse_ini for G4_L2 '= OVERRIDE' and '= FCurve' rules."""
-    # .inc files starting with G4_L2 StructuredValue blocks recognize level 2
+    """Verify recognize_structure and parse_ini for G4 optional wrappers and StructuredValue rules."""
+    g4 = ini.DelimiterGroup.from_builtin(4)
+
+    # .inc files starting with optional wrappers or module blocks map to logical start_level 1
+    for wrapper_sample in (
+        "AddModule\nEnd\n",
+        "ReplaceModule ModTag\nEnd\n",
+        "InheritableModule\nEnd\n",
+        "Draw = W3DScriptedModelDraw ModTag\nEnd\n",
+    ):
+        delims, start_lvl = ini.recognize_structure("wrapper.inc", wrapper_sample)
+        assert delims == g4
+        assert start_lvl == 1
+
+    # .inc files starting with G4 StructuredValue blocks map to logical start_level 2
     for sample in (
         "AddEmotion = OVERRIDE\nEnd\n",
         "CustomEmotion = OVERRIDE ExtraTag\nEnd\n",
@@ -132,12 +145,10 @@ def test_structured_value_delimiters_parsing_and_recognition() -> None:
         "Angle FCurve\nEnd\n",
     ):
         delims, start_lvl = ini.recognize_structure("snippet.inc", sample)
-        assert delims is not None
+        assert delims == g4
         assert start_lvl == 2
-        assert len(delims) == 4
-        assert delims.schema_index == 4
 
-    # .ini files only inspect level 0, so L2 StructuredValue lines do not trigger recognition
+    # .ini files only inspect level 0, so inner StructuredValue lines do not trigger recognition
     ini_delims, ini_lvl = ini.recognize_structure("only.ini", "Size = FCurve\nEnd\n")
     assert ini_delims is None
     assert ini_lvl == 0
