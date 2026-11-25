@@ -77,7 +77,39 @@ namespace lotm::ini {
         }
     };
 
-    using SchemaLevel = std::span<const DelimiterRule>;
+    /**
+     * @brief Single schema nesting level pairing compiled rules with an optional-wrapper flag.
+     *
+     * When `optional` is true, unmatched lines at this level fall through to the next schema
+     * level, while matching a rule advances children to `schema_level + 1` (preventing stacking).
+     */
+    struct SchemaLevel {
+        std::span<const DelimiterRule> rules{};
+        bool optional{ false };
+
+        constexpr SchemaLevel() noexcept = default;
+
+        constexpr SchemaLevel(std::span<const DelimiterRule> r, bool opt = false) noexcept
+            : rules(r), optional(opt) {
+        }
+
+        template <std::size_t N>
+        constexpr SchemaLevel(const std::array<DelimiterRule, N>& arr, bool opt = false) noexcept
+            : rules(arr), optional(opt) {
+        }
+
+        [[nodiscard]] constexpr operator std::span<const DelimiterRule>() const noexcept {
+            return rules;
+        }
+
+        [[nodiscard]] constexpr std::size_t size() const noexcept { return rules.size(); }
+        [[nodiscard]] constexpr bool empty() const noexcept { return rules.empty(); }
+        [[nodiscard]] constexpr const DelimiterRule& operator[](std::size_t idx) const noexcept { return rules[idx]; }
+        [[nodiscard]] constexpr auto begin() const noexcept { return rules.begin(); }
+        [[nodiscard]] constexpr auto end() const noexcept { return rules.end(); }
+        [[nodiscard]] constexpr const DelimiterRule* data() const noexcept { return rules.data(); }
+    };
+
     using SchemaGroup = std::span<const SchemaLevel>;
 
     inline constexpr std::size_t INI_DELIMITER_GROUP_COUNT = 30;
@@ -315,7 +347,7 @@ namespace lotm::ini {
     namespace detail {
 
         [[nodiscard]] constexpr bool validate_static_level(SchemaLevel level) noexcept {
-            for (const auto& rule : level) {
+            for (const auto& rule : level.rules) {
                 if (rule.token_count == 0 || rule.word_count == 0) {
                     return false;
                 }
@@ -417,9 +449,32 @@ namespace lotm::ini {
             return *this;
         }
 
-        explicit DelimiterGroup(std::span<const std::vector<std::string>> raw_levels) {
+        explicit DelimiterGroup(
+            std::span<const std::vector<std::string>> raw_levels,
+            std::span<const std::size_t> optional_level_indices = {}
+        ) {
             if (raw_levels.empty()) {
+                if (!optional_level_indices.empty()) {
+                    throw std::invalid_argument("Cannot specify optional_levels on an empty DelimiterGroup.");
+                }
                 return;
+            }
+
+            std::vector<bool> is_optional(raw_levels.size(), false);
+            for (const std::size_t opt_idx : optional_level_indices) {
+                if (opt_idx >= raw_levels.size()) {
+                    throw std::invalid_argument(
+                        "Optional level index (" + std::to_string(opt_idx) +
+                        ") out of range for DelimiterGroup with " + std::to_string(raw_levels.size()) + " level(s)."
+                    );
+                }
+                if (opt_idx == 0) {
+                    throw std::invalid_argument("Level 0 of a DelimiterGroup cannot be optional.");
+                }
+                if (opt_idx + 1 == raw_levels.size()) {
+                    throw std::invalid_argument("The final level of a DelimiterGroup cannot be optional.");
+                }
+                is_optional[opt_idx] = true;
             }
 
             std::size_t total_chars = 0;
@@ -464,8 +519,12 @@ namespace lotm::ini {
             }
 
             owned->level_spans.reserve(owned->compiled_levels.size());
-            for (const auto& compiled_level : owned->compiled_levels) {
-                owned->level_spans.emplace_back(compiled_level.data(), compiled_level.size());
+            for (std::size_t i = 0; i < owned->compiled_levels.size(); ++i) {
+                const auto& compiled_level = owned->compiled_levels[i];
+                owned->level_spans.emplace_back(
+                    std::span<const DelimiterRule>{ compiled_level.data(), compiled_level.size() },
+                    is_optional[i]
+                );
             }
 
             levels_ = owned->level_spans;
@@ -473,8 +532,14 @@ namespace lotm::ini {
             origin_ = SchemaOrigin::Custom;
         }
 
-        explicit DelimiterGroup(const std::vector<std::vector<std::string>>& raw_levels)
-            : DelimiterGroup(std::span<const std::vector<std::string>>{ raw_levels }) {
+        explicit DelimiterGroup(
+            const std::vector<std::vector<std::string>>& raw_levels,
+            const std::vector<std::size_t>& optional_level_indices = {}
+        )
+            : DelimiterGroup(
+                std::span<const std::vector<std::string>>{ raw_levels },
+                std::span<const std::size_t>{ optional_level_indices }
+            ) {
         }
 
         [[nodiscard]] static DelimiterGroup from_builtin(std::size_t group_index) {
@@ -504,6 +569,54 @@ namespace lotm::ini {
         [[nodiscard]] bool empty() const noexcept { return levels_.empty(); }
         [[nodiscard]] SchemaLevel operator[](std::size_t level) const noexcept { return levels_[level]; }
 
+        [[nodiscard]] bool is_optional_level(std::size_t schema_idx) const noexcept {
+            return schema_idx < levels_.size() && levels_[schema_idx].optional;
+        }
+
+        [[nodiscard]] std::vector<std::size_t> optional_levels() const {
+            std::vector<std::size_t> out;
+            for (std::size_t i = 0; i < levels_.size(); ++i) {
+                if (levels_[i].optional) {
+                    out.push_back(i);
+                }
+            }
+            return out;
+        }
+
+        /**
+         * @brief Counts mandatory (non-optional) levels strictly preceding `schema_idx`.
+         */
+        [[nodiscard]] int mandatory_depth_of(std::size_t schema_idx) const noexcept {
+            const std::size_t bound = std::min(schema_idx, levels_.size());
+            int depth = 0;
+            for (std::size_t i = 0; i < bound; ++i) {
+                if (!levels_[i].optional) {
+                    ++depth;
+                }
+            }
+            return depth;
+        }
+
+        /**
+         * @brief Returns the smallest schema level index whose `mandatory_depth_of(i) == logical_depth`,
+         *        or `size()` if no level maps to `logical_depth`.
+         */
+        [[nodiscard]] std::size_t first_schema_index_for_depth(int logical_depth) const noexcept {
+            if (logical_depth < 0) {
+                return levels_.size();
+            }
+            int depth = 0;
+            for (std::size_t i = 0; i < levels_.size(); ++i) {
+                if (depth == logical_depth) {
+                    return i;
+                }
+                if (!levels_[i].optional) {
+                    ++depth;
+                }
+            }
+            return levels_.size();
+        }
+
         [[nodiscard]] SchemaOrigin origin() const noexcept { return origin_; }
         [[nodiscard]] bool is_static() const noexcept {
             return origin_ == SchemaOrigin::BuiltinIni || origin_ == SchemaOrigin::BuiltinStr;
@@ -514,10 +627,10 @@ namespace lotm::ini {
         [[nodiscard]] std::vector<std::vector<std::string>> to_strings() const {
             std::vector<std::vector<std::string>> out;
             out.reserve(levels_.size());
-            for (const auto level : levels_) {
+            for (const auto& level : levels_) {
                 std::vector<std::string> level_strs;
                 level_strs.reserve(level.size());
-                for (const auto& rule : level) {
+                for (const auto& rule : level.rules) {
                     level_strs.emplace_back(rule.raw);
                 }
                 out.push_back(std::move(level_strs));
@@ -533,7 +646,8 @@ namespace lotm::ini {
                 return false;
             }
             for (std::size_t i = 0; i < levels_.size(); ++i) {
-                if (levels_[i].size() != other.levels_[i].size()) {
+                if (levels_[i].optional != other.levels_[i].optional ||
+                    levels_[i].size() != other.levels_[i].size()) {
                     return false;
                 }
                 for (std::size_t j = 0; j < levels_[i].size(); ++j) {

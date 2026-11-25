@@ -144,6 +144,11 @@ namespace lotm::ini {
             "FXList"  // specific to ini/fxlist.ini, ini/object/modcinematic/cinematicobjects.ini
             }));
         inline constexpr auto G4_L1 = compile_static_rules(std::to_array<std::string_view>({
+            "AddModule",  // specific to ini/object/civilian/civilianunit.ini
+            "ReplaceModule",  // multiple - optional module wrapper level
+            "InheritableModule"  // specific to ini/default/object.ini
+            }));
+        inline constexpr auto G4_L2 = compile_static_rules(std::to_array<std::string_view>({
             "Draw =",  // standard object
             "Body =",  // standard object
             "ArmorSet",  // standard object
@@ -157,9 +162,6 @@ namespace lotm::ini {
             "Behavior =",  // standard object - shadowed by L2 for some files
             "AutoResolveArmor",  // standard object - shadowed by L0 in some files
             "AutoResolveWeapon",  // standard object - shadowed by L0 in some files
-            "AddModule",  // specific to ini/object/civilian/civilianunit.ini
-            "ReplaceModule",  // multiple - special case with hardcoded behavior of shifting levels by one
-            "InheritableModule",  // specific to ini/default/object.ini
             "FormationPreviewDecal",  // few
             "FormationPreviewItemDecal",  // few
             "Alpha =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
@@ -185,7 +187,7 @@ namespace lotm::ini {
             "EvaEvent",  // specific to ini/fxlist.ini
             "AttachedModel"  // specific to ini/fxlist.ini
             }));
-        inline constexpr auto G4_L2 = compile_static_rules(std::to_array<std::string_view>({
+        inline constexpr auto G4_L3 = compile_static_rules(std::to_array<std::string_view>({
             "LodOptions =",  // standard object
             "DefaultModelConditionState",  // standard object
             "ModelConditionState =",  // standard object
@@ -207,11 +209,17 @@ namespace lotm::ini {
             "= OVERRIDE",  // multiple - structured value delimiter (only: AddEmotion = OVERRIDE)
             "= FCurve"  // specific to ini/object/system/system.ini - structured value delimiter (among others: Angle = FCurve)
             }));
-        inline constexpr auto G4_L3 = compile_static_rules(std::to_array<std::string_view>({
+        inline constexpr auto G4_L4 = compile_static_rules(std::to_array<std::string_view>({
             "Animation =",  // standard object - shadows single level delimiter
             "UnitSpecificSounds"  // few. Shadowed by L1 and crowdresonse L2
             }));
-        inline constexpr auto G4 = std::to_array<SchemaLevel>({ G4_L0, G4_L1, G4_L2, G4_L3 });
+        inline constexpr auto G4 = std::to_array<SchemaLevel>({
+            G4_L0,
+            { G4_L1, true },
+            G4_L2,
+            G4_L3,
+            G4_L4
+            });
 
         // Group 5 - createaherosystem.ini
         inline constexpr auto G5_L0 = compile_static_rules(std::to_array<std::string_view>({
@@ -663,7 +671,13 @@ namespace lotm::ini {
 
         [[nodiscard]] constexpr bool validate_builtin_schemas() noexcept {
             for (const auto group : BUILTIN_INI_DELIMITER_GROUPS) {
-                for (const auto level : group) {
+                if (group.empty()) {
+                    return false;
+                }
+                if (group.front().optional || group.back().optional) {
+                    return false;
+                }
+                for (const auto& level : group) {
                     if (!validate_static_level(level)) {
                         return false;
                     }

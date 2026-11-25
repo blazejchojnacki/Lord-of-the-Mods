@@ -158,15 +158,19 @@ namespace lotm::ini {
     private:
         using ContextPtr = std::variant<ConstructFile*, ConstructLevel*, ScriptNode*>;
 
-        std::vector<ContextPtr> context_stack_{};
+        struct ContextFrame {
+            ContextPtr node;
+            std::size_t schema_level{ 0 };
+        };
+
+        std::vector<ContextFrame> context_stack_{};
         bool user_supplied_delimiters_{ false };
 
         void construct_from_utf8_view(std::string_view content_view, bool preserve_metadata = false);
-        [[nodiscard]] int get_lookup_level() const noexcept;
         void append_to_active_context(AstNode node);
 
         template <typename NodeT>
-        NodeT* push_context_node(NodeT&& node, std::string& last_comment);
+        NodeT* push_context_node(NodeT&& node, std::size_t next_schema_level, std::string& last_comment);
 
         void parse_line(std::string_view raw_line, std::size_t line_num, LexedLine& lex_scratch, std::string& last_comment);
         void handle_empty_line(std::string_view raw_line, std::string& last_comment);
