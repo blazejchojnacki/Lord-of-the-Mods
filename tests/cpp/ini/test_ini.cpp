@@ -153,9 +153,44 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(blk6._class == "CustomInner");
         CHECK(blk6.name == "ReturnedBlock");
 
-        // Built-in G4_L1 "Draw =" was NOT matched because user-supplied groups are isolated from built-ins
+        // Built-in G4_L2 "Draw =" was NOT matched because user-supplied groups are isolated from built-ins
         REQUIRE(std::holds_alternative<StatementNode>(std::get<AstNode>(meta_cf[7])));
         CHECK(std::get<StatementNode>(std::get<AstNode>(meta_cf[7])).text == "Draw = W3DScriptedModelDraw ShouldStayStatement");
+
+        // Custom DelimiterGroup with an optional level supports both wrapped and direct children, and rejects stacking
+        ConstructFile opt_custom;
+        opt_custom.name = "custom_opt.ini";
+        opt_custom.delimiters = {
+            DelimiterGroup{
+                std::vector<std::vector<std::string>>{
+                    { "CustomRoot" },
+                    { "CustomWrap" },
+                    { "CustomMod" },
+                    { "CustomLeaf" }
+                },
+                std::vector<std::size_t>{ 1 }
+            }
+        };
+        opt_custom.start_level = 0;
+        opt_custom.strict = true;
+        opt_custom.file_content =
+            "CustomRoot Alpha\n"
+            "    CustomWrap WrapTag\n"
+            "        CustomMod ModA\n"
+            "            CustomLeaf LeafA\n"
+            "                Key = 1\n"
+            "            End\n"
+            "        End\n"
+            "    End\n"
+            "    CustomMod ModB\n"
+            "        CustomLeaf LeafB\n"
+            "            Key = 2\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+        opt_custom.construct_with_metadata();
+        CHECK(opt_custom.errors.empty());
+        CHECK(opt_custom.print() == opt_custom.file_content.value() + "\n");
 
         // Disk-backed construct_with_metadata
         const fs::path disk_inc = temp.write_file("disk_meta.inc", "CustomInner DiskBlock\nEnd\n");
@@ -224,7 +259,103 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_FALSE(cf.print().empty());
     }
 
-    SECTION("Handles #define ordering, #include, ReplaceModule depth shift, StructuredValue blocks (FCurve, OVERRIDE), BeginScript, multi-flag headers, and deduplicated multi-group switching") {
+    SECTION("Optional module wrapper level (AddModule, ReplaceModule, InheritableModule) indents +1 when present and rejects stacking") {
+        const std::string wrapped_ini =
+            "Object GondorUnit\n"
+            "    AddModule\n"
+            "        Behavior = EmotionTrackerUpdate ModuleTag_AddEmotion\n"
+            "            AddEmotion = OVERRIDE\n"
+            "                Duration = 3000\n"
+            "            End\n"
+            "        End\n"
+            "    End\n"
+            "    ReplaceModule ModuleTag_OldBody\n"
+            "        Body = ActiveBody ModuleTag_NewBody\n"
+            "            MaxHealth = 2000\n"
+            "        End\n"
+            "    End\n"
+            "    InheritableModule\n"
+            "        Draw = W3DScriptedModelDraw ModuleTag_DrawWrap\n"
+            "            DefaultModelConditionState\n"
+            "                Model = GUUnit_SKN\n"
+            "            End\n"
+            "        End\n"
+            "    End\n"
+            "    Draw = W3DScriptedModelDraw ModuleTag_DirectDraw\n"
+            "        DefaultModelConditionState\n"
+            "            Model = GUDirect_SKN\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+
+        ConstructFile cf{ "wrappers.ini", true, wrapped_ini };
+        CHECK(cf.errors.empty());
+        CHECK(cf.warnings.empty());
+        CHECK(cf.print() == wrapped_ini + "\n");
+
+        const ConstructLevel* obj = cf.find_block("Object", "GondorUnit");
+        REQUIRE(obj != nullptr);
+        REQUIRE(obj->find_block("AddModule") != nullptr);
+        REQUIRE(obj->find_block("ReplaceModule", "ModuleTag_OldBody") != nullptr);
+        REQUIRE(obj->find_block("InheritableModule") != nullptr);
+        REQUIRE(obj->find_block("Draw", "W3DScriptedModelDraw", "ModuleTag_DirectDraw") != nullptr);
+        CHECK(cf.find_block("AddEmotion", "OVERRIDE", std::nullopt, true) != nullptr);
+
+        // Non-stackability: nesting AddModule inside ReplaceModule must NOT open a nested block
+        const std::string stacked_mixed =
+            "Object BadStack\n"
+            "    ReplaceModule ModTag_01\n"
+            "        AddModule\n"
+            "            Body = ActiveBody ModTag_02\n"
+            "                MaxHealth = 100\n"
+            "            End\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+        CHECK_THROWS_AS(ConstructFile("stacked_mixed.ini", true, stacked_mixed), IniParseError);
+        ConstructFile stacked_lenient{ "stacked_mixed.ini", false, stacked_mixed };
+        REQUIRE(stacked_lenient.errors.size() == 1);
+        CHECK(stacked_lenient.errors[0].find("negative level reached") != std::string::npos);
+
+        // Non-stackability: nesting ReplaceModule inside ReplaceModule must also fail in strict mode
+        const std::string stacked_same =
+            "Object BadSameStack\n"
+            "    ReplaceModule ModTag_01\n"
+            "        ReplaceModule ModTag_02\n"
+            "            Body = ActiveBody ModTag_03\n"
+            "            End\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+        CHECK_THROWS_AS(ConstructFile("stacked_same.ini", true, stacked_same), IniParseError);
+
+        // .inc starting with an optional wrapper allows wrappers, direct modules, and cross-group depth-1 siblings
+        const std::string wrapper_inc =
+            "ReplaceModule ModuleTag_OldBody\n"
+            "    Body = ActiveBody ModuleTag_NewBody\n"
+            "        MaxHealth = 1500\n"
+            "    End\n"
+            "End\n"
+            "Draw = W3DScriptedModelDraw ModuleTag_01\n"
+            "    ExtraPublicBone = BONE01\n"
+            "End\n"
+            "AddModule\n"
+            "    Behavior = AIUpdateInterface ModuleTag_AI\n"
+            "    End\n"
+            "End\n"
+            "DamageNugget\n"
+            "    Damage = 40\n"
+            "End\n";
+        ConstructFile inc_cf{ "wrapper_siblings.inc", true, wrapper_inc };
+        CHECK(inc_cf.start_level == 1);
+        CHECK(inc_cf.errors.empty());
+        REQUIRE(inc_cf.size() == 4);
+        REQUIRE(inc_cf.delimiters.size() == 2);
+        CHECK(inc_cf.delimiters[0].schema_index() == 4);
+        CHECK(inc_cf.delimiters[1].schema_index() == 24);
+    }
+
+    SECTION("Handles #define ordering, #include, optional wrappers, StructuredValue blocks (FCurve, OVERRIDE), BeginScript, multi-flag headers, and deduplicated multi-group switching") {
         const std::string ini_content =
             "#include \"..\\first_include.inc\" ; inc before define\n"
             "#define DAMAGE_MACRO 100 ; macro cmt\n"
@@ -372,41 +503,62 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
     }
 
     SECTION("Enforces MAX_INI_DEPTH = 16 against stack exhaustion on blocks, StructuredValue blocks, and BeginScript") {
-        // Exact depth MAX_INI_DEPTH (16) ending on a G4_L2 StructuredValue block succeeds
-        std::string ok_depth = "Object RootObj\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH - 3; ++i) {
-            ok_depth += "ReplaceModule ModTag\n";
+        // Build a custom 17-level DelimiterGroup to exercise MAX_INI_DEPTH cleanly without stacking wrappers
+        std::vector<std::vector<std::string>> deep_levels;
+        deep_levels.reserve(MAX_INI_DEPTH + 1);
+        for (std::size_t i = 0; i <= MAX_INI_DEPTH; ++i) {
+            if (i >= MAX_INI_DEPTH - 1) {
+                deep_levels.push_back({ "Level" + std::to_string(i), "= FCurve" });
+            }
+            else {
+                deep_levels.push_back({ "Level" + std::to_string(i) });
+            }
         }
-        ok_depth += "Behavior = ModTag\n";
+        const DelimiterGroup deep_group{ deep_levels };
+
+        auto parse_deep = [&](std::string name, std::string content) {
+            ConstructFile cf;
+            cf.name = std::move(name);
+            cf.delimiters = { deep_group };
+            cf.start_level = 0;
+            cf.strict = true;
+            cf.file_content = std::move(content);
+            cf.construct_with_metadata();
+            };
+
+        // Exact depth MAX_INI_DEPTH (16) ending on a StructuredValue block succeeds
+        std::string ok_depth;
+        for (std::size_t i = 0; i < MAX_INI_DEPTH - 1; ++i) {
+            ok_depth += "Level" + std::to_string(i) + " Block\n";
+        }
         ok_depth += "Size = FCurve\n";
         for (std::size_t i = 0; i < MAX_INI_DEPTH; ++i) {
             ok_depth += "End\n";
         }
-        CHECK_NOTHROW(ConstructFile("ok_depth.ini", true, ok_depth));
+        CHECK_NOTHROW(parse_deep("ok_depth.ini", ok_depth));
 
-        // Exceeding MAX_INI_DEPTH on a G4_L2 StructuredValue block throws IniParseError
-        std::string overflow_fcurve = "Object RootObj\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH - 2; ++i) {
-            overflow_fcurve += "ReplaceModule ModTag\n";
+        // Exceeding MAX_INI_DEPTH on a StructuredValue block throws IniParseError
+        std::string overflow_fcurve;
+        for (std::size_t i = 0; i < MAX_INI_DEPTH; ++i) {
+            overflow_fcurve += "Level" + std::to_string(i) + " Block\n";
         }
-        overflow_fcurve += "Behavior = ModTag\n";
         overflow_fcurve += "Size = FCurve\n";
-        CHECK_THROWS_AS(ConstructFile("overflow_fcurve.ini", true, overflow_fcurve), IniParseError);
+        CHECK_THROWS_AS(parse_deep("overflow_fcurve.ini", overflow_fcurve), IniParseError);
 
         // Exceeding MAX_INI_DEPTH on BeginScript throws IniParseError
-        std::string overflow_script = "Object RootObj\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH - 1; ++i) {
-            overflow_script += "ReplaceModule ModTag\n";
+        std::string overflow_script;
+        for (std::size_t i = 0; i < MAX_INI_DEPTH; ++i) {
+            overflow_script += "Level" + std::to_string(i) + " Block\n";
         }
         overflow_script += "BeginScript\n";
-        CHECK_THROWS_AS(ConstructFile("overflow_script.ini", true, overflow_script), IniParseError);
+        CHECK_THROWS_AS(parse_deep("overflow_script.ini", overflow_script), IniParseError);
 
-        // Deep ReplaceModule nesting to hit MAX_INI_DEPTH on ConstructClass in handle_block_start
-        std::string overflow_block = "Object RootObj\n";
-        for (std::size_t i = 0; i < MAX_INI_DEPTH; ++i) {
-            overflow_block += "ReplaceModule ModTag\n";
+        // Exceeding MAX_INI_DEPTH on a ConstructClass block in handle_block_start throws IniParseError
+        std::string overflow_block;
+        for (std::size_t i = 0; i <= MAX_INI_DEPTH; ++i) {
+            overflow_block += "Level" + std::to_string(i) + " Block\n";
         }
-        CHECK_THROWS_AS(ConstructFile("overflow_block.ini", true, overflow_block), IniParseError);
+        CHECK_THROWS_AS(parse_deep("overflow_block.ini", overflow_block), IniParseError);
     }
 
     SECTION("Enforces legacy 32-bit SAGE Engine string buffer limits on classes, names, and identifiers") {

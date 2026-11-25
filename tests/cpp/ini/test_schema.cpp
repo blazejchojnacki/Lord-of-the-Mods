@@ -160,13 +160,13 @@ TEST_CASE("Compile-time and runtime delimiter schema rules", "[ini][schema]") {
         CHECK(compiled[3].raw == "= Multi Val");
         CHECK(compiled[4].raw == "= FCurve");
 
-        // Verify compile-time G4_L2 contains both StructuredValue rules at the tail
-        const auto& g4_l2_rules = schema_tables::G4_L2;
-        REQUIRE(g4_l2_rules.size() >= 2);
-        CHECK(g4_l2_rules[g4_l2_rules.size() - 2].kind == DelimiterKind::StructuredValue);
-        CHECK(g4_l2_rules[g4_l2_rules.size() - 2].raw == "= OVERRIDE");
-        CHECK(g4_l2_rules[g4_l2_rules.size() - 1].kind == DelimiterKind::StructuredValue);
-        CHECK(g4_l2_rules[g4_l2_rules.size() - 1].raw == "= FCurve");
+        // Verify compile-time G4_L3 contains both StructuredValue rules at the tail
+        const auto& g4_l3_rules = schema_tables::G4_L3;
+        REQUIRE(g4_l3_rules.size() >= 2);
+        CHECK(g4_l3_rules[g4_l3_rules.size() - 2].kind == DelimiterKind::StructuredValue);
+        CHECK(g4_l3_rules[g4_l3_rules.size() - 2].raw == "= OVERRIDE");
+        CHECK(g4_l3_rules[g4_l3_rules.size() - 1].kind == DelimiterKind::StructuredValue);
+        CHECK(g4_l3_rules[g4_l3_rules.size() - 1].raw == "= FCurve");
     }
 
     SECTION("match_delimiter_rule handles ConstructClass, StructuredValue, optional '=', precedence, and false-positive guards") {
@@ -274,7 +274,7 @@ TEST_CASE("Compile-time and runtime delimiter schema rules", "[ini][schema]") {
     }
 }
 
-TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equality", "[ini][schema][delimiter_group]") {
+TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move safety, and equality", "[ini][schema][delimiter_group]") {
     SECTION("Default empty group, built-in INI groups, and built-in STR group") {
         const DelimiterGroup empty_grp;
         CHECK(empty_grp.empty());
@@ -283,6 +283,10 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
         CHECK_FALSE(empty_grp.is_static());
         CHECK_FALSE(empty_grp.is_str_schema());
         CHECK_FALSE(empty_grp.schema_index().has_value());
+        CHECK(empty_grp.optional_levels().empty());
+        CHECK_FALSE(empty_grp.is_optional_level(0));
+        CHECK(empty_grp.mandatory_depth_of(0) == 0);
+        CHECK(empty_grp.first_schema_index_for_depth(0) == 0);
         CHECK(empty_grp.to_strings().empty());
         CHECK(empty_grp.levels().empty());
 
@@ -296,7 +300,7 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
 
         const DelimiterGroup g4 = DelimiterGroup::from_builtin(4);
         CHECK_FALSE(g4.empty());
-        CHECK(g4.size() == 4);
+        CHECK(g4.size() == schema_tables::G4.size());
         CHECK(g4.origin() == SchemaOrigin::BuiltinIni);
         CHECK(g4.is_static());
         CHECK_FALSE(g4.is_str_schema());
@@ -304,30 +308,78 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
         CHECK(*g4.schema_index() == 4);
         CHECK(g4.levels().data() == INI_DELIMITER_GROUPS[4].data());
         CHECK(g4[0][0].raw == "Object");
-        CHECK(g4.to_strings().size() == 4);
+        CHECK(g4.to_strings().size() == schema_tables::G4.size());
         CHECK(g4 == DelimiterGroup::from_builtin_unchecked(4));
         CHECK_FALSE(g4 == DelimiterGroup::from_builtin(0));
 
         CHECK_THROWS_AS(DelimiterGroup::from_builtin(DelimiterGroup::builtin_count()), std::out_of_range);
 
         const DelimiterGroup str_grp = DelimiterGroup::from_str_schema();
-        CHECK(str_grp.size() == 1);
+        CHECK(str_grp.size() == STR_DELIMITER_GROUP.size());
         CHECK(str_grp.origin() == SchemaOrigin::BuiltinStr);
         CHECK(str_grp.is_static());
         CHECK(str_grp.is_str_schema());
         CHECK_FALSE(str_grp.schema_index().has_value());
+        CHECK(str_grp.optional_levels().empty());
         CHECK(str_grp[0].size() == STR_DELIMITER_LEVEL.size());
         CHECK(str_grp.levels().data() == STR_DELIMITER_GROUP.data());
         CHECK(str_grp == DelimiterGroup::from_str_schema());
         CHECK_FALSE(str_grp == g4);
     }
 
-    SECTION("Custom DelimiterGroup compiles, sorts, preserves SSO/move safety, and compares structurally") {
+    SECTION("Optional-level depth mapping on G4 and all built-in groups") {
+        const DelimiterGroup g4 = DelimiterGroup::from_builtin(4);
+        REQUIRE(g4.size() == schema_tables::G4.size());
+
+        // Dynamic parity against schema_tables::G4
+        for (std::size_t i = 0; i < g4.size(); ++i) {
+            CHECK(g4.is_optional_level(i) == schema_tables::G4[i].optional);
+        }
+        CHECK_FALSE(g4.is_optional_level(g4.size()));
+        CHECK(g4.optional_levels() == std::vector<std::size_t>{ 1 });
+
+        // G4 depth mapping: Index 0 -> 0, Index 1 (optional wrappers) -> 1, Index 2 (Draw =) -> 1, Index 3 (LodOptions =) -> 2, Index 4 (Animation =) -> 3
+        CHECK(g4.mandatory_depth_of(0) == 0);
+        CHECK(g4.mandatory_depth_of(1) == 1);
+        CHECK(g4.mandatory_depth_of(2) == 1);
+        CHECK(g4.mandatory_depth_of(3) == 2);
+        CHECK(g4.mandatory_depth_of(4) == 3);
+        CHECK(g4.mandatory_depth_of(g4.size()) == 4);
+
+        CHECK(g4.first_schema_index_for_depth(-1) == g4.size());
+        CHECK(g4.first_schema_index_for_depth(0) == 0);
+        CHECK(g4.first_schema_index_for_depth(1) == 1);
+        CHECK(g4.first_schema_index_for_depth(2) == 3);
+        CHECK(g4.first_schema_index_for_depth(3) == 4);
+        CHECK(g4.first_schema_index_for_depth(4) == g4.size());
+
+        // StructuredValue rules sit at logical depth 2
+        const std::size_t l2_idx = g4.first_schema_index_for_depth(2);
+        REQUIRE(l2_idx < g4.size());
+        CHECK(g4[l2_idx].data() == schema_tables::G4_L3.data());
+
+        // Standard groups without optional levels satisfy identity depth mapping
+        for (std::size_t grp_idx = 0; grp_idx < DelimiterGroup::builtin_count(); ++grp_idx) {
+            const DelimiterGroup grp = DelimiterGroup::from_builtin_unchecked(grp_idx);
+            CHECK(grp.size() == INI_DELIMITER_GROUPS[grp_idx].size());
+            CHECK_FALSE(grp.is_optional_level(0));
+            CHECK_FALSE(grp.is_optional_level(grp.size() - 1));
+            if (grp.optional_levels().empty()) {
+                for (std::size_t lvl = 0; lvl < grp.size(); ++lvl) {
+                    CHECK(grp.mandatory_depth_of(lvl) == static_cast<int>(lvl));
+                    CHECK(grp.first_schema_index_for_depth(static_cast<int>(lvl)) == lvl);
+                }
+            }
+        }
+    }
+
+    SECTION("Custom DelimiterGroup compiles, sorts, supports optional_levels, preserves SSO/move safety, and compares structurally") {
         std::vector<std::vector<std::string>> raw = {
             { "Root" },
+            { "WrapperA", "WrapperB" },
             { "= Curve", "A", "Two Words", "LongerDelimiterNameExceedingSmallStringOptimization" }
         };
-        DelimiterGroup custom{ raw };
+        DelimiterGroup custom{ raw, std::vector<std::size_t>{ 1 } };
         // Mutate and clear original input to ensure zero reliance on caller strings
         raw[0][0] = "MUTATED";
         raw.clear();
@@ -336,14 +388,25 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
         CHECK_FALSE(custom.is_static());
         CHECK_FALSE(custom.is_str_schema());
         CHECK_FALSE(custom.schema_index().has_value());
-        REQUIRE(custom.size() == 2);
-        REQUIRE(custom[1].size() == 4);
-        CHECK(custom[1][0].raw == "Two Words");
-        CHECK(custom[1][1].raw == "A");
-        CHECK(custom[1][2].raw == "LongerDelimiterNameExceedingSmallStringOptimization");
-        CHECK(custom[1][3].raw == "= Curve");
+        REQUIRE(custom.size() == 3);
+        CHECK(custom.optional_levels() == std::vector<std::size_t>{ 1 });
+        CHECK_FALSE(custom.is_optional_level(0));
+        CHECK(custom.is_optional_level(1));
+        CHECK_FALSE(custom.is_optional_level(2));
+        CHECK(custom.mandatory_depth_of(0) == 0);
+        CHECK(custom.mandatory_depth_of(1) == 1);
+        CHECK(custom.mandatory_depth_of(2) == 1);
+        CHECK(custom.first_schema_index_for_depth(0) == 0);
+        CHECK(custom.first_schema_index_for_depth(1) == 1);
+        CHECK(custom.first_schema_index_for_depth(2) == custom.size());
 
-        // Copy and move operations preserve valid string_view slices
+        REQUIRE(custom[2].size() == 4);
+        CHECK(custom[2][0].raw == "Two Words");
+        CHECK(custom[2][1].raw == "A");
+        CHECK(custom[2][2].raw == "LongerDelimiterNameExceedingSmallStringOptimization");
+        CHECK(custom[2][3].raw == "= Curve");
+
+        // Copy and move operations preserve valid string_view slices and optional metadata
         DelimiterGroup copied{ custom };
         CHECK(copied == custom);
 
@@ -355,6 +418,7 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
         CHECK(copied.empty());
         CHECK(copied.origin() == SchemaOrigin::Empty);
         CHECK(moved == custom);
+        CHECK(moved.optional_levels() == std::vector<std::size_t>{ 1 });
 
         DelimiterGroup move_assigned;
         move_assigned = std::move(copy_assigned);
@@ -362,10 +426,20 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
         CHECK(move_assigned == custom);
 
         const auto lex_sv = lex_line("Height = Curve Tag1");
-        const DelimiterRule* matched = match_delimiter_rule(lex_sv.line_tokens, move_assigned[1]);
+        const DelimiterRule* matched = match_delimiter_rule(lex_sv.line_tokens, move_assigned[2]);
         REQUIRE(matched != nullptr);
         CHECK(matched->raw == "= Curve");
         CHECK(matched->kind == DelimiterKind::StructuredValue);
+
+        // Same rules with different optional_levels must not compare equal
+        const DelimiterGroup same_rules_mandatory{
+            std::vector<std::vector<std::string>>{
+                { "Root" },
+                { "WrapperA", "WrapperB" },
+                { "= Curve", "A", "Two Words", "LongerDelimiterNameExceedingSmallStringOptimization" }
+            }
+        };
+        CHECK_FALSE(custom == same_rules_mandatory);
 
         // Structural equality between custom group and equivalent built-in group (G1)
         const DelimiterGroup custom_g1{ std::vector<std::vector<std::string>>{
@@ -391,7 +465,7 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
         CHECK_FALSE(custom_g1 == diff_rule);
     }
 
-    SECTION("Custom DelimiterGroup prevalidation rejects malformed specifications") {
+    SECTION("Custom DelimiterGroup prevalidation rejects malformed specifications and invalid optional_levels") {
         auto make_single = [](std::string spec) {
             return DelimiterGroup{ std::vector<std::vector<std::string>>{ { std::move(spec) } } };
             };
@@ -408,6 +482,20 @@ TEST_CASE("DelimiterGroup .rodata views, prevalidation, move safety, and equalit
         CHECK_THROWS_AS(make_single("Object // comment"), std::invalid_argument);
         CHECK_THROWS_AS(make_single("T1 T2 T3 T4 T5 T6 T7 T8 T9"), std::invalid_argument);
         CHECK_THROWS_AS(make_single(std::string(MAX_DELIMITER_LEN + 1, 'X')), std::invalid_argument);
+
+        // Invalid optional_levels invariants
+        const std::vector<std::vector<std::string>> three_levels = {
+            { "L0" },
+            { "L1" },
+            { "L2" }
+        };
+        CHECK_THROWS_AS(
+            (DelimiterGroup{ std::vector<std::vector<std::string>>{}, std::vector<std::size_t>{ 0 } }),
+            std::invalid_argument
+        );
+        CHECK_THROWS_AS((DelimiterGroup{ three_levels, std::vector<std::size_t>{ 0 } }), std::invalid_argument);
+        CHECK_THROWS_AS((DelimiterGroup{ three_levels, std::vector<std::size_t>{ 2 } }), std::invalid_argument);
+        CHECK_THROWS_AS((DelimiterGroup{ three_levels, std::vector<std::size_t>{ 3 } }), std::invalid_argument);
 
         // Exact boundary MAX_DELIMITER_LEN succeeds even with trailing " ="
         CHECK_NOTHROW(make_single(std::string(MAX_DELIMITER_LEN, 'A') + " ="));
