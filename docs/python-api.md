@@ -202,28 +202,45 @@ The `lotm.ini` package provides a native C++20 AST parser, iterative serializer,
 * **`SUPPORTED_EXTENSIONS`**: Tuple of supported configuration extensions (`(".ini", ".inc", ".str")`).
 
 ### `DelimiterGroup`
-Immutable handle to a pre-compiled schema group of delimiter levels. Built-in groups reference compile-time `.rodata` tables directly with zero heap allocations, while user-supplied groups prevalidate all specifications on construction (`ValueError` on empty, malformed, comment-containing, or oversized specs) before parsing.
+Immutable handle to a pre-compiled schema group of delimiter levels, supporting interior optional wrapper levels across both built-in `.rodata` tables and user-supplied groups. Built-in groups reference compile-time `.rodata` tables directly with zero heap allocations, while user-supplied groups prevalidate all specifications and optional level indices on construction (`ValueError` on malformed specs, out-of-range indices, or marking level `0` or the final level optional).
 
 * **Constructors & Factories**:
   * `DelimiterGroup()` — creates an empty group.
-  * `DelimiterGroup(levels: Sequence[Sequence[str]])` — validates and compiles custom delimiter levels (including leading-`=` structured-value rules such as `"= FCurve"`).
+  * `DelimiterGroup(levels: Sequence[Sequence[str]], optional_levels: Sequence[int] = ())` — validates and compiles custom delimiter levels (including leading-`=` structured-value rules such as `"= FCurve"`) and optional wrapper level indices.
   * `DelimiterGroup.from_builtin(group_index: int) -> DelimiterGroup` — zero-copy handle to a built-in INI/INC schema group (`IndexError` if out of range).
   * `DelimiterGroup.from_str_schema() -> DelimiterGroup` — zero-copy handle to the built-in `.str` schema.
   * `DelimiterGroup.builtin_count() -> int` — total number of built-in INI/INC schema groups.
-* **Properties & Sequence Protocol**:
-  * `.is_static`, `.is_str_schema`, `.schema_index` (`int | None`)
-  * `len(group)`, `group[level]` (`list[str]`), `iter(group)`, `.to_list() -> list[list[str]]`, and structural equality (`==`).
+* **Properties, Depth Mapping & Sequence Protocol**:
+  * `.is_static`, `.is_str_schema`, `.schema_index` (`int | None`), `.optional_levels` (`list[int]`)
+  * `.is_optional_level(schema_index: int) -> bool` — returns `True` if `schema_index` is an optional wrapper level.
+  * `.mandatory_depth_of(schema_index: int) -> int` — counts mandatory (non-optional) levels strictly before `schema_index`.
+  * `.first_schema_index_for_depth(logical_depth: int) -> int` — returns the smallest schema level index mapping to `logical_depth` (or `len(self)` if none).
+  * `len(group)`, `group[level]` (`list[str]`), `iter(group)`, `.to_list() -> list[list[str]]`, and structural equality (`==`, comparing both compiled rules and optional-level flags).
 
 ```python
 from lotm.ini import ConstructFile, DelimiterGroup
 
-custom_group = DelimiterGroup([["CustomRoot"], ["CustomInner", "= CustomCurve"]])
+custom_group = DelimiterGroup(
+    [
+        ["CustomRoot"],
+        ["CustomWrap"],
+        ["CustomInner", "= CustomCurve"],
+        ["CustomLeaf"],
+    ],
+    optional_levels=[1],
+)
 doc = ConstructFile(
     name="custom.inc",
     delimiters=[custom_group],
     start_level=1,
     strict=True,
-    file_content="Height = CustomCurve CurveTag\n    Point = 1\nEnd\n",
+    file_content=(
+        "CustomWrap WrapTag\n"
+        "    Height = CustomCurve CurveTag\n"
+        "        Point = 1\n"
+        "    End\n"
+        "End\n"
+    ),
 )
 ```
 
@@ -285,7 +302,7 @@ except IniParseError as err:
 ```
 
 ### Low-Level Helper Functions (`lotm.ini`)
-* **`recognize_structure(file_path: str | os.PathLike[str], file_content: str | Buffer | None = None) -> tuple[DelimiterGroup | None, int]`**: Detects the active SAGE `DelimiterGroup` (or `None` if no schema matched) and starting nesting depth (`0` for `.ini`/`.str`, `>= 0` for `.inc`), accepting both `str` and binary `Buffer` inputs.
+* **`recognize_structure(file_path: str | os.PathLike[str], file_content: str | Buffer | None = None) -> tuple[DelimiterGroup | None, int]`**: Detects the active SAGE `DelimiterGroup` (or `None` if no schema matched) and logical starting depth (`0` for `.ini`/`.str`, or `group.mandatory_depth_of(schema_idx)` for `.inc` so optional wrappers like `ReplaceModule` and direct modules like `Draw =` both resolve to `start_level == 1`), accepting both `str` and binary `Buffer` inputs.
 * **`load_file(full_path: str | os.PathLike[str]) -> tuple[str, list[DelimiterGroup]]`**: Loads and normalizes a `.ini`, `.inc`, or `.str` file via `ConstructFile` (falling back to raw UTF-8/Windows-1252 text on empty or unparseable files) or reads a `.txt` file directly, returning all observed `DelimiterGroup`s.
 * **`scan_file_for_errors(file_path: str | os.PathLike[str]) -> list[str]`**: Parses a single file in non-strict mode and returns any delimiter or nesting level mismatch messages without raising exceptions.
 
