@@ -33,6 +33,8 @@ class GroupStaticReport:
         Name of the candidate schema group.
     level_count : int
         Number of nesting levels declared in this group.
+    optional_levels : tuple[int, ...]
+        Sorted optional wrapper level indices in this group.
     delimiter_count : int
         Total number of delimiter specifications across all levels.
     same_level_duplicates : list[str]
@@ -45,6 +47,7 @@ class GroupStaticReport:
 
     group_name: str
     level_count: int
+    optional_levels: tuple[int, ...]
     delimiter_count: int
     same_level_duplicates: list[str] = field(default_factory=list)
     equals_mismatches: list[str] = field(default_factory=list)
@@ -63,12 +66,12 @@ class GroupStaticReport:
 @dataclass(frozen=True)
 class CrossGroupOverlap:
     """
-    Delimiter shared by two or more candidate groups at the same nesting level.
+    Delimiter shared by two or more candidate groups at the same logical depth.
 
     Attributes
     ----------
     level : int
-        Nesting level where the overlap occurs (`0` affects `.ini` and `.inc`; `>0` affects `.inc`).
+        Logical mandatory depth where the overlap occurs (`0` affects `.ini` and `.inc`; `>0` affects `.inc`).
     sample_raw : str
         Representative delimiter string.
     group_names : tuple[str, ...]
@@ -100,7 +103,7 @@ class StaticSchemaReport:
     group_reports : list[GroupStaticReport]
         Per-group internal conflict checks.
     cross_group_overlaps : list[CrossGroupOverlap]
-        Same-level overlaps across distinct candidate groups (ordering-sensitive).
+        Same-logical-depth overlaps across distinct candidate groups (ordering-sensitive).
     """
 
     builtin_group_count: int
@@ -166,6 +169,7 @@ def _analyze_single_group(group: NamedSchemaGroup) -> GroupStaticReport:
     return GroupStaticReport(
         group_name=group.name,
         level_count=len(group.raw_levels),
+        optional_levels=group.optional_levels,
         delimiter_count=total_delims,
         same_level_duplicates=same_level_duplicates,
         equals_mismatches=equals_mismatches,
@@ -202,12 +206,13 @@ def analyze_candidate_schema(candidate: CandidateSchema) -> StaticSchemaReport:
                     builtin_inventory[dedup_key][1].add(expects_eq)
 
     cand_inventory: dict[tuple[str, str], tuple[str, set[bool]]] = {}
-    level_to_groups: dict[tuple[int, str, str], tuple[str, list[str]]] = {}
+    depth_to_groups: dict[tuple[int, str, str], tuple[str, list[str]]] = {}
     group_reports: list[GroupStaticReport] = []
 
     for group in candidate.groups:
         group_reports.append(_analyze_single_group(group))
         for lvl_idx, level in enumerate(group.raw_levels):
+            logical_depth = group.compiled.mandatory_depth_of(lvl_idx)
             for raw_delim in level:
                 kind_tag, key_ci, expects_eq = _canonical_key(raw_delim)
                 dedup_key = (kind_tag, key_ci)
@@ -216,11 +221,11 @@ def analyze_candidate_schema(candidate: CandidateSchema) -> StaticSchemaReport:
                 else:
                     cand_inventory[dedup_key][1].add(expects_eq)
 
-                overlap_key = (lvl_idx, kind_tag, key_ci)
-                if overlap_key not in level_to_groups:
-                    level_to_groups[overlap_key] = (raw_delim, [group.name])
-                elif group.name not in level_to_groups[overlap_key][1]:
-                    level_to_groups[overlap_key][1].append(group.name)
+                overlap_key = (logical_depth, kind_tag, key_ci)
+                if overlap_key not in depth_to_groups:
+                    depth_to_groups[overlap_key] = (raw_delim, [group.name])
+                elif group.name not in depth_to_groups[overlap_key][1]:
+                    depth_to_groups[overlap_key][1].append(group.name)
 
     dropped = sorted(
         sample
@@ -245,12 +250,12 @@ def analyze_candidate_schema(candidate: CandidateSchema) -> StaticSchemaReport:
 
     overlaps = [
         CrossGroupOverlap(
-            level=lvl_idx,
+            level=logical_depth,
             sample_raw=sample_raw,
             group_names=tuple(names),
         )
-        for (lvl_idx, _kind_tag, _key_ci), (sample_raw, names) in sorted(
-            level_to_groups.items()
+        for (logical_depth, _kind_tag, _key_ci), (sample_raw, names) in sorted(
+            depth_to_groups.items()
         )
         if len(names) > 1
     ]

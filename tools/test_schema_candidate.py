@@ -18,16 +18,23 @@ Usage Workflow
    - Split a group into multiple named entries in `SCHEMA_GROUPS`.
    - Move delimiters between levels, toggle trailing/leading `'='`, or comment out
      individual delimiters or entire groups with `#`.
+   - Mark optional wrapper levels per group in `OPTIONAL_LEVELS` (must be interior
+     levels: neither `0` nor the final level of the group).
 
    Expected Python format inside the candidate schema file::
 
        SCHEMA_GROUPS: dict[str, list[list[str]]] = {
            "Object": [
-               ["Object", "ChildObject", "ObjectReskin"],  # L0
-               ["Draw =", "Body =", "Behavior ="],         # L1
-               ["= OVERRIDE", "= FCurve"],                 # L2
-               ["Animation =", "UnitSpecificSounds"],      # L3
+               ["Object", "ChildObject", "ObjectReskin"],          # L0
+               ["AddModule", "ReplaceModule", "InheritableModule"], # L1 (optional)
+               ["Draw =", "Body =", "Behavior ="],                 # L2
+               ["= OVERRIDE", "= FCurve"],                         # L3
+               ["Animation =", "UnitSpecificSounds"],              # L4
            ],
+       }
+
+       OPTIONAL_LEVELS: dict[str, list[int]] = {
+           "Object": [1],
        }
 
 3. Validate the candidate schema against a directory of `.ini` / `.inc` files without
@@ -80,7 +87,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Export built-in C++ INI/INC schema tables into an editable Python file and "
-            "verify candidate schema changes (renaming, fusing, splitting, reordering) "
+            "verify candidate schema changes (renaming, fusing, splitting, optional levels) "
             "against a real corpus via ConstructFile.construct_with_metadata()."
         ),
         epilog=(
@@ -109,7 +116,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--schema",
         type=Path,
         metavar="SCHEMA_PY",
-        help="Path to a Python file defining SCHEMA_GROUPS: dict[str, list[list[str]]].",
+        help="Path to a Python file defining SCHEMA_GROUPS and optional OPTIONAL_LEVELS.",
     )
     parser.add_argument(
         "--schema-header",

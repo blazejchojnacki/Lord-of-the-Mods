@@ -22,6 +22,7 @@ from lotm.ini import (
     SUPPORTED_EXTENSIONS,
     ConstructFile,
     ConstructLevel,
+    DelimiterGroup,
     IniParseError,
     StrDocument,
     StrEntry,
@@ -39,6 +40,7 @@ _GROUP_LEVEL_ARRAY_RE = re.compile(
     r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
     re.DOTALL,
 )
+_OPTIONAL_LEVEL_RE = re.compile(r"\{\s*G(\d+)_L(\d+)\s*,\s*true\s*\}")
 _QUOTED_STR_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 
 
@@ -64,6 +66,7 @@ class SchemaLocation:
     level_idx: int
     label: str
     group_title: str = ""
+    is_optional: bool = False
 
 
 @dataclass(frozen=True)
@@ -174,6 +177,7 @@ class DelimiterStats:
             "schema_group": self.schema_location.group_idx if self.schema_location else None,
             "schema_group_title": self.schema_location.group_title if self.schema_location else "",
             "schema_level": self.schema_location.level_idx if self.schema_location else None,
+            "is_optional_level": self.schema_location.is_optional if self.schema_location else False,
             "total_count": self.total_count,
             "variants": formatted_variants,
         }
@@ -198,6 +202,14 @@ def _strip_trailing_equals_token(text: str) -> str:
     while parts and parts[-1] == "=":
         parts.pop()
     return " ".join(parts).strip() or norm
+
+
+def _strip_all_equals_tokens(text: str) -> str:
+    """Remove all standalone `'='` tokens for case-insensitive `ConstructClass` comparison."""
+    norm = _normalize_equals_spacing(text)
+    if not norm:
+        return ""
+    return " ".join(part for part in norm.split(" ") if part != "=").strip()
 
 
 def _strip_line_comments_outside_quotes(text: str) -> str:
@@ -244,8 +256,8 @@ def _build_schema_catalog_from_header(
 ) -> SchemaCatalog:
     """
     Build lookup tables mapping active `G<g>_L<l>` `ConstructClass` and `StructuredValue`
-    delimiters from `schema.hpp` (or sibling `schema_tables.hpp`) to their `SchemaLocation`
-    entries in declaration order.
+    delimiters (including optional wrapper level markers) from `schema.hpp` (or sibling
+    `schema_tables.hpp`) to their `SchemaLocation` entries in declaration order.
     """
     header_path = Path(schema_header)
     if not header_path.is_file():
@@ -265,6 +277,10 @@ def _build_schema_catalog_from_header(
             cleaned_hpp = _strip_line_comments_outside_quotes(raw_hpp)
 
     group_titles = _extract_group_titles(raw_hpp)
+    optional_pairs = {
+        (int(m.group(1)), int(m.group(2)))
+        for m in _OPTIONAL_LEVEL_RE.finditer(cleaned_hpp)
+    }
 
     class_lookup: dict[str, list[SchemaLocation]] = defaultdict(list)
     sv_locs: dict[str, list[SchemaLocation]] = defaultdict(list)
@@ -287,6 +303,7 @@ def _build_schema_catalog_from_header(
             level_idx=level_idx,
             label=f"G{group_idx}:L{level_idx}",
             group_title=title,
+            is_optional=(group_idx, level_idx) in optional_pairs,
         )
 
         norm_token = _normalize_equals_spacing(raw_token)
@@ -316,13 +333,18 @@ def _build_schema_catalog_from_header(
 
 def _pick_preferred_location(
     candidates: list[SchemaLocation] | None,
-    effective_level: int,
+    schema_level: int,
+    preferred_group_idx: int | None = None,
 ) -> SchemaLocation | None:
-    """Return the first `SchemaLocation` matching `effective_level`, or the first overall match."""
+    """Return the closest `SchemaLocation` matching `(preferred_group_idx, schema_level)`."""
     if not candidates:
         return None
+    if preferred_group_idx is not None:
+        for loc in candidates:
+            if loc.group_idx == preferred_group_idx and loc.level_idx == schema_level:
+                return loc
     for loc in candidates:
-        if loc.level_idx == effective_level:
+        if loc.level_idx == schema_level:
             return loc
     return candidates[0]
 
@@ -344,17 +366,50 @@ def _extract_class_delimiter_and_equals(block: ConstructLevel) -> tuple[str, boo
     return base_delim, has_equals
 
 
+def _match_block_in_group_with_fallthrough(
+    block: ConstructLevel,
+    group: DelimiterGroup,
+    start_schema_idx: int,
+) -> int | None:
+    """Match a parsed `ConstructLevel` against `group` starting at `start_schema_idx` with optional fallthrough."""
+    base_delim, _ = _extract_class_delimiter_and_equals(block)
+    class_key_ci = _strip_all_equals_tokens(base_delim).lower()
+    sv_key_ci = _collapse_ws(block.name).lower()
+
+    idx = start_schema_idx
+    group_len = len(group)
+    while idx < group_len:
+        level_raws = group[idx]
+        for raw_delim in level_raws:
+            norm = _normalize_equals_spacing(raw_delim)
+            if _LEADING_EQUALS_RE.match(norm):
+                continue
+            if class_key_ci and _strip_all_equals_tokens(norm).lower() == class_key_ci:
+                return idx
+        if sv_key_ci:
+            for raw_delim in level_raws:
+                norm = _normalize_equals_spacing(raw_delim)
+                leading = _LEADING_EQUALS_RE.match(norm)
+                if leading and leading.group(1).strip().lower() == sv_key_ci:
+                    return idx
+        if not group.is_optional_level(idx):
+            break
+        idx += 1
+    return None
+
+
 def _canonical_delimiter_and_equals(
     block: ConstructLevel,
     catalog: SchemaCatalog,
-    effective_level: int,
+    schema_level: int,
+    preferred_group_idx: int | None = None,
 ) -> tuple[str, bool, SchemaLocation | None]:
     """
     Return `(case_sensitive_delimiter, has_equals, matched_schema_loc)` for a `ConstructLevel`.
 
-    Evaluates `ConstructClass` matches at `effective_level` first so class delimiters
-    (such as `Alpha = FCurve` at `G4:L1`) take precedence over `StructuredValue` rules
-    (`= FCurve` / `= OVERRIDE` at `G4:L2`), matching C++ `match_delimiter_rule()`.
+    Evaluates `ConstructClass` matches at `schema_level` first so class delimiters
+    (such as `Alpha = FCurve` at `G4:L2`) take precedence over `StructuredValue` rules
+    (`= FCurve` / `= OVERRIDE` at `G4:L3`), matching C++ `match_delimiter_rule()`.
     """
     base_delim, class_has_equals = _extract_class_delimiter_and_equals(block)
     if not base_delim:
@@ -362,17 +417,25 @@ def _canonical_delimiter_and_equals(
 
     class_candidates = catalog.class_lookup.get(base_delim.lower())
     if class_candidates:
+        if preferred_group_idx is not None:
+            for loc in class_candidates:
+                if loc.group_idx == preferred_group_idx and loc.level_idx == schema_level:
+                    return base_delim, class_has_equals, loc
         for loc in class_candidates:
-            if loc.level_idx == effective_level:
+            if loc.level_idx == schema_level:
                 return base_delim, class_has_equals, loc
 
     sv_key = _collapse_ws(block.name).lower()
     if sv_key and sv_key in catalog.structured_value_lookup:
         sv_display, sv_candidates = catalog.structured_value_lookup[sv_key]
-        sv_loc = _pick_preferred_location(sv_candidates, effective_level)
+        sv_loc = _pick_preferred_location(
+            sv_candidates, schema_level, preferred_group_idx
+        )
         return sv_display, (not block.missing_equals), sv_loc
 
-    fallback_loc = _pick_preferred_location(class_candidates, effective_level)
+    fallback_loc = _pick_preferred_location(
+        class_candidates, schema_level, preferred_group_idx
+    )
     return base_delim, class_has_equals, fallback_loc
 
 
@@ -397,7 +460,7 @@ def _normalize_lookup_key(raw_delim: str) -> str:
 def _resolve_fallback_location(
     doc: ConstructFile,
     case_sensitive_delim: str,
-    effective_level: int,
+    schema_level: int,
     group_titles: dict[int, str],
 ) -> SchemaLocation | None:
     """Resolve a `SchemaLocation` from `doc.delimiters` (`list[DelimiterGroup]`) when unmapped in `schema.hpp`."""
@@ -423,8 +486,9 @@ def _resolve_fallback_location(
                         level_idx=lvl_idx,
                         label=f"{grp_prefix}:L{lvl_idx}",
                         group_title=grp_title,
+                        is_optional=group.is_optional_level(lvl_idx),
                     )
-                    if lvl_idx == effective_level:
+                    if lvl_idx == schema_level:
                         return loc
                     if first_match is None:
                         first_match = loc
@@ -438,26 +502,76 @@ def _collect_ini_or_inc_hits(
     stats_map: dict[tuple[str, str], DelimiterStats],
     file_errors: list[str],
 ) -> None:
-    """Walk a parsed `.ini` or `.inc` AST, tracking `start_level` and `ReplaceModule` shifts."""
+    """Walk a parsed `.ini` or `.inc` AST using `DelimiterGroup` optional-level fallthrough."""
     for err in doc.errors:
         file_errors.append(err)
 
     base_level = max(0, doc.start_level)
+    doc_groups = list(doc.delimiters)
 
-    def _walk(items: Any, depth_offset: int, replace_module_shift: int) -> None:
+    def _resolve_top_level_group(
+        block: ConstructLevel,
+        current_group: DelimiterGroup | None,
+    ) -> tuple[DelimiterGroup | None, int]:
+        if current_group is not None:
+            start_idx = current_group.first_schema_index_for_depth(base_level)
+            matched = _match_block_in_group_with_fallthrough(
+                block, current_group, start_idx
+            )
+            if matched is not None:
+                return current_group, matched
+
+        for candidate in doc_groups:
+            if candidate is current_group:
+                continue
+            start_idx = candidate.first_schema_index_for_depth(base_level)
+            matched = _match_block_in_group_with_fallthrough(
+                block, candidate, start_idx
+            )
+            if matched is not None:
+                return candidate, matched
+
+        return current_group, base_level
+
+    def _walk(
+        items: Any,
+        active_group: DelimiterGroup | None,
+        schema_idx: int,
+        is_root: bool,
+    ) -> None:
+        current_group = active_group
         for item in items:
             if not isinstance(item, ConstructLevel):
                 continue
 
-            effective_level = max(0, (base_level + depth_offset) - replace_module_shift)
+            if is_root:
+                block_group, matched_schema_idx = _resolve_top_level_group(
+                    item, current_group
+                )
+                current_group = block_group
+            else:
+                block_group = current_group
+                if block_group is not None:
+                    matched = _match_block_in_group_with_fallthrough(
+                        item, block_group, schema_idx
+                    )
+                    matched_schema_idx = (
+                        matched if matched is not None else schema_idx
+                    )
+                else:
+                    matched_schema_idx = schema_idx
+
+            preferred_grp_idx = (
+                block_group.schema_index if block_group is not None else None
+            )
             delim_name, has_equals, resolved_loc = _canonical_delimiter_and_equals(
-                item, catalog, effective_level
+                item, catalog, matched_schema_idx, preferred_grp_idx
             )
             if not delim_name:
                 continue
 
             loc = resolved_loc or _resolve_fallback_location(
-                doc, delim_name, effective_level, catalog.group_titles
+                doc, delim_name, matched_schema_idx, catalog.group_titles
             )
             key = ("INI", delim_name)
 
@@ -471,19 +585,21 @@ def _collect_ini_or_inc_hits(
                 stats_map[key] = stat
 
             stat.record_hit(
-                level=effective_level,
+                level=matched_schema_idx,
                 has_equals=has_equals,
                 file_label=file_label,
                 schema_loc=loc,
             )
 
-            next_shift = replace_module_shift
-            if delim_name.lower() == "replacemodule":
-                next_shift += 1
+            _walk(item.items, block_group, matched_schema_idx + 1, is_root=False)
 
-            _walk(item.items, depth_offset + 1, next_shift)
-
-    _walk(doc.items, 0, 0)
+    initial_group = doc_groups[0] if doc_groups else None
+    initial_schema_idx = (
+        initial_group.first_schema_index_for_depth(base_level)
+        if initial_group is not None
+        else base_level
+    )
+    _walk(doc.items, initial_group, initial_schema_idx, is_root=True)
 
 
 def _collect_str_hits(
@@ -680,17 +796,18 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
     ...     "delimiters": [{
     ...         "delimiter": "Draw",
     ...         "source_kind": "INI",
-    ...         "schema_category": "G4:L1",
+    ...         "schema_category": "G4:L2",
     ...         "schema_group": 4,
     ...         "schema_group_title": "Group 4 — Object",
-    ...         "schema_level": 1,
+    ...         "schema_level": 2,
+    ...         "is_optional_level": False,
     ...         "total_count": 1,
     ...         "variants": {
-    ...             "1|eq": {
+    ...             "2|eq": {
     ...                 "count": 1,
     ...                 "distinct_file_cap_exceeded": False,
     ...                 "sample_files": ["aotrbalroglair.ini"],
-    ...                 "level": "L1",
+    ...                 "level": "L2",
     ...                 "has_equals": True,
     ...                 "display_label": "Draw =",
     ...             }
@@ -737,8 +854,11 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         name = delim_entry["delimiter"]
         kind = delim_entry["source_kind"]
         cat = delim_entry.get("schema_category", "UNMAPPED")
+        opt_tag = " [optional]" if delim_entry.get("is_optional_level") else ""
         total = delim_entry["total_count"]
-        lines.append(f"#### `{name}` ({kind}, first match: `{cat}`) — total: {total}")
+        lines.append(
+            f"#### `{name}` ({kind}, first match: `{cat}`{opt_tag}) — total: {total}"
+        )
 
         variants = delim_entry.get("variants", {})
         for var_key in sorted(

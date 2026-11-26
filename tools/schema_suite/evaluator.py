@@ -74,7 +74,9 @@ class GroupUsageStats:
     group_name : str
         Candidate group name.
     level_count : int
-        Number of nesting levels in this group.
+        Number of schema levels in this group.
+    optional_levels : tuple[int, ...]
+        Sorted optional wrapper level indices in this group.
     files_matched : int
         Number of distinct `.ini`/`.inc` files that opened at least one top-level block in this group.
     top_level_blocks : int
@@ -83,6 +85,7 @@ class GroupUsageStats:
 
     group_name: str
     level_count: int
+    optional_levels: tuple[int, ...] = ()
     files_matched: int = 0
     top_level_blocks: int = 0
 
@@ -315,12 +318,31 @@ def _matches_py_level(
     return False
 
 
+def _matches_with_optional_fallthrough(
+    group: DelimiterGroup,
+    group_levels: list[list[_CompiledPyRule]],
+    start_schema_idx: int,
+    line_tokens: list[str],
+) -> bool:
+    """Mirror C++ `match_with_optional_fallthrough` across optional wrapper levels."""
+    idx = start_schema_idx
+    total_levels = len(group_levels)
+    while idx < total_levels:
+        if _matches_py_level(line_tokens, group_levels[idx]):
+            return True
+        if not group.is_optional_level(idx):
+            break
+        idx += 1
+    return False
+
+
 def _recognize_candidate_start(
     content: str,
     is_ini: bool,
+    candidate_groups: Sequence[DelimiterGroup],
     compiled_groups: list[list[list[_CompiledPyRule]]],
 ) -> tuple[int, int]:
-    """Resolve `(initial_active_group, start_level)` against the candidate schema in order."""
+    """Resolve `(initial_active_group, logical_start_level)` against the candidate schema."""
     for raw_line in content.splitlines():
         tokens = _lex_line_tokens(raw_line)
         if not tokens:
@@ -330,13 +352,17 @@ def _recognize_candidate_start(
                 if is_ini and level_idx > 0:
                     break
                 if _matches_py_level(tokens, level_rules):
-                    return group_idx, level_idx
+                    logical_depth = candidate_groups[group_idx].mandatory_depth_of(
+                        level_idx
+                    )
+                    return group_idx, logical_depth
     return 0, 0
 
 
 def _record_group_hits_for_doc(
     doc: ConstructFile,
     init_group: int,
+    candidate_groups: Sequence[DelimiterGroup],
     compiled_groups: list[list[list[_CompiledPyRule]]],
     usage_stats: list[GroupUsageStats],
 ) -> None:
@@ -353,16 +379,28 @@ def _record_group_hits_for_doc(
             continue
 
         matched_group: int | None = None
-        if (
-            0 <= active_idx < len(compiled_groups)
-            and start_lvl < len(compiled_groups[active_idx])
-            and _matches_py_level(header_tokens, compiled_groups[active_idx][start_lvl])
-        ):
-            matched_group = active_idx
-        else:
+        if 0 <= active_idx < len(compiled_groups):
+            start_schema_idx = candidate_groups[
+                active_idx
+            ].first_schema_index_for_depth(start_lvl)
+            if _matches_with_optional_fallthrough(
+                candidate_groups[active_idx],
+                compiled_groups[active_idx],
+                start_schema_idx,
+                header_tokens,
+            ):
+                matched_group = active_idx
+
+        if matched_group is None:
             for grp_idx, grp_levels in enumerate(compiled_groups):
-                if start_lvl < len(grp_levels) and _matches_py_level(
-                    header_tokens, grp_levels[start_lvl]
+                start_schema_idx = candidate_groups[
+                    grp_idx
+                ].first_schema_index_for_depth(start_lvl)
+                if _matches_with_optional_fallthrough(
+                    candidate_groups[grp_idx],
+                    grp_levels,
+                    start_schema_idx,
+                    header_tokens,
                 ):
                     matched_group = grp_idx
                     active_idx = grp_idx
@@ -504,7 +542,11 @@ def evaluate_candidate_schema(
     candidate_groups = candidate.compiled_groups
     compiled_py_rules = _compile_py_group_rules(candidate_groups)
     usage_stats = [
-        GroupUsageStats(group_name=grp.name, level_count=len(grp.raw_levels))
+        GroupUsageStats(
+            group_name=grp.name,
+            level_count=len(grp.raw_levels),
+            optional_levels=grp.optional_levels,
+        )
         for grp in candidate.groups
     ]
 
@@ -519,7 +561,7 @@ def evaluate_candidate_schema(
 
         evaluated_count += 1
         init_group, init_level = _recognize_candidate_start(
-            base.content, base.is_ini, compiled_py_rules
+            base.content, base.is_ini, candidate_groups, compiled_py_rules
         )
 
         try:
@@ -540,7 +582,9 @@ def evaluate_candidate_schema(
             )
             continue
 
-        _record_group_hits_for_doc(cand, init_group, compiled_py_rules, usage_stats)
+        _record_group_hits_for_doc(
+            cand, init_group, candidate_groups, compiled_py_rules, usage_stats
+        )
 
         base_errors = list(base.doc.errors)
         cand_errors = list(cand.errors)
@@ -555,7 +599,7 @@ def evaluate_candidate_schema(
         if check_roundtrip:
             serialized = cand.print()
             rt_group, rt_level = _recognize_candidate_start(
-                serialized, base.is_ini, compiled_py_rules
+                serialized, base.is_ini, candidate_groups, compiled_py_rules
             )
             try:
                 reparsed = ConstructFile(

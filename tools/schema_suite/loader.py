@@ -25,6 +25,7 @@ _GROUP_LEVEL_ARRAY_RE = re.compile(
     r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
     re.DOTALL,
 )
+_OPTIONAL_LEVEL_RE = re.compile(r"\{\s*G(\d+)_L(\d+)\s*,\s*true\s*\}")
 _LINE_QUOTED_DELIM_RE = re.compile(
     r'^\s*"((?:\\.|[^"\\])*)"\s*,?\s*(?://\s*(.*))?$'
 )
@@ -56,12 +57,15 @@ class NamedSchemaGroup:
         Human-readable schema group name (key from `SCHEMA_GROUPS`).
     raw_levels : tuple[tuple[str, ...], ...]
         Original delimiter specifications in declaration order per nesting level.
+    optional_levels : tuple[int, ...]
+        Sorted schema level indices marked as optional wrapper levels.
     compiled : DelimiterGroup
         Prevalidated, compiled C++ `DelimiterGroup` handle ready for `ConstructFile`.
     """
 
     name: str
     raw_levels: tuple[tuple[str, ...], ...]
+    optional_levels: tuple[int, ...]
     compiled: DelimiterGroup
 
 
@@ -95,6 +99,34 @@ class _ExportedGroup:
     name: str
     header_comment: str
     levels: list[list[tuple[str, str]]]
+    optional_levels: tuple[int, ...] = ()
+
+
+def _strip_line_comments_outside_quotes(text: str) -> str:
+    """Remove `//` comments outside double-quoted string literals."""
+    out: list[str] = []
+    in_quotes = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and in_quotes and i + 1 < n:
+            out.append(ch)
+            out.append(text[i + 1])
+            i += 2
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            out.append(ch)
+            i += 1
+            continue
+        if not in_quotes and ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] not in ("\n", "\r"):
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _resolve_tables_header(schema_header: Path) -> Path:
@@ -145,15 +177,20 @@ def _derive_group_key(group_idx: int, raw_desc: str, used_keys: set[str]) -> str
 
 
 def _parse_cpp_schema_groups(schema_header: Path) -> list[_ExportedGroup]:
-    """Extract ordered `G<n>_L<m>` delimiter entries and inline comments from C++ schema tables."""
+    """Extract ordered `G<n>_L<m>` delimiter entries, optional flags, and inline comments from C++ schema tables."""
     resolved = _resolve_tables_header(schema_header)
     raw_hpp = resolved.read_text(encoding="utf-8", errors="replace")
+    cleaned_hpp = _strip_line_comments_outside_quotes(raw_hpp)
 
     titles: dict[int, str] = {}
     for line in raw_hpp.splitlines():
         match = _GROUP_HEADER_COMMENT_RE.search(line.strip())
         if match:
             titles[int(match.group(1))] = (match.group(2) or "").strip()
+
+    optional_by_group: dict[int, set[int]] = {}
+    for match in _OPTIONAL_LEVEL_RE.finditer(cleaned_hpp):
+        optional_by_group.setdefault(int(match.group(1)), set()).add(int(match.group(2)))
 
     groups_map: dict[int, dict[int, list[tuple[str, str]]]] = {}
     for match in _GROUP_LEVEL_ARRAY_RE.finditer(raw_hpp):
@@ -181,12 +218,14 @@ def _parse_cpp_schema_groups(schema_header: Path) -> list[_ExportedGroup]:
         ordered_levels = [lvl_dict.get(i, []) for i in range(max_lvl + 1)]
         desc = titles.get(grp_idx, "")
         key = _derive_group_key(grp_idx, desc, used_keys)
+        opt_levels = tuple(sorted(optional_by_group.get(grp_idx, set())))
         exported.append(
             _ExportedGroup(
                 group_idx=grp_idx,
                 name=key,
                 header_comment=desc,
                 levels=ordered_levels,
+                optional_levels=opt_levels,
             )
         )
     return exported
@@ -224,8 +263,9 @@ def export_schema_python(
         '"""',
         "Editable candidate schema generated from include/ini/schema.hpp.",
         "",
-        "Modify SCHEMA_GROUPS freely to test renaming, fusing, splitting, moving delimiters",
-        "across levels, toggling trailing/leading '=', or commenting entries out with '#'.",
+        "Modify SCHEMA_GROUPS and OPTIONAL_LEVELS freely to test renaming, fusing, splitting,",
+        "optional wrapper levels, moving delimiters across levels, toggling '=', or commenting",
+        "entries out with '#'.",
         "",
         "Run validation with:",
         "    python tools/test_schema_candidate.py <corpus_dir> --schema <this_file.py>",
@@ -240,8 +280,10 @@ def export_schema_python(
         else:
             lines.append(f"    # Group {grp.group_idx}")
         lines.append(f"    {json.dumps(grp.name)}: [")
+        opt_set = set(grp.optional_levels)
         for lvl_idx, entries in enumerate(grp.levels):
-            lines.append(f"        # L{lvl_idx}")
+            lvl_note = f"L{lvl_idx} (optional)" if lvl_idx in opt_set else f"L{lvl_idx}"
+            lines.append(f"        # {lvl_note}")
             lines.append("        [")
             for delim_str, inline_cmt in entries:
                 encoded = json.dumps(delim_str)
@@ -254,6 +296,14 @@ def export_schema_python(
 
     lines.append("}")
     lines.append("")
+    lines.append("OPTIONAL_LEVELS: dict[str, list[int]] = {")
+    for grp in groups:
+        if grp.optional_levels:
+            lines.append(
+                f"    {json.dumps(grp.name)}: {list(grp.optional_levels)},"
+            )
+    lines.append("}")
+    lines.append("")
 
     dest = Path(output_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -263,12 +313,13 @@ def export_schema_python(
 
 def load_candidate_schema(schema_path: str | os.PathLike[str]) -> CandidateSchema:
     """
-    Dynamically load and prevalidate `SCHEMA_GROUPS` from an editable Python schema file.
+    Dynamically load and prevalidate `SCHEMA_GROUPS` and optional `OPTIONAL_LEVELS` from a Python file.
 
     Parameters
     ----------
     schema_path : str | os.PathLike[str]
-        Path to a `.py` file exporting `SCHEMA_GROUPS: dict[str, list[list[str]]]`.
+        Path to a `.py` file exporting `SCHEMA_GROUPS: dict[str, list[list[str]]]` and
+        optionally `OPTIONAL_LEVELS: dict[str, list[int]]`.
 
     Returns
     -------
@@ -280,9 +331,10 @@ def load_candidate_schema(schema_path: str | os.PathLike[str]) -> CandidateSchem
     FileNotFoundError
         If `schema_path` does not exist.
     TypeError
-        If `SCHEMA_GROUPS` has an invalid structure or non-string delimiter entries.
+        If `SCHEMA_GROUPS` or `OPTIONAL_LEVELS` has an invalid structure or element type.
     ValueError
-        If `SCHEMA_GROUPS` is missing/empty or any delimiter fails C++ `DelimiterGroup` validation.
+        If `SCHEMA_GROUPS` is missing/empty, `OPTIONAL_LEVELS` references an unknown group,
+        or any delimiter/optional level fails C++ `DelimiterGroup` prevalidation.
     """
     path = Path(schema_path).resolve()
     if not path.is_file():
@@ -302,6 +354,38 @@ def load_candidate_schema(schema_path: str | os.PathLike[str]) -> CandidateSchem
         )
     if not raw_mapping:
         raise ValueError(f"SCHEMA_GROUPS in '{path}' cannot be empty.")
+
+    raw_optional = getattr(module, "OPTIONAL_LEVELS", {})
+    if not isinstance(raw_optional, Mapping):
+        raise TypeError(
+            f"OPTIONAL_LEVELS in '{path}' must be a mapping of group name to list of ints."
+        )
+
+    optional_by_name: dict[str, list[int]] = {}
+    for opt_group_name, opt_indices in raw_optional.items():
+        if not isinstance(opt_group_name, str) or opt_group_name not in raw_mapping:
+            raise ValueError(
+                f"OPTIONAL_LEVELS references unknown schema group {opt_group_name!r}."
+            )
+        if not isinstance(opt_indices, Sequence) or isinstance(
+            opt_indices, (str, bytes)
+        ):
+            raise TypeError(
+                f"OPTIONAL_LEVELS[{opt_group_name!r}] must be a sequence of ints."
+            )
+        parsed_indices: list[int] = []
+        for idx_val in opt_indices:
+            if isinstance(idx_val, bool) or not isinstance(idx_val, int):
+                raise TypeError(
+                    f"OPTIONAL_LEVELS[{opt_group_name!r}] entries must be int, "
+                    f"got {type(idx_val).__name__}."
+                )
+            if idx_val < 0:
+                raise ValueError(
+                    f"OPTIONAL_LEVELS[{opt_group_name!r}] cannot contain negative index {idx_val}."
+                )
+            parsed_indices.append(idx_val)
+        optional_by_name[opt_group_name] = sorted(set(parsed_indices))
 
     named_groups: list[NamedSchemaGroup] = []
     for group_name, raw_levels in raw_mapping.items():
@@ -330,17 +414,19 @@ def load_candidate_schema(schema_path: str | os.PathLike[str]) -> CandidateSchem
                 level_strs.append(item)
             materialized_levels.append(level_strs)
 
+        opt_levels = optional_by_name.get(group_name, [])
         try:
-            compiled = DelimiterGroup(materialized_levels)
+            compiled = DelimiterGroup(materialized_levels, optional_levels=opt_levels)
         except ValueError as exc:
             raise ValueError(
-                f"Invalid delimiter in group '{group_name}': {exc}"
+                f"Invalid configuration in group '{group_name}': {exc}"
             ) from exc
 
         named_groups.append(
             NamedSchemaGroup(
                 name=group_name,
                 raw_levels=tuple(tuple(lvl) for lvl in materialized_levels),
+                optional_levels=tuple(compiled.optional_levels),
                 compiled=compiled,
             )
         )

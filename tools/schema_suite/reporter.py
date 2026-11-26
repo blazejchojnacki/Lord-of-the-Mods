@@ -90,7 +90,14 @@ def render_candidate_report(
         lines.append("")
     else:
         for grp_rep in groups_with_issues:
-            lines.append(f"#### `{grp_rep.group_name}` (levels: {grp_rep.level_count})")
+            opt_suffix = (
+                f", optional: {list(grp_rep.optional_levels)}"
+                if grp_rep.optional_levels
+                else ""
+            )
+            lines.append(
+                f"#### `{grp_rep.group_name}` (levels: {grp_rep.level_count}{opt_suffix})"
+            )
             for dup in grp_rep.same_level_duplicates:
                 lines.append(f"- Duplicate: {dup}")
             for mismatch in grp_rep.equals_mismatches:
@@ -99,28 +106,35 @@ def render_candidate_report(
                 lines.append(f"- Cross-level shadow: {shadow}")
             lines.append("")
 
-    lines.append("### Cross-Group Same-Level Overlaps (Order-Sensitive)")
+    lines.append("### Cross-Group Same-Depth Overlaps (Order-Sensitive)")
     lines.append("")
     if not static_report.cross_group_overlaps:
-        lines.append("No same-level overlaps across candidate groups.")
+        lines.append("No same-depth overlaps across candidate groups.")
         lines.append("")
     else:
-        lines.append("| Level | Delimiter | Matching Groups (First Wins) |")
+        lines.append("| Depth | Delimiter | Matching Groups (First Wins) |")
         lines.append("|---|---|---|")
         for ov in static_report.cross_group_overlaps:
             grp_chain = " -> ".join(f"`{name}`" for name in ov.group_names)
-            lines.append(f"| `L{ov.level}` | `{ov.sample_raw}` | {grp_chain} |")
+            lines.append(f"| `D{ov.level}` | `{ov.sample_raw}` | {grp_chain} |")
         lines.append("")
 
     lines.append("### Named Group Usage")
     lines.append("")
-    lines.append("| Group | Levels | Files Matched | Top-Level Blocks | Status |")
-    lines.append("|---|---:|---:|---:|---|")
+    lines.append(
+        "| Group | Levels | Optional Levels | Files Matched | Top-Level Blocks | Status |"
+    )
+    lines.append("|---|---:|---|---:|---:|---|")
     for stat in evaluation.group_usage:
         status = "ACTIVE" if stat.files_matched > 0 else "UNUSED"
+        opt_col = (
+            ", ".join(f"L{idx}" for idx in stat.optional_levels)
+            if stat.optional_levels
+            else "-"
+        )
         lines.append(
-            f"| `{stat.group_name}` | {stat.level_count} | {stat.files_matched} | "
-            f"{stat.top_level_blocks} | {status} |"
+            f"| `{stat.group_name}` | {stat.level_count} | {opt_col} | "
+            f"{stat.files_matched} | {stat.top_level_blocks} | {status} |"
         )
     lines.append("")
 
