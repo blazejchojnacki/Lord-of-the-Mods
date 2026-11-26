@@ -160,13 +160,13 @@ TEST_CASE("Compile-time and runtime delimiter schema rules", "[ini][schema]") {
         CHECK(compiled[3].raw == "= Multi Val");
         CHECK(compiled[4].raw == "= FCurve");
 
-        // Verify compile-time G4_L3 contains both StructuredValue rules at the tail
-        const auto& g4_l3_rules = schema_tables::G4_L3;
-        REQUIRE(g4_l3_rules.size() >= 2);
-        CHECK(g4_l3_rules[g4_l3_rules.size() - 2].kind == DelimiterKind::StructuredValue);
-        CHECK(g4_l3_rules[g4_l3_rules.size() - 2].raw == "= OVERRIDE");
-        CHECK(g4_l3_rules[g4_l3_rules.size() - 1].kind == DelimiterKind::StructuredValue);
-        CHECK(g4_l3_rules[g4_l3_rules.size() - 1].raw == "= FCurve");
+        // Verify compile-time G_OBJECT_L3 contains both StructuredValue rules at the tail
+        const auto& object_l3_rules = schema_tables::G_OBJECT_L3;
+        REQUIRE(object_l3_rules.size() >= 2);
+        CHECK(object_l3_rules[object_l3_rules.size() - 2].kind == DelimiterKind::StructuredValue);
+        CHECK(object_l3_rules[object_l3_rules.size() - 2].raw == "= OVERRIDE");
+        CHECK(object_l3_rules[object_l3_rules.size() - 1].kind == DelimiterKind::StructuredValue);
+        CHECK(object_l3_rules[object_l3_rules.size() - 1].raw == "= FCurve");
     }
 
     SECTION("match_delimiter_rule handles ConstructClass, StructuredValue, optional '=', precedence, and false-positive guards") {
@@ -275,6 +275,19 @@ TEST_CASE("Compile-time and runtime delimiter schema rules", "[ini][schema]") {
 }
 
 TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move safety, and equality", "[ini][schema][delimiter_group]") {
+    constexpr auto single_idx_opt = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL);
+    constexpr auto object_idx_opt = find_builtin_group_index(schema_tables::G_OBJECT);
+    constexpr auto army_idx_opt = find_builtin_group_index(schema_tables::G_ARMY_SUMMARY_DESCRIPTION);
+    STATIC_REQUIRE(single_idx_opt.has_value());
+    STATIC_REQUIRE(object_idx_opt.has_value());
+    STATIC_REQUIRE(army_idx_opt.has_value());
+    STATIC_REQUIRE_FALSE(find_builtin_group_index(SchemaGroup{}).has_value());
+    STATIC_REQUIRE_FALSE(find_builtin_group_index(STR_DELIMITER_GROUP).has_value());
+
+    constexpr std::size_t single_idx = *single_idx_opt;
+    constexpr std::size_t object_idx = *object_idx_opt;
+    constexpr std::size_t army_idx = *army_idx_opt;
+
     SECTION("Default empty group, built-in INI groups, and built-in STR group") {
         const DelimiterGroup empty_grp;
         CHECK(empty_grp.empty());
@@ -296,21 +309,22 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
         CHECK(empty_from_vec == empty_grp);
 
         REQUIRE(DelimiterGroup::builtin_count() == INI_DELIMITER_GROUPS.size());
-        REQUIRE(DelimiterGroup::builtin_count() > 4);
+        CHECK(find_builtin_group_index(schema_tables::G_OBJECT) == object_idx);
+        CHECK_FALSE(find_builtin_group_index(STR_DELIMITER_GROUP).has_value());
 
-        const DelimiterGroup g4 = DelimiterGroup::from_builtin(4);
-        CHECK_FALSE(g4.empty());
-        CHECK(g4.size() == schema_tables::G4.size());
-        CHECK(g4.origin() == SchemaOrigin::BuiltinIni);
-        CHECK(g4.is_static());
-        CHECK_FALSE(g4.is_str_schema());
-        REQUIRE(g4.schema_index().has_value());
-        CHECK(*g4.schema_index() == 4);
-        CHECK(g4.levels().data() == INI_DELIMITER_GROUPS[4].data());
-        CHECK(g4[0][0].raw == "Object");
-        CHECK(g4.to_strings().size() == schema_tables::G4.size());
-        CHECK(g4 == DelimiterGroup::from_builtin_unchecked(4));
-        CHECK_FALSE(g4 == DelimiterGroup::from_builtin(0));
+        const DelimiterGroup g_object = DelimiterGroup::from_builtin(object_idx);
+        CHECK_FALSE(g_object.empty());
+        CHECK(g_object.size() == schema_tables::G_OBJECT.size());
+        CHECK(g_object.origin() == SchemaOrigin::BuiltinIni);
+        CHECK(g_object.is_static());
+        CHECK_FALSE(g_object.is_str_schema());
+        REQUIRE(g_object.schema_index().has_value());
+        CHECK(*g_object.schema_index() == object_idx);
+        CHECK(g_object.levels().data() == INI_DELIMITER_GROUPS[object_idx].data());
+        CHECK(g_object[0][0].raw == "Object");
+        CHECK(g_object.to_strings().size() == schema_tables::G_OBJECT.size());
+        CHECK(g_object == DelimiterGroup::from_builtin_unchecked(object_idx));
+        CHECK_FALSE(g_object == DelimiterGroup::from_builtin(single_idx));
 
         CHECK_THROWS_AS(DelimiterGroup::from_builtin(DelimiterGroup::builtin_count()), std::out_of_range);
 
@@ -324,39 +338,39 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
         CHECK(str_grp[0].size() == STR_DELIMITER_LEVEL.size());
         CHECK(str_grp.levels().data() == STR_DELIMITER_GROUP.data());
         CHECK(str_grp == DelimiterGroup::from_str_schema());
-        CHECK_FALSE(str_grp == g4);
+        CHECK_FALSE(str_grp == g_object);
     }
 
-    SECTION("Optional-level depth mapping on G4 and all built-in groups") {
-        const DelimiterGroup g4 = DelimiterGroup::from_builtin(4);
-        REQUIRE(g4.size() == schema_tables::G4.size());
+    SECTION("Optional-level depth mapping on G_OBJECT and all built-in groups") {
+        const DelimiterGroup g_object = DelimiterGroup::from_builtin(object_idx);
+        REQUIRE(g_object.size() == schema_tables::G_OBJECT.size());
 
-        // Dynamic parity against schema_tables::G4
-        for (std::size_t i = 0; i < g4.size(); ++i) {
-            CHECK(g4.is_optional_level(i) == schema_tables::G4[i].optional);
+        // Dynamic parity against schema_tables::G_OBJECT
+        for (std::size_t i = 0; i < g_object.size(); ++i) {
+            CHECK(g_object.is_optional_level(i) == schema_tables::G_OBJECT[i].optional);
         }
-        CHECK_FALSE(g4.is_optional_level(g4.size()));
-        CHECK(g4.optional_levels() == std::vector<std::size_t>{ 1 });
+        CHECK_FALSE(g_object.is_optional_level(g_object.size()));
+        CHECK(g_object.optional_levels() == std::vector<std::size_t>{ 1 });
 
-        // G4 depth mapping: Index 0 -> 0, Index 1 (optional wrappers) -> 1, Index 2 (Draw =) -> 1, Index 3 (LodOptions =) -> 2, Index 4 (Animation =) -> 3
-        CHECK(g4.mandatory_depth_of(0) == 0);
-        CHECK(g4.mandatory_depth_of(1) == 1);
-        CHECK(g4.mandatory_depth_of(2) == 1);
-        CHECK(g4.mandatory_depth_of(3) == 2);
-        CHECK(g4.mandatory_depth_of(4) == 3);
-        CHECK(g4.mandatory_depth_of(g4.size()) == 4);
+        // G_OBJECT depth mapping: Index 0 -> 0, Index 1 (optional wrappers) -> 1, Index 2 (Draw =) -> 1, Index 3 (LodOptions =) -> 2, Index 4 (Animation =) -> 3
+        CHECK(g_object.mandatory_depth_of(0) == 0);
+        CHECK(g_object.mandatory_depth_of(1) == 1);
+        CHECK(g_object.mandatory_depth_of(2) == 1);
+        CHECK(g_object.mandatory_depth_of(3) == 2);
+        CHECK(g_object.mandatory_depth_of(4) == 3);
+        CHECK(g_object.mandatory_depth_of(g_object.size()) == 4);
 
-        CHECK(g4.first_schema_index_for_depth(-1) == g4.size());
-        CHECK(g4.first_schema_index_for_depth(0) == 0);
-        CHECK(g4.first_schema_index_for_depth(1) == 1);
-        CHECK(g4.first_schema_index_for_depth(2) == 3);
-        CHECK(g4.first_schema_index_for_depth(3) == 4);
-        CHECK(g4.first_schema_index_for_depth(4) == g4.size());
+        CHECK(g_object.first_schema_index_for_depth(-1) == g_object.size());
+        CHECK(g_object.first_schema_index_for_depth(0) == 0);
+        CHECK(g_object.first_schema_index_for_depth(1) == 1);
+        CHECK(g_object.first_schema_index_for_depth(2) == 3);
+        CHECK(g_object.first_schema_index_for_depth(3) == 4);
+        CHECK(g_object.first_schema_index_for_depth(4) == g_object.size());
 
         // StructuredValue rules sit at logical depth 2
-        const std::size_t l2_idx = g4.first_schema_index_for_depth(2);
-        REQUIRE(l2_idx < g4.size());
-        CHECK(g4[l2_idx].data() == schema_tables::G4_L3.data());
+        const std::size_t l2_idx = g_object.first_schema_index_for_depth(2);
+        REQUIRE(l2_idx < g_object.size());
+        CHECK(g_object[l2_idx].data() == schema_tables::G_OBJECT_L3.data());
 
         // Standard groups without optional levels satisfy identity depth mapping
         for (std::size_t grp_idx = 0; grp_idx < DelimiterGroup::builtin_count(); ++grp_idx) {
@@ -441,12 +455,12 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
         };
         CHECK_FALSE(custom == same_rules_mandatory);
 
-        // Structural equality between custom group and equivalent built-in group (G1)
-        const DelimiterGroup custom_g1{ std::vector<std::vector<std::string>>{
+        // Structural equality between custom group and equivalent built-in group (G_ARMY_SUMMARY_DESCRIPTION)
+        const DelimiterGroup custom_army{ std::vector<std::vector<std::string>>{
             { "ArmySummaryDescription" },
             { "UnitCategory" }
         } };
-        CHECK(custom_g1 == DelimiterGroup::from_builtin(1));
+        CHECK(custom_army == DelimiterGroup::from_builtin(army_idx));
 
         // Structural inequality checks (different level count, different level size, different rule)
         const DelimiterGroup diff_levels{ std::vector<std::vector<std::string>>{
@@ -460,9 +474,9 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
             { "ArmySummaryDescription" },
             { "DifferentCategory" }
         } };
-        CHECK_FALSE(custom_g1 == diff_levels);
-        CHECK_FALSE(custom_g1 == diff_size);
-        CHECK_FALSE(custom_g1 == diff_rule);
+        CHECK_FALSE(custom_army == diff_levels);
+        CHECK_FALSE(custom_army == diff_size);
+        CHECK_FALSE(custom_army == diff_rule);
     }
 
     SECTION("Custom DelimiterGroup prevalidation rejects malformed specifications and invalid optional_levels") {

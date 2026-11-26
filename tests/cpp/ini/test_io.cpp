@@ -8,8 +8,10 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+
 #include "ini/parser.hpp"
 #include "test_utils.hpp"
+
 #include <filesystem>
 
 using namespace lotm::ini;
@@ -18,6 +20,9 @@ namespace fs = std::filesystem;
 
 TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock handling", "[ini][io]") {
     TempDirFixture temp;
+
+    constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
+    constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
 
     SECTION("load_file handles .ini, multi-group .ini, empty .ini fallback, .txt, and propagates security exceptions") {
         CHECK_THROWS_AS(load_file(""), IniParseError);
@@ -28,7 +33,7 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
         CHECK(ini_text.find("Armor TestArmor") != std::string::npos);
         REQUIRE(ini_delims.size() == 1);
         CHECK(ini_delims[0].is_static());
-        CHECK(ini_delims[0].schema_index() == 0);
+        CHECK(ini_delims[0].schema_index() == single_idx);
 
         const fs::path multi_ini = temp.write_file(
             "multi_group.ini",
@@ -37,8 +42,8 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
         const auto [multi_text, multi_delims] = load_file(multi_ini.string());
         CHECK(multi_text.find("Object TestUnit") != std::string::npos);
         REQUIRE(multi_delims.size() == 2);
-        CHECK(multi_delims[0].schema_index() == 0);
-        CHECK(multi_delims[1].schema_index() == 4);
+        CHECK(multi_delims[0].schema_index() == single_idx);
+        CHECK(multi_delims[1].schema_index() == object_idx);
 
         const fs::path empty_ini = temp.write_file("empty.ini", "   \r\n  ");
         const auto [raw_fallback, empty_delims] = load_file(empty_ini.string());

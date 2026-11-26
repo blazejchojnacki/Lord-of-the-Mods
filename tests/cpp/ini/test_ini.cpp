@@ -8,6 +8,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+
 #include "ini/parser.hpp"
 #include "test_utils.hpp"
 
@@ -17,6 +18,12 @@ namespace fs = std::filesystem;
 
 TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth security limits", "[ini][parser][security]") {
     TempDirFixture temp;
+
+    constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
+    constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
+    constexpr auto fx_list_idx = find_builtin_group_index(schema_tables::G_FX_LIST).value();
+    constexpr auto fx_ps_idx = find_builtin_group_index(schema_tables::G_FX_PARTICLE_SYSTEM).value();
+    constexpr auto weapon_idx = find_builtin_group_index(schema_tables::G_WEAPON).value();
 
     SECTION("Default ConstructFile, container interface, equality, and extensionless filename print") {
         ConstructFile empty_cf;
@@ -153,7 +160,7 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(blk6._class == "CustomInner");
         CHECK(blk6.name == "ReturnedBlock");
 
-        // Built-in G4_L2 "Draw =" was NOT matched because user-supplied groups are isolated from built-ins
+        // Built-in G_OBJECT_L2 "Draw =" was NOT matched because user-supplied groups are isolated from built-ins
         REQUIRE(std::holds_alternative<StatementNode>(std::get<AstNode>(meta_cf[7])));
         CHECK(std::get<StatementNode>(std::get<AstNode>(meta_cf[7])).text == "Draw = W3DScriptedModelDraw ShouldStayStatement");
 
@@ -225,14 +232,14 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         // Validation guards on user-supplied metadata for .ini/.inc
         ConstructFile bad_active;
         bad_active.name = "bad_active.ini";
-        bad_active.delimiters = { DelimiterGroup::from_builtin(0) };
+        bad_active.delimiters = { DelimiterGroup::from_builtin(single_idx) };
         bad_active.active_group = 2;
         bad_active.file_content = "Armor A\nEnd\n";
         CHECK_THROWS_AS(bad_active.construct_with_metadata(), IniParseError);
 
         ConstructFile neg_start;
         neg_start.name = "neg_start.inc";
-        neg_start.delimiters = { DelimiterGroup::from_builtin(0) };
+        neg_start.delimiters = { DelimiterGroup::from_builtin(single_idx) };
         neg_start.start_level = -1;
         neg_start.file_content = "Armor A\nEnd\n";
         CHECK_THROWS_AS(neg_start.construct_with_metadata(), IniParseError);
@@ -301,6 +308,16 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         REQUIRE(obj->find_block("Draw", "W3DScriptedModelDraw", "ModuleTag_DirectDraw") != nullptr);
         CHECK(cf.find_block("AddEmotion", "OVERRIDE", std::nullopt, true) != nullptr);
 
+        // Duplicate "Behavior =" was removed from G_OBJECT_L3; nesting Behavior inside Behavior does not open a child block
+        const std::string nested_behavior =
+            "Object BadNestedBehavior\n"
+            "    Behavior = OuterMod ModTag_01\n"
+            "        Behavior = InnerMod ModTag_02\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+        CHECK_THROWS_AS(ConstructFile("nested_behavior.ini", true, nested_behavior), IniParseError);
+
         // Non-stackability: nesting AddModule inside ReplaceModule must NOT open a nested block
         const std::string stacked_mixed =
             "Object BadStack\n"
@@ -351,11 +368,11 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(inc_cf.errors.empty());
         REQUIRE(inc_cf.size() == 4);
         REQUIRE(inc_cf.delimiters.size() == 2);
-        CHECK(inc_cf.delimiters[0].schema_index() == 4);
-        CHECK(inc_cf.delimiters[1].schema_index() == 24);
+        CHECK(inc_cf.delimiters[0].schema_index() == object_idx);
+        CHECK(inc_cf.delimiters[1].schema_index() == weapon_idx);
     }
 
-    SECTION("Handles #define ordering, #include, optional wrappers, StructuredValue blocks (FCurve, OVERRIDE), BeginScript, multi-flag headers, and deduplicated multi-group switching") {
+    SECTION("Handles #define ordering, #include, optional wrappers, split FX groups, StructuredValue blocks (FCurve, OVERRIDE), BeginScript, multi-flag headers, and deduplicated multi-group switching") {
         const std::string ini_content =
             "#include \"..\\first_include.inc\" ; inc before define\n"
             "#define DAMAGE_MACRO 100 ; macro cmt\n"
@@ -394,7 +411,7 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
             "            MaxHealth = 3000\n"
             "        End\n"
             "    End\n"
-            "    Alpha = Default\n"
+            "    Behavior = CurveModule ModuleTag_Curve\n"
             "        Size = FCurve TopCurve\n"
             "            ControlPoint = 0 1\n"
             "        End\n"
@@ -416,12 +433,12 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(def_node.text == "#define DAMAGE_MACRO 100");
         CHECK(def_node.comment == "; macro cmt");
 
-        // Verify G0 -> G4 -> G0 deduplication and active_group tracking
+        // Verify G_SINGLE_LEVEL -> G_OBJECT -> G_SINGLE_LEVEL deduplication and active_group tracking
         REQUIRE(cf.delimiters.size() == 2);
         CHECK(cf.delimiters[0].is_static());
-        CHECK(cf.delimiters[0].schema_index() == 0);
+        CHECK(cf.delimiters[0].schema_index() == single_idx);
         CHECK(cf.delimiters[1].is_static());
-        CHECK(cf.delimiters[1].schema_index() == 4);
+        CHECK(cf.delimiters[1].schema_index() == object_idx);
         CHECK(cf.active_group == 0);
 
         // Verify symmetric ConstructLevel layout for StructuredValue blocks
@@ -462,7 +479,30 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         ConstructFile reparsed{ "hero.ini", true, printed };
         CHECK(reparsed.print() == printed);
 
-        // Verify .inc base-level schema switching at start_level > 0 (level 1 blocks across G4 -> G24 -> G4)
+        // Verify split FXParticleSystem and FXList groups switch cleanly inside a mixed .ini file
+        const std::string fx_mixed =
+            "FXParticleSystem SmokeEmitter\n"
+            "    Alpha = Default\n"
+            "        Alpha1 = 1.0 1.0 0\n"
+            "    End\n"
+            "    Draw = Default\n"
+            "    End\n"
+            "End\n"
+            "FXList FX_Explosion\n"
+            "    DynamicDecal\n"
+            "        DecalName = EXScorch01\n"
+            "    End\n"
+            "End\n";
+        ConstructFile fx_cf{ "cinematic_fx.ini", true, fx_mixed };
+        CHECK(fx_cf.errors.empty());
+        REQUIRE(fx_cf.size() == 2);
+        REQUIRE(fx_cf.delimiters.size() == 2);
+        CHECK(fx_cf.delimiters[0].schema_index() == fx_ps_idx);
+        CHECK(fx_cf.delimiters[1].schema_index() == fx_list_idx);
+        CHECK(fx_cf.find_block("Alpha", "Default", std::nullopt, true) != nullptr);
+        CHECK(fx_cf.find_block("DynamicDecal", std::nullopt, std::nullopt, true) != nullptr);
+
+        // Verify .inc base-level schema switching at start_level > 0 (level 1 blocks across G_OBJECT -> G_WEAPON -> G_OBJECT)
         const std::string inc_switch_content =
             "Draw = W3DScriptedModelDraw ModuleTag_01\n"
             "    ExtraPublicBone = BONE01\n"
@@ -477,8 +517,8 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(inc_cf.start_level == 1);
         REQUIRE(inc_cf.size() == 3);
         REQUIRE(inc_cf.delimiters.size() == 2);
-        CHECK(inc_cf.delimiters[0].schema_index() == 4);
-        CHECK(inc_cf.delimiters[1].schema_index() == 24);
+        CHECK(inc_cf.delimiters[0].schema_index() == object_idx);
+        CHECK(inc_cf.delimiters[1].schema_index() == weapon_idx);
         CHECK(inc_cf.active_group == 0);
         CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[0]))._class == "Draw =");
         CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[1]))._class == "DamageNugget");
