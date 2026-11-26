@@ -112,7 +112,7 @@ namespace lotm::ini {
 
     using SchemaGroup = std::span<const SchemaLevel>;
 
-    inline constexpr std::size_t INI_DELIMITER_GROUP_COUNT = 30;
+    inline constexpr std::size_t INI_DELIMITER_GROUP_COUNT = 31;
     extern const std::array<SchemaGroup, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUPS;
     extern const std::array<SchemaLevel, 1> STR_DELIMITER_GROUP;
 
