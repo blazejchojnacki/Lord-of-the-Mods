@@ -50,7 +50,7 @@ def sample_ini_content() -> str:
         "            MaxHealth = HERO_HEALTH\n"
         "        End\n"
         "    End\n"
-        "    Alpha = Default\n"
+        "    Behavior = CurveModule ModuleTag_Curve\n"
         "        Size = FCurve TopCurve\n"
         "            ControlPoint = 0.0 1.0\n"
         "        End\n"

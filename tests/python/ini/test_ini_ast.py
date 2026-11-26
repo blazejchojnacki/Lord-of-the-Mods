@@ -17,6 +17,17 @@ import pytest
 from lotm import _core, ini
 
 
+def _find_builtin_group(l0_keyword: str) -> tuple[int, ini.DelimiterGroup]:
+    """Locate a built-in DelimiterGroup and its runtime index by an L0 delimiter keyword."""
+    for idx in range(ini.DelimiterGroup.builtin_count()):
+        grp = ini.DelimiterGroup.from_builtin(idx)
+        if len(grp) > 0 and l0_keyword in grp[0]:
+            return idx, grp
+    raise AssertionError(
+        f"No built-in DelimiterGroup contains L0 keyword {l0_keyword!r}."
+    )
+
+
 def test_delimiter_group_bindings_and_validation() -> None:
     """Verify DelimiterGroup factories, optional levels, properties, sequence protocol, equality, repr, and prevalidation."""
     empty_group = ini.DelimiterGroup()
@@ -33,41 +44,56 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert empty_group == ini.DelimiterGroup([])
     assert "origin='empty'" in repr(empty_group)
 
-    assert ini.DelimiterGroup.builtin_count() > 4
+    assert ini.DelimiterGroup.builtin_count() > 0
 
-    g4 = ini.DelimiterGroup.from_builtin(4)
-    assert len(g4) > 0
-    assert g4.is_static
-    assert not g4.is_str_schema
-    assert g4.schema_index == 4
-    assert g4.optional_levels == [1]
-    assert not g4.is_optional_level(0)
-    assert g4.is_optional_level(1)
-    assert not g4.is_optional_level(len(g4))
-    assert g4.mandatory_depth_of(0) == 0
-    assert g4.mandatory_depth_of(1) == 1
-    assert g4.mandatory_depth_of(2) == 1
-    assert g4.first_schema_index_for_depth(0) == 0
-    assert g4.first_schema_index_for_depth(1) == 1
-    assert g4.first_schema_index_for_depth(-1) == len(g4)
+    single_idx, g_single = _find_builtin_group("Armor")
+    object_idx, g_object = _find_builtin_group("Object")
+    _, g_army = _find_builtin_group("ArmySummaryDescription")
 
-    l2_idx = g4.first_schema_index_for_depth(2)
-    assert g4.mandatory_depth_of(l2_idx) == 2
-    assert "Object" in g4[0]
-    assert "ReplaceModule" in g4[1]
-    assert "= FCurve" in g4[l2_idx]
-    assert "= OVERRIDE" in g4[l2_idx]
-    assert list(g4) == g4.to_list()
-    assert g4 == ini.DelimiterGroup.from_builtin(4)
-    assert g4 != ini.DelimiterGroup.from_builtin(0)
-    assert "origin='builtin'" in repr(g4)
-    assert "index=4" in repr(g4)
-    assert "optional=[1]" in repr(g4)
+    assert len(g_object) > 0
+    assert g_object.is_static
+    assert not g_object.is_str_schema
+    assert g_object.schema_index == object_idx
+    assert g_object.optional_levels == [1]
+    assert not g_object.is_optional_level(0)
+    assert g_object.is_optional_level(1)
+    assert not g_object.is_optional_level(len(g_object))
+    assert g_object.mandatory_depth_of(0) == 0
+    assert g_object.mandatory_depth_of(1) == 1
+    assert g_object.mandatory_depth_of(2) == 1
+    assert g_object.first_schema_index_for_depth(0) == 0
+    assert g_object.first_schema_index_for_depth(1) == 1
+    assert g_object.first_schema_index_for_depth(-1) == len(g_object)
+
+    l2_idx = g_object.first_schema_index_for_depth(2)
+    assert g_object.mandatory_depth_of(l2_idx) == 2
+    assert "Object" in g_object[0]
+    assert "ReplaceModule" in g_object[1]
+    assert "= FCurve" in g_object[l2_idx]
+    assert "= OVERRIDE" in g_object[l2_idx]
+    assert list(g_object) == g_object.to_list()
+    assert g_object == ini.DelimiterGroup.from_builtin(object_idx)
+    assert g_object != g_single
+    assert "origin='builtin'" in repr(g_object)
+    assert f"index={object_idx}" in repr(g_object)
+    assert "optional=[1]" in repr(g_object)
+
+    # Verify structural invariants across all built-in groups dynamically
+    for idx in range(ini.DelimiterGroup.builtin_count()):
+        grp = ini.DelimiterGroup.from_builtin(idx)
+        assert len(grp) > 0
+        assert grp.schema_index == idx
+        assert not grp.is_optional_level(0)
+        assert not grp.is_optional_level(len(grp) - 1)
+        if not grp.optional_levels:
+            for lvl in range(len(grp)):
+                assert grp.mandatory_depth_of(lvl) == lvl
+                assert grp.first_schema_index_for_depth(lvl) == lvl
 
     with pytest.raises(IndexError):
-        _ = g4[len(g4) + 5]
+        _ = g_object[len(g_object) + 5]
     with pytest.raises(IndexError):
-        _ = g4[-(len(g4) + 5)]
+        _ = g_object[-(len(g_object) + 5)]
     with pytest.raises(IndexError):
         ini.DelimiterGroup.from_builtin(ini.DelimiterGroup.builtin_count())
 
@@ -79,7 +105,7 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert str_group.optional_levels == []
     assert "OBJECT" in str_group[0]
     assert str_group == ini.DelimiterGroup.from_str_schema()
-    assert str_group != g4
+    assert str_group != g_object
     assert "origin='str'" in repr(str_group)
 
     custom_group = ini.DelimiterGroup(
@@ -107,9 +133,10 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert "optional=[1]" in repr(custom_opt)
     assert custom_opt != ini.DelimiterGroup(opt_levels)
 
-    # Structural equality against built-in G1
-    custom_g1 = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
-    assert custom_g1 == ini.DelimiterGroup.from_builtin(1)
+    # Structural equality against built-in G_ARMY_SUMMARY_DESCRIPTION
+    custom_army = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
+    assert custom_army == g_army
+    assert single_idx != object_idx
 
     # Prevalidation rejects malformed delimiter specs
     for bad_spec in (
@@ -474,8 +501,13 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
 
 
 def test_construct_file_multi_group_tracking_and_metadata_isolation() -> None:
-    """Verify multi-group deduplication, delimiterless files, user-group isolation, and strict typing."""
-    # Multi-group switching G0 -> G4 -> G0 deduplicates groups and tracks active_group
+    """Verify multi-group deduplication, split FX switching, delimiterless files, user-group isolation, and strict typing."""
+    single_idx, g_single = _find_builtin_group("Armor")
+    object_idx, _ = _find_builtin_group("Object")
+    fx_ps_idx, _ = _find_builtin_group("FXParticleSystem")
+    fx_list_idx, _ = _find_builtin_group("FXList")
+
+    # Multi-group switching G_SINGLE_LEVEL -> G_OBJECT -> G_SINGLE_LEVEL deduplicates groups and tracks active_group
     multi_doc = ini.parse_ini(
         "multi.ini",
         strict=True,
@@ -493,10 +525,37 @@ def test_construct_file_multi_group_tracking_and_metadata_isolation() -> None:
     )
     assert len(multi_doc.delimiters) == 2
     assert multi_doc.delimiters[0].is_static
-    assert multi_doc.delimiters[0].schema_index == 0
+    assert multi_doc.delimiters[0].schema_index == single_idx
     assert multi_doc.delimiters[1].is_static
-    assert multi_doc.delimiters[1].schema_index == 4
+    assert multi_doc.delimiters[1].schema_index == object_idx
     assert multi_doc.active_group == 0
+
+    # Split FXParticleSystem and FXList groups switch cleanly in a mixed .ini file
+    fx_doc = ini.parse_ini(
+        "cinematic_fx.ini",
+        strict=True,
+        file_content=(
+            "FXParticleSystem SmokeEmitter\n"
+            "    Alpha = Default\n"
+            "        Alpha1 = 1.0 1.0 0\n"
+            "    End\n"
+            "    Draw = Default\n"
+            "    End\n"
+            "End\n"
+            "FXList FX_Explosion\n"
+            "    DynamicDecal\n"
+            "        DecalName = EXScorch01\n"
+            "    End\n"
+            "End\n"
+        ),
+    )
+    assert fx_doc.errors == []
+    assert len(fx_doc) == 2
+    assert len(fx_doc.delimiters) == 2
+    assert fx_doc.delimiters[0].schema_index == fx_ps_idx
+    assert fx_doc.delimiters[1].schema_index == fx_list_idx
+    assert fx_doc.find_block("Alpha", "Default", recursive=True) is not None
+    assert fx_doc.find_block("DynamicDecal", recursive=True) is not None
 
     # Delimiterless valid file leaves delimiters empty and active_group None
     macro_doc = ini.parse_ini(
@@ -536,7 +595,7 @@ def test_construct_file_multi_group_tracking_and_metadata_isolation() -> None:
     with pytest.raises(ini.IniParseError):
         ini.ConstructFile(
             name="bad_active.ini",
-            delimiters=[ini.DelimiterGroup.from_builtin(0)],
+            delimiters=[g_single],
             start_level=0,
             strict=True,
             file_content="Armor A\nEnd\n",
@@ -589,6 +648,18 @@ def test_optional_module_wrappers_and_non_stackability() -> None:
     assert doc.errors == []
     assert doc.warnings == []
     assert doc.print() == wrapped_ini + "\n"
+
+    # Duplicate "Behavior =" was removed from G_OBJECT_L3; nesting Behavior inside Behavior fails in strict mode
+    nested_behavior = (
+        "Object BadNestedBehavior\n"
+        "    Behavior = OuterMod ModTag_01\n"
+        "        Behavior = InnerMod ModTag_02\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    with pytest.raises(ini.IniParseError):
+        ini.parse_ini("nested_behavior.ini", strict=True, file_content=nested_behavior)
 
     # Stacked module wrappers must not open a nested block
     stacked_ini = (
@@ -666,6 +737,8 @@ def test_module_level_functions_and_security_guards(
     malformed_ini_file: Path,
 ) -> None:
     """Verify recognize_structure, recognize_structure_buffer, validate_include, load_file, and scan_file_for_errors."""
+    object_idx, g_object = _find_builtin_group("Object")
+
     delims, start_lvl = ini.recognize_structure(sample_ini_file)
     assert start_lvl == 0
     assert delims is not None
@@ -678,7 +751,7 @@ def test_module_level_functions_and_security_guards(
     )
     assert buf_start == 0
     assert buf_delims is not None
-    assert buf_delims == ini.DelimiterGroup.from_builtin(4)
+    assert buf_delims == g_object
 
     # validate_include inside virtual root vs missing relative file vs path traversal escape
     vroot = ini_mod_directory / "data" / "ini"
@@ -701,7 +774,7 @@ def test_module_level_functions_and_security_guards(
     assert "Object GondorAragorn" in ini_text
     assert len(loaded_delims) == 1
     assert isinstance(loaded_delims[0], ini.DelimiterGroup)
-    assert loaded_delims[0].schema_index == 4
+    assert loaded_delims[0].schema_index == object_idx
 
     txt_path = ini_mod_directory / "notes.txt"
     txt_text, txt_delims = ini.load_file(txt_path)
