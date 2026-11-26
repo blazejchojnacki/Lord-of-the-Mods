@@ -26,7 +26,7 @@ namespace lotm::ini {
             "Multisound",  // multiple
             "StreamedSound",  // specific to ini/soundeffects.ini
             "AmbientStream",  // specific to ini/ambientstream.ini, ini/default/ambientstream.ini
-            "Animation",  // ini/animation2d.ini - shadows Object L3
+            "Animation",  // ini/animation2d.ini - shadows Object L4
             "Armor",  // specific to ini/armor.ini
             "AudioSettings",  // 1 occurance - specific to ini/audiosettings.ini
             "AnimationSoundClientBehaviorGlobalSetting",  // specific to ini/audiosettings.ini
@@ -54,17 +54,17 @@ namespace lotm::ini {
             "FontSubstitution",  // specific to ini/fontsubstitution.ini
             "GameData",  // 5 occurences - ini\default\gamedata.ini, ini\default\water.ini, ini\gamedatadebug.ini, ini\gamedata.ini, ini\object\gamedata.ini
             "StaticGameLOD =",  // specific to ini/gamelod.ini
-            "DynamicGameLOD",  // specific to ini/gamelod.ini
+            "DynamicGameLOD =",  // specific to ini/gamelod.ini
             "AudioLOD =",  // specific to ini/gamelod.ini
-            "HouseColor",  // specific to ini/housecolor.in
+            "HouseColor",  // specific to ini/housecolor.ini
             "LightPointLevel",  // 1 occurance - specific to ini/lightpoints.ini
             // LivingWorld
-            "AutoResolveArmor",  // shadowed by L1 in Object group. specific to ini/livingworldautoresolvearmor.ini
+            "AutoResolveArmor",  // shadowed by L2 in Object group. specific to ini/livingworldautoresolvearmor.ini
             "AutoResolveBody",  // specific to ini/livingworldautoresolvebody.ini
             "AutoResolveCombatChain",  // specific to ini/livingworldautoresolvecombatchain.ini
             "AutoResolveHandicapLevel",  // specific to ini/livingworldautoresolvehandicaps.ini
             "AutoResolveReinforcementSchedule",  // specific to ini/livingworldautoresolvereinforcementschedule.ini
-            "AutoResolveWeapon",  // shadowed by L1 in Object group. specific to ini/includes/livingwordautoresolveweapons.inc, ini/livingworldautoresolveweapon.ini
+            "AutoResolveWeapon",  // shadowed by L2 in Object group. specific to ini/includes/livingwordautoresolveweapons.inc, ini/livingworldautoresolveweapon.ini
             "LivingWorldPlayerTemplate",  // specific to ini/livingworldplayers.ini
 
             "Locomotor",  // specific to ini/locomotor.ini, ini/object/modcinematic/cinematiclocomotor.ini
@@ -78,7 +78,7 @@ namespace lotm::ini {
             "MultiplayerColor",  // specific to ini/multiplayer.ini
             "MusicTrack",  // specific to ini/default/music.ini, ini/music.ini
             "OptionGroup",  // specific to ini/optionregistry.ini
-            "ParticleSystem",  // shadowing L1 in Object group - specific to ini/particlesystem.ini
+            "ParticleSystem",  // shadowing L1 in FXList - specific to ini/particlesystem.ini
             "Pathfinder",  // 1 occurance - specific to ini/pathfinder.ini
             "PlayerAIType",  // specific to ini/playeraitypes.ini
             "PlayerTemplate",  // specific to ini/playertemplate.ini
@@ -125,7 +125,7 @@ namespace lotm::ini {
             "ArmorSet",  //
             "WeaponSet",  //
             "LocomotorSet",  //
-            "UnitSpecificSounds",  // shadowed by L2 and L3 in other groups
+            "UnitSpecificSounds",  // shadowing L2 Object and crowdresponse
             "Flammability",  //
             "ThreatBreakdown",  //
             "ClientUpdate =",  //
@@ -159,7 +159,7 @@ namespace lotm::ini {
             }));
         inline constexpr auto G_OBJECT_L4 = compile_static_rules(std::to_array<std::string_view>({
             "Animation =",  // shadows single level delimiter
-            "UnitSpecificSounds"  // few. Shadowed by L1 and crowdresonse L2
+            "UnitSpecificSounds"  // few. Shadowed by Object L2 and crowdresonse L2
             }));
         inline constexpr auto G_OBJECT = std::to_array<SchemaLevel>({
             G_OBJECT_L0,
@@ -266,7 +266,7 @@ namespace lotm::ini {
             "Threshold"
             }));
         inline constexpr auto G_CROWD_RESPONSE_L2 = compile_static_rules(std::to_array<std::string_view>({
-            "UnitSpecificSounds"
+            "UnitSpecificSounds"  // shadowed by Object L2 and L4
             }));
         inline constexpr auto G_CROWD_RESPONSE = std::to_array<SchemaLevel>({
             G_CROWD_RESPONSE_L0, G_CROWD_RESPONSE_L1, G_CROWD_RESPONSE_L2
@@ -340,7 +340,7 @@ namespace lotm::ini {
             "InGameUI"
             }));
         inline constexpr auto G_IN_GAME_UI_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "RadiusCursorTemplate"
+            "RadiusCursorTemplate ="
             }));
         inline constexpr auto G_IN_GAME_UI = std::to_array<SchemaLevel>({
             G_IN_GAME_UI_L0, G_IN_GAME_UI_L1
@@ -380,7 +380,7 @@ namespace lotm::ini {
             "Stance"
             }));
         inline constexpr auto G_STANCES_L2 = compile_static_rules(std::to_array<std::string_view>({
-            "MeleeBehavior ="  // multiple. Shadows L2 in Object group
+            "MeleeBehavior ="  // multiple. Shadows L3 in Object group
             }));
         inline constexpr auto G_STANCES = std::to_array<SchemaLevel>({
             G_STANCES_L0, G_STANCES_L1, G_STANCES_L2
@@ -451,7 +451,7 @@ namespace lotm::ini {
             "Window"
             }));
         inline constexpr auto G_WINDOW_TRANSITION_L2 = compile_static_rules(std::to_array<std::string_view>({
-            "Transition"
+            "Transition ="
             }));
         inline constexpr auto G_WINDOW_TRANSITION = std::to_array<SchemaLevel>({
             G_WINDOW_TRANSITION_L0, G_WINDOW_TRANSITION_L1, G_WINDOW_TRANSITION_L2
@@ -512,7 +512,7 @@ namespace lotm::ini {
             "LivingWorldAnimObject",  // specific to ini/livingworld.ini, ini/livingworldteststructures.ini
             "LivingWorldAITemplate",  // 1 occurance - specific to ini/livingworldaitemplate.ini
             "LivingWorldBuildingIcon",  // specific to ini/livingworldbuildingicons.ini
-            "LivingWorldBuildPlotIcon"  // specific to ini/livingworldbuildingicons.ini
+            "LivingWorldBuildPlotIcon"  // specific to ini/livingworldbuildploticons.ini
             }));
         inline constexpr auto G_LIVING_WORLD_L1 = compile_static_rules(std::to_array<std::string_view>({
             "Object"  // LivingWorld specific - shadowing L0 Object
@@ -638,7 +638,7 @@ namespace lotm::ini {
             G_REGION_CAMPAIGN_L0, G_REGION_CAMPAIGN_L1, G_REGION_CAMPAIGN_L2
             });
 
-        // Group: LinearCampaign (linearcampaignexpansion1.ini)
+        // Group: LinearCampaign (ini/linearcampaign.ini, ini/linearcampaignexpansion1.ini)
         inline constexpr auto G_LINEAR_CAMPAIGN_L0 = compile_static_rules(std::to_array<std::string_view>({
             "LinearCampaign"
             }));
@@ -768,7 +768,7 @@ namespace lotm::ini {
         "WIZARD",
         "STRATEGICHUD",
         "HUD",
-        "CP",
+        "CP",  // seems unused in AotR10
         "Award",
         "CLAN",
         "Version"
