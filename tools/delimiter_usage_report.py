@@ -34,13 +34,31 @@ from lotm.ini import (
 _WS_RE = re.compile(r"\s+")
 _EQUALS_TOKEN_RE = re.compile(r"\s*=\s*")
 _LEADING_EQUALS_RE = re.compile(r"^=\s*(.+)$")
-_GROUP_HEADER_COMMENT_RE = re.compile(r"//\s*Group\s+(\d+)(?:\s*-\s*(.+))?$")
+_GROUP_HEADER_COMMENT_RE = re.compile(r"//\s*Group(?::\s*(.+)|\s+\d+(?:\s*-\s*(.+))?)$")
+_GROUP_L0_DECL_RE = re.compile(
+    r"inline\s+constexpr\s+auto\s+(G_[A-Z0-9_]+|G\d+)_L0\s*="
+)
 _GROUP_LEVEL_ARRAY_RE = re.compile(
-    r"inline\s+constexpr\s+auto\s+G(\d+)_L(\d+)\s*=\s*(?:compile_static_rules\s*\(\s*)?"
+    r"inline\s+constexpr\s+auto\s+(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*=\s*"
+    r"(?:compile_static_rules\s*\(\s*)?"
     r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
     re.DOTALL,
 )
-_OPTIONAL_LEVEL_RE = re.compile(r"\{\s*G(\d+)_L(\d+)\s*,\s*true\s*\}")
+_OPTIONAL_LEVEL_RE = re.compile(
+    r"\{\s*(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*,\s*true\s*\}"
+)
+_BUILTIN_GROUPS_ARRAY_RE = re.compile(
+    r"inline\s+constexpr\s+auto\s+BUILTIN_INI_DELIMITER_GROUPS\s*=\s*"
+    r"std::to_array<SchemaGroup>\s*\(\s*\{(.*?)\}\s*\)\s*;",
+    re.DOTALL,
+)
+_BUILTIN_GROUP_REF_RE = re.compile(r"schema_tables::(G_[A-Z0-9_]+|G\d+)")
+_STR_LEVEL_ARRAY_RE = re.compile(
+    r"inline\s+constexpr\s+auto\s+STR_DELIMITER_LEVEL\s*=\s*"
+    r"(?:compile_static_rules\s*\(\s*)?"
+    r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
+    re.DOTALL,
+)
 _QUOTED_STR_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 
 
@@ -60,22 +78,41 @@ _DEFAULT_SCHEMA_HEADER = _find_default_schema_header()
 
 @dataclass(frozen=True)
 class SchemaLocation:
-    """First matching position of a delimiter in the schema hierarchy (`G<group>:L<level>`)."""
+    """First matching position of a delimiter in the schema hierarchy (`<GROUP>:L<level>`)."""
 
     group_idx: int
     level_idx: int
     label: str
     group_title: str = ""
+    group_name: str = ""
+    is_optional: bool = False
+
+
+@dataclass(frozen=True)
+class DeclaredDelimiter:
+    """Single declared INI/INC delimiter slot parsed from `schema.hpp`."""
+
+    group_idx: int
+    group_name: str
+    group_title: str
+    level_idx: int
+    raw: str
+    lookup_key: str
     is_optional: bool = False
 
 
 @dataclass(frozen=True)
 class SchemaCatalog:
-    """Parsed `ConstructClass` and `StructuredValue` delimiter tables from `schema.hpp`."""
+    """Parsed `ConstructClass`, `StructuredValue`, and `.str` delimiter tables from `schema.hpp`."""
 
     class_lookup: dict[str, list[SchemaLocation]]
     structured_value_lookup: dict[str, tuple[str, list[SchemaLocation]]]
     group_titles: dict[int, str]
+    group_names: dict[int, str]
+    group_order: tuple[str, ...]
+    declared_ini_entries: tuple[DeclaredDelimiter, ...]
+    declared_levels_by_group: dict[int, tuple[tuple[DeclaredDelimiter, ...], ...]]
+    declared_str_entries: tuple[str, ...]
 
 
 @dataclass
@@ -175,6 +212,7 @@ class DelimiterStats:
             "source_kind": self.source_kind,
             "schema_category": self.schema_location.label if self.schema_location else "UNMAPPED",
             "schema_group": self.schema_location.group_idx if self.schema_location else None,
+            "schema_group_name": self.schema_location.group_name if self.schema_location else "",
             "schema_group_title": self.schema_location.group_title if self.schema_location else "",
             "schema_level": self.schema_location.level_idx if self.schema_location else None,
             "is_optional_level": self.schema_location.is_optional if self.schema_location else False,
@@ -193,23 +231,21 @@ def _normalize_equals_spacing(text: str) -> str:
     return _collapse_ws(_EQUALS_TOKEN_RE.sub(" = ", text))
 
 
-def _strip_trailing_equals_token(text: str) -> str:
-    """Strip trailing standalone `'='` tokens while preserving case and internal tokens."""
-    norm = _normalize_equals_spacing(text)
-    if not norm:
-        return ""
-    parts = norm.split(" ")
-    while parts and parts[-1] == "=":
-        parts.pop()
-    return " ".join(parts).strip() or norm
-
-
 def _strip_all_equals_tokens(text: str) -> str:
     """Remove all standalone `'='` tokens for case-insensitive `ConstructClass` comparison."""
     norm = _normalize_equals_spacing(text)
     if not norm:
         return ""
     return " ".join(part for part in norm.split(" ") if part != "=").strip()
+
+
+def _normalize_lookup_key(raw_delim: str) -> str:
+    """Normalize a raw delimiter specification into a case-insensitive lookup key."""
+    norm = _normalize_equals_spacing(raw_delim)
+    leading = _LEADING_EQUALS_RE.match(norm)
+    if leading:
+        return f"= {leading.group(1).strip()}".lower()
+    return _strip_all_equals_tokens(raw_delim).lower()
 
 
 def _strip_line_comments_outside_quotes(text: str) -> str:
@@ -239,25 +275,53 @@ def _strip_line_comments_outside_quotes(text: str) -> str:
     return "".join(out)
 
 
-def _extract_group_titles(raw_hpp: str) -> dict[int, str]:
-    """Extract `// Group <N> - <Title>` headings from `schema.hpp`."""
-    titles: dict[int, str] = {}
+def _extract_group_descriptions(raw_hpp: str) -> dict[str, str]:
+    """Associate each `// Group: ...` or `// Group N - ...` comment with its following `_L0` group constant."""
+    descriptions: dict[str, str] = {}
+    pending_desc: str | None = None
+
     for line in raw_hpp.splitlines():
-        m = _GROUP_HEADER_COMMENT_RE.search(line.strip())
-        if m:
-            grp_idx = int(m.group(1))
-            desc = (m.group(2) or "").strip()
-            titles[grp_idx] = f"Group {grp_idx} — {desc}" if desc else f"Group {grp_idx}"
-    return titles
+        stripped = line.strip()
+        if not stripped:
+            continue
+        cmt_match = _GROUP_HEADER_COMMENT_RE.search(stripped)
+        if cmt_match:
+            desc = (cmt_match.group(1) or cmt_match.group(2) or "").strip()
+            pending_desc = desc
+            continue
+        decl_match = _GROUP_L0_DECL_RE.search(stripped)
+        if decl_match:
+            group_name = decl_match.group(1)
+            if pending_desc is not None:
+                descriptions[group_name] = pending_desc
+            pending_desc = None
+            continue
+        if not stripped.startswith("//"):
+            pending_desc = None
+
+    return descriptions
+
+
+def _extract_group_order(
+    cleaned_hpp: str,
+    declared_order: list[str],
+) -> list[str]:
+    """Extract runtime built-in group order from `BUILTIN_INI_DELIMITER_GROUPS`, falling back to declaration order."""
+    builtin_match = _BUILTIN_GROUPS_ARRAY_RE.search(cleaned_hpp)
+    if builtin_match:
+        ordered = _BUILTIN_GROUP_REF_RE.findall(builtin_match.group(1))
+        if ordered:
+            return ordered
+    return list(declared_order)
 
 
 def _build_schema_catalog_from_header(
     schema_header: Path = _DEFAULT_SCHEMA_HEADER,
 ) -> SchemaCatalog:
     """
-    Build lookup tables mapping active `G<g>_L<l>` `ConstructClass` and `StructuredValue`
-    delimiters (including optional wrapper level markers) from `schema.hpp` (or sibling
-    `schema_tables.hpp`) to their `SchemaLocation` entries in declaration order.
+    Build lookup tables mapping active `G_<NAME>_L<l>` (and legacy `G<g>_L<l>`)
+    `ConstructClass`, `StructuredValue`, and `.str` delimiters from `schema.hpp`
+    (or sibling `schema_tables.hpp`) in `BUILTIN_INI_DELIMITER_GROUPS` runtime order.
     """
     header_path = Path(schema_header)
     if not header_path.is_file():
@@ -276,50 +340,103 @@ def _build_schema_catalog_from_header(
             raw_hpp = sibling_tables.read_text(encoding="utf-8", errors="replace")
             cleaned_hpp = _strip_line_comments_outside_quotes(raw_hpp)
 
-    group_titles = _extract_group_titles(raw_hpp)
+    group_descriptions = _extract_group_descriptions(raw_hpp)
     optional_pairs = {
-        (int(m.group(1)), int(m.group(2)))
+        (m.group(1), int(m.group(2)))
         for m in _OPTIONAL_LEVEL_RE.finditer(cleaned_hpp)
     }
 
+    levels_by_name: dict[str, dict[int, list[str]]] = {}
+    declared_name_order: list[str] = []
+    for match in _GROUP_LEVEL_ARRAY_RE.finditer(cleaned_hpp):
+        grp_name = match.group(1)
+        lvl_idx = int(match.group(2))
+        body = match.group(3)
+        if grp_name not in levels_by_name:
+            levels_by_name[grp_name] = {}
+            declared_name_order.append(grp_name)
+        tokens = [
+            q_match.group(1).encode("utf-8").decode("unicode_escape")
+            for q_match in _QUOTED_STR_RE.finditer(body)
+        ]
+        levels_by_name[grp_name][lvl_idx] = tokens
+
+    group_order = _extract_group_order(cleaned_hpp, declared_name_order)
+    for grp_name in declared_name_order:
+        if grp_name not in group_order:
+            group_order.append(grp_name)
+
+    group_titles: dict[int, str] = {}
+    group_names: dict[int, str] = {}
     class_lookup: dict[str, list[SchemaLocation]] = defaultdict(list)
     sv_locs: dict[str, list[SchemaLocation]] = defaultdict(list)
     sv_canonical: dict[str, str] = {}
+    declared_ini_entries: list[DeclaredDelimiter] = []
+    declared_levels_by_group: dict[int, tuple[tuple[DeclaredDelimiter, ...], ...]] = {}
 
-    entries: list[tuple[int, int, str]] = []
-    for match in _GROUP_LEVEL_ARRAY_RE.finditer(cleaned_hpp):
-        group_idx = int(match.group(1))
-        level_idx = int(match.group(2))
-        body = match.group(3)
-        for q_match in _QUOTED_STR_RE.finditer(body):
-            raw_token = q_match.group(1).encode("utf-8").decode("unicode_escape")
-            entries.append((group_idx, level_idx, raw_token))
-
-    entries.sort(key=lambda item: (item[0], item[1]))
-    for group_idx, level_idx, raw_token in entries:
-        title = group_titles.get(group_idx, f"Group {group_idx}")
-        loc = SchemaLocation(
-            group_idx=group_idx,
-            level_idx=level_idx,
-            label=f"G{group_idx}:L{level_idx}",
-            group_title=title,
-            is_optional=(group_idx, level_idx) in optional_pairs,
+    for group_idx, grp_name in enumerate(group_order):
+        desc = group_descriptions.get(grp_name, "")
+        title = (
+            f"Group {group_idx} — {desc} ({grp_name})"
+            if desc
+            else f"Group {group_idx} — {grp_name}"
         )
+        group_titles[group_idx] = title
+        group_names[group_idx] = grp_name
 
-        norm_token = _normalize_equals_spacing(raw_token)
-        leading_eq_match = _LEADING_EQUALS_RE.match(norm_token)
-        if leading_eq_match:
-            rhs_canon = leading_eq_match.group(1).strip()
-            rhs_ci = rhs_canon.lower()
-            if rhs_ci:
-                sv_canonical.setdefault(rhs_ci, f"= {rhs_canon}")
-                if loc not in sv_locs[rhs_ci]:
-                    sv_locs[rhs_ci].append(loc)
-            continue
+        lvl_dict = levels_by_name.get(grp_name, {})
+        max_lvl = max(lvl_dict.keys()) if lvl_dict else -1
+        group_level_tuples: list[tuple[DeclaredDelimiter, ...]] = []
 
-        base_ci = _strip_trailing_equals_token(raw_token).lower()
-        if base_ci and loc not in class_lookup[base_ci]:
-            class_lookup[base_ci].append(loc)
+        for level_idx in range(max_lvl + 1):
+            is_opt = (grp_name, level_idx) in optional_pairs
+            loc = SchemaLocation(
+                group_idx=group_idx,
+                level_idx=level_idx,
+                label=f"{grp_name}:L{level_idx}",
+                group_title=title,
+                group_name=grp_name,
+                is_optional=is_opt,
+            )
+            level_declared: list[DeclaredDelimiter] = []
+            for raw_token in lvl_dict.get(level_idx, []):
+                lookup_key = _normalize_lookup_key(raw_token)
+                decl = DeclaredDelimiter(
+                    group_idx=group_idx,
+                    group_name=grp_name,
+                    group_title=title,
+                    level_idx=level_idx,
+                    raw=raw_token,
+                    lookup_key=lookup_key,
+                    is_optional=is_opt,
+                )
+                declared_ini_entries.append(decl)
+                level_declared.append(decl)
+
+                norm_token = _normalize_equals_spacing(raw_token)
+                leading_eq_match = _LEADING_EQUALS_RE.match(norm_token)
+                if leading_eq_match:
+                    rhs_canon = leading_eq_match.group(1).strip()
+                    rhs_ci = rhs_canon.lower()
+                    if rhs_ci:
+                        sv_canonical.setdefault(rhs_ci, f"= {rhs_canon}")
+                        if loc not in sv_locs[rhs_ci]:
+                            sv_locs[rhs_ci].append(loc)
+                    continue
+
+                if lookup_key and loc not in class_lookup[lookup_key]:
+                    class_lookup[lookup_key].append(loc)
+
+            group_level_tuples.append(tuple(level_declared))
+        declared_levels_by_group[group_idx] = tuple(group_level_tuples)
+
+    declared_str_entries: list[str] = []
+    str_match = _STR_LEVEL_ARRAY_RE.search(cleaned_hpp)
+    if str_match:
+        declared_str_entries = [
+            q_match.group(1).encode("utf-8").decode("unicode_escape")
+            for q_match in _QUOTED_STR_RE.finditer(str_match.group(1))
+        ]
 
     structured_value_lookup = {
         rhs_ci: (sv_canonical[rhs_ci], locs) for rhs_ci, locs in sv_locs.items()
@@ -328,7 +445,35 @@ def _build_schema_catalog_from_header(
         class_lookup=dict(class_lookup),
         structured_value_lookup=structured_value_lookup,
         group_titles=group_titles,
+        group_names=group_names,
+        group_order=tuple(group_order),
+        declared_ini_entries=tuple(declared_ini_entries),
+        declared_levels_by_group=declared_levels_by_group,
+        declared_str_entries=tuple(declared_str_entries),
     )
+
+
+def _is_extension_in_sync(catalog: SchemaCatalog) -> bool:
+    """Verify that compiled C++ `DelimiterGroup` tables match the parsed `schema.hpp`."""
+    if DelimiterGroup.builtin_count() != len(catalog.group_order):
+        return False
+    for grp_idx in range(len(catalog.group_order)):
+        compiled_grp = DelimiterGroup.from_builtin(grp_idx)
+        declared_levels = catalog.declared_levels_by_group.get(grp_idx, ())
+        if len(compiled_grp) != len(declared_levels):
+            return False
+        for lvl_idx, declared_entries in enumerate(declared_levels):
+            compiled_keys = {
+                _normalize_lookup_key(raw) for raw in compiled_grp[lvl_idx]
+            }
+            declared_keys = {entry.lookup_key for entry in declared_entries}
+            if compiled_keys != declared_keys:
+                return False
+            if compiled_grp.is_optional_level(lvl_idx) != any(
+                entry.is_optional for entry in declared_entries
+            ):
+                return False
+    return True
 
 
 def _pick_preferred_location(
@@ -408,14 +553,15 @@ def _canonical_delimiter_and_equals(
     Return `(case_sensitive_delimiter, has_equals, matched_schema_loc)` for a `ConstructLevel`.
 
     Evaluates `ConstructClass` matches at `schema_level` first so class delimiters
-    (such as `Alpha = FCurve` at `G4:L2`) take precedence over `StructuredValue` rules
-    (`= FCurve` / `= OVERRIDE` at `G4:L3`), matching C++ `match_delimiter_rule()`.
+    (such as `Alpha = FCurve`) take precedence over `StructuredValue` rules
+    (`= FCurve` / `= OVERRIDE`), matching C++ `match_delimiter_rule()`.
     """
     base_delim, class_has_equals = _extract_class_delimiter_and_equals(block)
     if not base_delim:
         return "", False, None
 
-    class_candidates = catalog.class_lookup.get(base_delim.lower())
+    class_lookup_key = _strip_all_equals_tokens(base_delim).lower()
+    class_candidates = catalog.class_lookup.get(class_lookup_key)
     if class_candidates:
         if preferred_group_idx is not None:
             for loc in class_candidates:
@@ -448,20 +594,11 @@ def _format_variant_display(delimiter: str, has_equals: bool) -> str:
     return delimiter
 
 
-def _normalize_lookup_key(raw_delim: str) -> str:
-    """Normalize a raw delimiter specification into a case-insensitive lookup key."""
-    norm = _normalize_equals_spacing(raw_delim)
-    leading = _LEADING_EQUALS_RE.match(norm)
-    if leading:
-        return f"= {leading.group(1).strip()}".lower()
-    return _strip_trailing_equals_token(raw_delim).lower()
-
-
 def _resolve_fallback_location(
     doc: ConstructFile,
     case_sensitive_delim: str,
     schema_level: int,
-    group_titles: dict[int, str],
+    catalog: SchemaCatalog,
 ) -> SchemaLocation | None:
     """Resolve a `SchemaLocation` from `doc.delimiters` (`list[DelimiterGroup]`) when unmapped in `schema.hpp`."""
     target_ci = _normalize_lookup_key(case_sensitive_delim)
@@ -472,9 +609,13 @@ def _resolve_fallback_location(
     for group in doc.delimiters:
         schema_idx = group.schema_index
         grp_idx = schema_idx if schema_idx is not None else 9_998
-        grp_prefix = f"G{schema_idx}" if schema_idx is not None else "G?"
+        grp_name = (
+            catalog.group_names.get(schema_idx, f"G{schema_idx}")
+            if schema_idx is not None
+            else "G?"
+        )
         grp_title = (
-            group_titles.get(schema_idx, f"Group {schema_idx}")
+            catalog.group_titles.get(schema_idx, f"Group {schema_idx} — {grp_name}")
             if schema_idx is not None
             else "Unmapped Group"
         )
@@ -484,8 +625,9 @@ def _resolve_fallback_location(
                     loc = SchemaLocation(
                         group_idx=grp_idx,
                         level_idx=lvl_idx,
-                        label=f"{grp_prefix}:L{lvl_idx}",
+                        label=f"{grp_name}:L{lvl_idx}",
                         group_title=grp_title,
+                        group_name=grp_name,
                         is_optional=group.is_optional_level(lvl_idx),
                     )
                     if lvl_idx == schema_level:
@@ -500,6 +642,7 @@ def _collect_ini_or_inc_hits(
     file_label: str,
     catalog: SchemaCatalog,
     stats_map: dict[tuple[str, str], DelimiterStats],
+    used_ini_slots: set[tuple[int, int, str]],
     file_errors: list[str],
 ) -> None:
     """Walk a parsed `.ini` or `.inc` AST using `DelimiterGroup` optional-level fallthrough."""
@@ -571,10 +714,16 @@ def _collect_ini_or_inc_hits(
                 continue
 
             loc = resolved_loc or _resolve_fallback_location(
-                doc, delim_name, matched_schema_idx, catalog.group_titles
+                doc, delim_name, matched_schema_idx, catalog
             )
-            key = ("INI", delim_name)
 
+            lookup_key = _normalize_lookup_key(delim_name)
+            if preferred_grp_idx is not None:
+                used_ini_slots.add((preferred_grp_idx, matched_schema_idx, lookup_key))
+            elif loc is not None:
+                used_ini_slots.add((loc.group_idx, loc.level_idx, lookup_key))
+
+            key = ("INI", delim_name)
             stat = stats_map.get(key)
             if stat is None:
                 stat = DelimiterStats(
@@ -606,6 +755,7 @@ def _collect_str_hits(
     doc: StrDocument,
     file_label: str,
     stats_map: dict[tuple[str, str], DelimiterStats],
+    used_str_keys: set[str],
     file_errors: list[str],
 ) -> None:
     """Collect `.str` localization category delimiters (`StrEntry.category`)."""
@@ -624,6 +774,7 @@ def _collect_str_hits(
         while parts and parts[-1] == "=":
             parts.pop()
         delim_name = " ".join(parts).strip() or category
+        used_str_keys.add(delim_name.lower())
 
         key = ("STR", delim_name)
         stat = stats_map.get(key)
@@ -636,6 +787,7 @@ def _collect_str_hits(
                     level_idx=0,
                     label="STR",
                     group_title="STR Delimiters",
+                    group_name="STR",
                 ),
             )
             stats_map[key] = stat
@@ -686,7 +838,7 @@ def analyze_corpus(
     recursive : bool, default=True
         Whether to search subdirectories recursively.
     schema_header : str | os.PathLike[str], default=_DEFAULT_SCHEMA_HEADER
-        Path to `schema.hpp` used to map delimiters to their first `G<group>:L<level>`.
+        Path to `schema.hpp` used to map delimiters and compute unused schema entries.
 
     Returns
     -------
@@ -715,7 +867,10 @@ def analyze_corpus(
 
     files = _iter_target_files(root, recursive=recursive)
     catalog = _build_schema_catalog_from_header(Path(schema_header))
+    extension_in_sync = _is_extension_in_sync(catalog)
     stats_map: dict[tuple[str, str], DelimiterStats] = {}
+    used_ini_slots: set[tuple[int, int, str]] = set()
+    used_str_keys: set[str] = set()
     file_records: list[dict[str, Any]] = []
     ext_counts: dict[str, int] = defaultdict(int)
 
@@ -729,7 +884,9 @@ def analyze_corpus(
         try:
             if ext == ".str":
                 str_doc = parse_str(file_path, strict=False)
-                _collect_str_hits(str_doc, file_label, stats_map, file_errors)
+                _collect_str_hits(
+                    str_doc, file_label, stats_map, used_str_keys, file_errors
+                )
                 recognized_start_level = 0
             else:
                 if ext == ".inc":
@@ -742,6 +899,7 @@ def analyze_corpus(
                     file_label,
                     catalog,
                     stats_map,
+                    used_ini_slots,
                     file_errors,
                 )
         except IniParseError as exc:
@@ -756,6 +914,33 @@ def analyze_corpus(
             }
         )
 
+    ini_scanned = ext_counts.get(".ini", 0) + ext_counts.get(".inc", 0) > 0
+    str_scanned = ext_counts.get(".str", 0) > 0
+
+    unused_ini: list[dict[str, Any]] | None = None
+    if ini_scanned:
+        unused_ini = [
+            {
+                "delimiter": decl.raw,
+                "schema_group": decl.group_idx,
+                "schema_group_name": decl.group_name,
+                "schema_group_title": decl.group_title,
+                "schema_level": decl.level_idx,
+                "schema_category": f"{decl.group_name}:L{decl.level_idx}",
+                "is_optional_level": decl.is_optional,
+            }
+            for decl in catalog.declared_ini_entries
+            if (decl.group_idx, decl.level_idx, decl.lookup_key) not in used_ini_slots
+        ]
+
+    unused_str: list[str] | None = None
+    if str_scanned:
+        unused_str = [
+            raw
+            for raw in catalog.declared_str_entries
+            if raw.lower() not in used_str_keys
+        ]
+
     sorted_delims = sorted(stats_map.values(), key=_delimiter_sort_key)
 
     return {
@@ -766,6 +951,13 @@ def analyze_corpus(
             "by_extension": dict(sorted(ext_counts.items())),
             "unique_delimiters": len(sorted_delims),
             "files_with_errors": sum(1 for r in file_records if r["errors"]),
+            "unused_ini_delimiters": len(unused_ini) if unused_ini is not None else None,
+            "unused_str_delimiters": len(unused_str) if unused_str is not None else None,
+            "schema_extension_mismatch": not extension_in_sync,
+        },
+        "unused_delimiters": {
+            "ini": unused_ini,
+            "str": unused_str,
         },
         "delimiters": [d.to_dict() for d in sorted_delims],
         "files": file_records,
@@ -774,7 +966,8 @@ def analyze_corpus(
 
 def render_readable_report(report_data: dict[str, Any]) -> str:
     """
-    Render a human-readable Markdown report grouped clearly by schema group and level.
+    Render a human-readable Markdown report grouped clearly by schema group and level,
+    including any declared schema delimiters that were never observed in the corpus.
 
     Parameters
     ----------
@@ -784,21 +977,31 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
     Returns
     -------
     str
-        Formatted Markdown report delimited by schema group, showing per-delimiter counts
-        split by level, case variant, and `=` presence, listing file paths only when a
-        variant occurs in at most 3 files.
+        Formatted Markdown report delimited by schema group, showing unused schema
+        delimiters (or a confirmation sentence if all were used) and per-delimiter
+        counts split by level, case variant, and `=` presence.
 
     Examples
     --------
     >>> text = render_readable_report({
     ...     "corpus_dir": "/tmp/mod",
-    ...     "summary": {"files_scanned": 1, "by_extension": {".ini": 1}, "unique_delimiters": 1, "files_with_errors": 0},
+    ...     "summary": {
+    ...         "files_scanned": 1,
+    ...         "by_extension": {".ini": 1},
+    ...         "unique_delimiters": 1,
+    ...         "files_with_errors": 0,
+    ...         "unused_ini_delimiters": 0,
+    ...         "unused_str_delimiters": None,
+    ...         "schema_extension_mismatch": False,
+    ...     },
+    ...     "unused_delimiters": {"ini": [], "str": None},
     ...     "delimiters": [{
     ...         "delimiter": "Draw",
     ...         "source_kind": "INI",
-    ...         "schema_category": "G4:L2",
-    ...         "schema_group": 4,
-    ...         "schema_group_title": "Group 4 — Object",
+    ...         "schema_category": "G_OBJECT:L2",
+    ...         "schema_group": 1,
+    ...         "schema_group_name": "G_OBJECT",
+    ...         "schema_group_title": "Group 1 — Object (G_OBJECT)",
     ...         "schema_level": 2,
     ...         "is_optional_level": False,
     ...         "total_count": 1,
@@ -815,7 +1018,9 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
     ...     }],
     ...     "files": [],
     ... })
-    >>> "### Group 4 — Object" in text
+    >>> "### Group 1 — Object (G_OBJECT)" in text
+    True
+    >>> "All declared INI/INC schema delimiters were used" in text
     True
     """
     summary = report_data.get("summary", {})
@@ -827,8 +1032,86 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         f"- **By Extension:** `{json.dumps(summary.get('by_extension', {}), sort_keys=True)}`",
         f"- **Unique Delimiters Observed:** {summary.get('unique_delimiters', 0)}",
         f"- **Files With Parser Errors:** {summary.get('files_with_errors', 0)}",
-        "",
     ]
+
+    if summary.get("unused_ini_delimiters") is not None:
+        lines.append(
+            f"- **Unused INI/INC Schema Delimiters:** {summary['unused_ini_delimiters']}"
+        )
+    if summary.get("unused_str_delimiters") is not None:
+        lines.append(
+            f"- **Unused STR Schema Delimiters:** {summary['unused_str_delimiters']}"
+        )
+    if summary.get("schema_extension_mismatch"):
+        lines.append(
+            "- **Warning:** Compiled `lotm._core` extension tables differ from `schema.hpp`. "
+            "Rebuild/reinstall the Python package (`pip install --no-build-isolation --no-deps -e .`) "
+            "so parsing uses the updated header."
+        )
+    lines.append("")
+
+    unused_data = report_data.get("unused_delimiters", {})
+    unused_ini = unused_data.get("ini")
+    unused_str = unused_data.get("str")
+
+    lines.append("### Unused Schema Delimiters")
+    lines.append("")
+    if unused_ini is None and unused_str is None:
+        lines.append("_No `.ini`, `.inc`, or `.str` files were scanned._")
+        lines.append("")
+    else:
+        if unused_ini is not None:
+            if not unused_ini:
+                lines.append(
+                    "All declared INI/INC schema delimiters were used at least once."
+                )
+                lines.append("")
+            else:
+                lines.append(f"#### INI/INC ({len(unused_ini)} unused)")
+                grouped_unused: dict[tuple[int, str, int, bool], list[str]] = defaultdict(list)
+                for entry in unused_ini:
+                    g_key = (
+                        int(entry["schema_group"]),
+                        str(entry["schema_group_title"]),
+                        int(entry["schema_level"]),
+                        bool(entry.get("is_optional_level", False)),
+                    )
+                    grouped_unused[g_key].append(str(entry["delimiter"]))
+                for (_grp_idx, grp_title, lvl_idx, is_opt), delim_list in sorted(
+                    grouped_unused.items()
+                ):
+                    opt_tag = " [optional]" if is_opt else ""
+                    formatted = ", ".join(f"`{d}`" for d in delim_list)
+                    lines.append(
+                        f"- **{grp_title}** — `L{lvl_idx}`{opt_tag}: {formatted}"
+                    )
+                lines.append("")
+        else:
+            lines.append(
+                "_No `.ini` or `.inc` files were scanned; INI/INC delimiter usage was not evaluated._"
+            )
+            lines.append("")
+
+        if unused_str is not None:
+            if not unused_str:
+                lines.append(
+                    "All declared STR schema delimiters were used at least once."
+                )
+                lines.append("")
+            else:
+                lines.append(f"#### STR ({len(unused_str)} unused)")
+                lines.append(
+                    "- " + ", ".join(f"`{d}`" for d in unused_str)
+                )
+                lines.append("")
+        else:
+            lines.append(
+                "_No `.str` files were scanned; STR delimiter usage was not evaluated._"
+            )
+            lines.append("")
+
+    lines.append("---")
+    lines.append("")
 
     delimiters = report_data.get("delimiters", [])
     if not delimiters:
@@ -909,7 +1192,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--schema-header",
         type=Path,
         default=_DEFAULT_SCHEMA_HEADER,
-        help="Path to schema.hpp for G<group>:L<level> mapping (default: auto-detected include/ini/schema.hpp).",
+        help="Path to schema.hpp for group/level mapping (default: auto-detected include/ini/schema.hpp).",
     )
     parser.add_argument(
         "--report-out",
