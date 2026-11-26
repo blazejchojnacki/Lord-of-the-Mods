@@ -16,6 +16,17 @@ import pytest
 from lotm import ini
 
 
+def _find_builtin_group(l0_keyword: str) -> ini.DelimiterGroup:
+    """Locate a built-in DelimiterGroup dynamically by an L0 delimiter keyword."""
+    for idx in range(ini.DelimiterGroup.builtin_count()):
+        grp = ini.DelimiterGroup.from_builtin(idx)
+        if len(grp) > 0 and l0_keyword in grp[0]:
+            return grp
+    raise AssertionError(
+        f"No built-in DelimiterGroup contains L0 keyword {l0_keyword!r}."
+    )
+
+
 def test_parse_ini_and_parse_str_from_disk_and_strings(
     sample_ini_file: Path,
     sample_inc_file: Path,
@@ -52,6 +63,7 @@ def test_parse_ini_and_parse_str_from_disk_and_strings(
 
 def test_buffer_protocol_ingestion() -> None:
     """Verify recognize_structure, parse_ini, and parse_str correctly process zero-copy Buffer objects."""
+    g_object = _find_builtin_group("Object")
     ini_content = b"Object GondorFighter\n  Side = Men\nEnd\n"
 
     # Test recognize_structure with str, bytes, and memoryview
@@ -61,7 +73,9 @@ def test_buffer_protocol_ingestion() -> None:
     delims_bytes, lvl_bytes = ini.recognize_structure("dummy.ini", ini_content)
     delims_mv, lvl_mv = ini.recognize_structure("dummy.ini", memoryview(ini_content))
     assert lvl_str == lvl_bytes == lvl_mv == 0
+    assert delims_str is not None
     assert delims_str == delims_bytes == delims_mv
+    assert delims_str == g_object
 
     # Test bytes, bytearray, memoryview, and empty b"" ingestion for parse_ini (ConstructFile)
     doc_bytes = ini.parse_ini("dummy.ini", file_content=ini_content)
@@ -118,3 +132,102 @@ def test_utf8_bom_and_cp1252_encoding_fallback(tmp_path: Path) -> None:
     str_doc = ini.parse_str("lotr.str", strict=True, file_content=cp1252_str_bytes)
     assert len(str_doc.entries) == 1
     assert "Cavalier d'Élite €" in str_doc.print()
+
+
+def test_structured_value_delimiters_parsing_and_recognition() -> None:
+    """Verify recognize_structure and parse_ini for G_OBJECT optional wrappers, split FX groups, and StructuredValue rules."""
+    g_single = _find_builtin_group("Armor")
+    g_object = _find_builtin_group("Object")
+    g_fx_list = _find_builtin_group("FXList")
+    g_fx_ps = _find_builtin_group("FXParticleSystem")
+    g_skirmish = _find_builtin_group("SkirmishAIData")
+
+    # Split and reorganized built-in groups recognize cleanly at level 0 / level 1
+    crate_delims, crate_lvl = ini.recognize_structure(
+        "crate.ini", "CrateData HealCrate\nEnd\n"
+    )
+    assert crate_delims == g_single
+    assert crate_lvl == 0
+
+    fx_list_delims, fx_list_lvl = ini.recognize_structure(
+        "fxlist.ini", "FXList FX_Test\nEnd\n"
+    )
+    assert fx_list_delims == g_fx_list
+    assert fx_list_lvl == 0
+
+    fx_ps_delims, fx_ps_lvl = ini.recognize_structure(
+        "fxps.ini", "FXParticleSystem SmokeFX\nEnd\n"
+    )
+    assert fx_ps_delims == g_fx_ps
+    assert fx_ps_lvl == 0
+
+    alpha_delims, alpha_lvl = ini.recognize_structure(
+        "fx_snippet.inc", "Alpha = Default\nEnd\n"
+    )
+    assert alpha_delims == g_fx_ps
+    assert alpha_lvl == 1
+
+    for ai_sample in (
+        "SkirmishAIData\nEnd\n",
+        "AIDozerAssignment Dozer1\nEnd\n",
+        "AIBase MenBase\nEnd\n",
+        "ArmyDefinition GondorArmy\nEnd\n",
+    ):
+        ai_delims, ai_lvl = ini.recognize_structure("skirmishaidata.ini", ai_sample)
+        assert ai_delims == g_skirmish
+        assert ai_lvl == 0
+
+    # .inc files starting with optional wrappers or module blocks map to logical start_level 1
+    for wrapper_sample in (
+        "AddModule\nEnd\n",
+        "ReplaceModule ModTag\nEnd\n",
+        "InheritableModule\nEnd\n",
+        "Draw = W3DScriptedModelDraw ModTag\nEnd\n",
+    ):
+        delims, start_lvl = ini.recognize_structure("wrapper.inc", wrapper_sample)
+        assert delims == g_object
+        assert start_lvl == 1
+
+    # .inc files starting with G_OBJECT StructuredValue blocks map to logical start_level 2
+    for sample in (
+        "AddEmotion = OVERRIDE\nEnd\n",
+        "CustomEmotion = OVERRIDE ExtraTag\nEnd\n",
+        "Size = FCurve TopCurve\nEnd\n",
+        "Color FCurve\nEnd\n",
+    ):
+        delims, start_lvl = ini.recognize_structure("snippet.inc", sample)
+        assert delims == g_object
+        assert start_lvl == 2
+
+    # .ini files only inspect level 0, so inner StructuredValue lines do not trigger recognition
+    ini_delims, ini_lvl = ini.recognize_structure("only.ini", "Size = FCurve\nEnd\n")
+    assert ini_delims is None
+    assert ini_lvl == 0
+
+    # Parse arbitrary keys with and without '=' inside a G_OBJECT Object/Behavior hierarchy
+    payload = (
+        "Object GondorHero\n"
+        "    Behavior = EmotionTrackerUpdate ModuleTag_Emotion\n"
+        "        AddEmotion = OVERRIDE\n"
+        "            Duration = 5000\n"
+        "        End\n"
+        "        CustomEmotion OVERRIDE Tag1\n"
+        "            Duration = 1000\n"
+        "        End\n"
+        "        Size = FCurve TopCurve\n"
+        "            ControlPoint = 0 1\n"
+        "        End\n"
+        "        Color FCurve\n"
+        "            InPadding = 1\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("structured.ini", strict=True, file_content=payload)
+    assert doc.errors == []
+    assert len(doc.warnings) == 2
+
+    reconstructed = doc.print()
+    assert reconstructed == payload + "\n"
+    reparsed = ini.parse_ini("structured.ini", strict=True, file_content=reconstructed)
+    assert reparsed.print() == reconstructed

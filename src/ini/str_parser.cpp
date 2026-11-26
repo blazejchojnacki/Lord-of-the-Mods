@@ -97,7 +97,7 @@ namespace lotm::ini {
                 return;
             }
 
-            const DelimiterRule* matched_rule = match_delimiter_rule(lexed.line_tokens, STR_DELIMITER_RULES);
+            const DelimiterRule* matched_rule = match_delimiter_rule(lexed.line_tokens, STR_DELIMITER_LEVEL);
             if (matched_rule != nullptr) {
                 flush_orphan_span();
 

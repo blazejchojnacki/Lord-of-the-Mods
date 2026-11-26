@@ -294,7 +294,7 @@ namespace lotm::ini {
         }
     } // namespace
 
-    std::pair<std::string, std::vector<std::vector<std::string>>> load_file(std::string_view full_path) {
+    std::pair<std::string, std::vector<DelimiterGroup>> load_file(std::string_view full_path) {
         if (full_path.empty()) {
             throw IniParseError("empty path.");
         }
