@@ -588,16 +588,22 @@ namespace lotm::ini {
         }
 
         --current_level;
-        if (current_level < 0) {
-            std::string err_msg = "Delimiter mismatch: negative level reached at " +
-                name + ":" + std::to_string(line_num) +
-                " on closing keyword '" + std::string{ words[0] } + "': " +
-                std::string{ detail::trim_view(raw_line) };
+        if (current_level < start_level) {
+            std::string err_msg = (current_level < 0)
+                ? ("Delimiter mismatch: negative level reached at " +
+                    name + ":" + std::to_string(line_num) +
+                    " on closing keyword '" + std::string{ words[0] } + "': " +
+                    std::string{ detail::trim_view(raw_line) })
+                : ("Delimiter mismatch: level dropped below start_level (" +
+                    std::to_string(start_level) + ") at " +
+                    name + ":" + std::to_string(line_num) +
+                    " on closing keyword '" + std::string{ words[0] } + "': " +
+                    std::string{ detail::trim_view(raw_line) });
             errors.push_back(err_msg);
             if (strict) {
                 throw IniParseError(err_msg);
             }
-            current_level = 0;
+            current_level = start_level;
         }
 
         std::string end_str = detail::join_views(words);
