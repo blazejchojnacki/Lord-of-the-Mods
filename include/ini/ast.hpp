@@ -629,6 +629,9 @@ namespace lotm::ini {
             validate_sage_bounds(category, identifier);
         }
 
+        [[nodiscard]] std::optional<std::string> get_text() const;
+        void set_text(std::string_view text);
+
         [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
 
         [[nodiscard]] bool operator==(const StrEntry&) const = default;
@@ -658,6 +661,35 @@ namespace lotm::ini {
             entries(std::move(doc_entries)),
             errors(std::move(doc_errors)) {
         }
+
+        [[nodiscard]] std::optional<std::string> get_text(std::string_view key) const;
+        void set_text(std::string_view key, std::string_view text);
+
+        [[nodiscard]] StrEntry* find_entry(
+            std::string_view category_or_key,
+            std::optional<std::string_view> identifier = std::nullopt
+        );
+
+        [[nodiscard]] const StrEntry* find_entry(
+            std::string_view category_or_key,
+            std::optional<std::string_view> identifier = std::nullopt
+        ) const;
+
+        [[nodiscard]] std::vector<StrEntry*> find_all(
+            std::string_view category,
+            std::optional<std::string_view> identifier = std::nullopt
+        );
+
+        [[nodiscard]] std::vector<const StrEntry*> find_all(
+            std::string_view category,
+            std::optional<std::string_view> identifier = std::nullopt
+        ) const;
+
+        bool remove_entry(
+            std::string_view category_or_key,
+            std::optional<std::string_view> identifier = std::nullopt,
+            bool all_occurrences = false
+        );
 
         [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
 
