@@ -471,6 +471,7 @@ def test_pipeline_error_handling_and_atomic_cleanup(
         ):
             borrowed_editor.open_ini("data/ini/weapon.ini")
 
+
 def test_pipeline_chained_stages_and_transforms_composition(tmp_path: Path) -> None:
     """Verify chained stages and transforms+stages compose edits without dropping earlier changes."""
     src_big = _build_sample_archive(tmp_path / "base.big")
