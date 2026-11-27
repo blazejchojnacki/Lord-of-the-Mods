@@ -10,8 +10,9 @@
 #include "ini/parser.hpp"
 #include "ini/lexer.hpp"
 
-#include <algorithm>
+#include <cstddef>
 #include <stdexcept>
+#include <type_traits>
 
 namespace lotm::ini {
 
@@ -33,57 +34,87 @@ namespace lotm::ini {
             return std::get_if<AstNode>(&item);
         }
 
-        [[nodiscard]] std::vector<std::string_view> tokenize_class_spec(std::string_view spec) {
-            std::vector<std::string_view> tokens;
-            std::size_t pos = 0;
-            const std::size_t len = spec.size();
-
-            while (pos < len) {
-                while (pos < len && detail::is_lex_space(spec[pos])) {
-                    ++pos;
-                }
-                if (pos >= len) {
-                    break;
-                }
-                if (spec[pos] == '=') {
-                    tokens.push_back("=");
-                    ++pos;
-                }
-                else {
-                    const std::size_t start = pos;
-                    while (pos < len && !detail::is_lex_space(spec[pos]) && spec[pos] != '=') {
-                        ++pos;
-                    }
-                    tokens.push_back(spec.substr(start, pos - start));
-                }
+        [[nodiscard]] constexpr std::string_view strip_trailing_equals(std::string_view spec) noexcept {
+            spec = detail::rstrip_view(spec);
+            if (!spec.empty() && spec.back() == '=') {
+                spec.remove_suffix(1);
             }
-
-            if (!tokens.empty() && tokens.back() == "=") {
-                tokens.pop_back();
-            }
-            return tokens;
+            return spec;
         }
 
-        [[nodiscard]] bool matches_class_spec(std::string_view node_class, std::string_view query_class) {
-            const auto node_tokens = tokenize_class_spec(node_class);
-            const auto query_tokens = tokenize_class_spec(query_class);
-            if (node_tokens.size() != query_tokens.size()) {
-                return false;
+        [[nodiscard]] constexpr std::string_view next_class_token(std::string_view spec, std::size_t& pos) noexcept {
+            const std::size_t len = spec.size();
+            while (pos < len && detail::is_lex_space(spec[pos])) {
+                ++pos;
             }
-            for (std::size_t i = 0; i < node_tokens.size(); ++i) {
-                if (!detail::iequals_ascii(node_tokens[i], query_tokens[i])) {
+            if (pos >= len) {
+                return {};
+            }
+            if (spec[pos] == '=') {
+                ++pos;
+                return "=";
+            }
+            const std::size_t start = pos;
+            while (pos < len && !detail::is_lex_space(spec[pos]) && spec[pos] != '=') {
+                ++pos;
+            }
+            return spec.substr(start, pos - start);
+        }
+
+        [[nodiscard]] constexpr bool matches_class_spec(std::string_view node_class, std::string_view query_class) noexcept {
+            const std::string_view norm_node = strip_trailing_equals(node_class);
+            const std::string_view norm_query = strip_trailing_equals(query_class);
+
+            std::size_t node_pos = 0;
+            std::size_t query_pos = 0;
+            while (true) {
+                const std::string_view node_tok = next_class_token(norm_node, node_pos);
+                const std::string_view query_tok = next_class_token(norm_query, query_pos);
+                if (node_tok.empty() || query_tok.empty()) {
+                    return node_tok.empty() && query_tok.empty();
+                }
+                if (!detail::iequals_ascii(node_tok, query_tok)) {
                     return false;
                 }
             }
-            return true;
         }
 
-        [[nodiscard]] bool matches_block_criteria(
+        [[nodiscard]] constexpr std::string_view next_word_token(std::string_view sv, std::size_t& pos) noexcept {
+            const std::size_t len = sv.size();
+            while (pos < len && detail::is_lex_space(sv[pos])) {
+                ++pos;
+            }
+            if (pos >= len) {
+                return {};
+            }
+            const std::size_t start = pos;
+            while (pos < len && !detail::is_lex_space(sv[pos])) {
+                ++pos;
+            }
+            return sv.substr(start, pos - start);
+        }
+
+        [[nodiscard]] constexpr bool iequals_collapsed_whitespace(std::string_view a, std::string_view b) noexcept {
+            std::size_t pos_a = 0;
+            std::size_t pos_b = 0;
+            while (true) {
+                const std::string_view tok_a = next_word_token(a, pos_a);
+                const std::string_view tok_b = next_word_token(b, pos_b);
+                if (tok_a.empty() || tok_b.empty()) {
+                    return tok_a.empty() && tok_b.empty();
+                }
+                if (!detail::iequals_ascii(tok_a, tok_b)) {
+                    return false;
+                }
+            }
+        }
+
+        [[nodiscard]] constexpr bool matches_block_criteria(
             const ConstructLevel& lvl,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier
-        ) {
+        ) noexcept {
             if (!matches_class_spec(lvl._class, block_class)) {
                 return false;
             }
@@ -92,10 +123,7 @@ namespace lotm::ini {
                 return false;
             }
             if (block_identifier.has_value() &&
-                !detail::iequals_ascii(
-                    detail::collapse_whitespace(lvl.identifier),
-                    detail::collapse_whitespace(*block_identifier)
-                )) {
+                !iequals_collapsed_whitespace(lvl.identifier, *block_identifier)) {
                 return false;
             }
             return true;
@@ -194,15 +222,17 @@ namespace lotm::ini {
             }
         }
 
-        template <typename ItemT, typename OnMatchFn>
+        template <typename VecT, typename OnMatchFn>
         void traverse_matching_blocks(
-            StableVector<ItemT>& items,
+            VecT& items,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier,
             bool recursive,
             OnMatchFn&& on_match
         ) {
+            using LevelPtr = std::conditional_t<std::is_const_v<VecT>, const ConstructLevel*, ConstructLevel*>;
+
             if (!recursive) {
                 for (auto& item : items) {
                     if (auto* ast = as_ast_node(item)) {
@@ -218,7 +248,7 @@ namespace lotm::ini {
                 return;
             }
 
-            std::vector<ConstructLevel*> stack;
+            std::vector<LevelPtr> stack;
             for (auto it = items.rbegin(); it != items.rend(); ++it) {
                 if (auto* ast = as_ast_node(*it)) {
                     if (auto* lvl = std::get_if<ConstructLevel>(ast)) {
@@ -228,7 +258,7 @@ namespace lotm::ini {
             }
 
             while (!stack.empty()) {
-                ConstructLevel* current = stack.back();
+                LevelPtr current = stack.back();
                 stack.pop_back();
 
                 if (matches_block_criteria(*current, block_class, block_name, block_identifier)) {
@@ -245,34 +275,36 @@ namespace lotm::ini {
             }
         }
 
-        template <typename ItemT>
-        [[nodiscard]] ConstructLevel* find_block_impl(
-            StableVector<ItemT>& items,
+        template <typename VecT>
+        [[nodiscard]] auto find_block_impl(
+            VecT& items,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier,
             bool recursive
         ) {
-            ConstructLevel* found = nullptr;
+            using LevelPtr = std::conditional_t<std::is_const_v<VecT>, const ConstructLevel*, ConstructLevel*>;
+            LevelPtr found = nullptr;
             traverse_matching_blocks(items, block_class, block_name, block_identifier, recursive,
-                [&](ConstructLevel* match) noexcept {
+                [&](LevelPtr match) noexcept {
                     found = match;
                     return false;
                 });
             return found;
         }
 
-        template <typename ItemT>
-        [[nodiscard]] std::vector<ConstructLevel*> find_all_impl(
-            StableVector<ItemT>& items,
+        template <typename VecT>
+        [[nodiscard]] auto find_all_impl(
+            VecT& items,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier,
             bool recursive
         ) {
-            std::vector<ConstructLevel*> matches;
+            using LevelPtr = std::conditional_t<std::is_const_v<VecT>, const ConstructLevel*, ConstructLevel*>;
+            std::vector<LevelPtr> matches;
             traverse_matching_blocks(items, block_class, block_name, block_identifier, recursive,
-                [&](ConstructLevel* match) {
+                [&](LevelPtr match) {
                     matches.push_back(match);
                     return true;
                 });
@@ -451,7 +483,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        return const_cast<ConstructLevel*>(this)->find_block(block_class, block_name, block_identifier, recursive);
+        return find_block_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::vector<ConstructLevel*> ConstructLevel::find_all(
@@ -469,10 +501,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        auto mutable_matches = const_cast<ConstructLevel*>(this)->find_all(
-            block_class, block_name, block_identifier, recursive
-        );
-        return std::vector<const ConstructLevel*>(mutable_matches.begin(), mutable_matches.end());
+        return find_all_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::optional<std::string> ConstructLevel::get_value(std::string_view key) const {
@@ -514,7 +543,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        return const_cast<ConstructFile*>(this)->find_block(block_class, block_name, block_identifier, recursive);
+        return find_block_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::vector<ConstructLevel*> ConstructFile::find_all(
@@ -532,10 +561,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        auto mutable_matches = const_cast<ConstructFile*>(this)->find_all(
-            block_class, block_name, block_identifier, recursive
-        );
-        return std::vector<const ConstructLevel*>(mutable_matches.begin(), mutable_matches.end());
+        return find_all_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::optional<std::string> ConstructFile::get_value(std::string_view key) const {
