@@ -62,9 +62,10 @@ namespace lotm::python {
             return result;
         }
 
-        [[nodiscard]] nb::list make_block_reference_list(nb::handle self, const std::vector<lotm::ini::ConstructLevel*>& blocks) {
+        template <typename ElemT>
+        [[nodiscard]] nb::list make_ptr_reference_list(nb::handle self, const std::vector<ElemT*>& ptrs) {
             nb::list result;
-            for (lotm::ini::ConstructLevel* ptr : blocks) {
+            for (ElemT* ptr : ptrs) {
                 result.append(nb::cast(*ptr, nb::rv_policy::reference_internal, self));
             }
             return result;
@@ -126,7 +127,7 @@ namespace lotm::python {
                     std::optional<std::string_view> identifier,
                     bool recursive) {
                         auto& obj = nb::cast<ContainerT&>(self);
-                        return make_block_reference_list(self, obj.find_all(block_class, name, identifier, recursive));
+                        return make_ptr_reference_list(self, obj.find_all(block_class, name, identifier, recursive));
                     },
                     nb::arg("block_class"),
                     nb::arg("name") = nb::none(),
@@ -525,6 +526,15 @@ namespace lotm::python {
         );
 
         cls_str_entry
+            .def("get_text", [](const lotm::ini::StrEntry& self, std::optional<std::string> default_val) {
+            auto found = self.get_text();
+            return found.has_value() ? found : default_val;
+                },
+                nb::arg("default") = nb::none(),
+                "Returns the unquoted localized text of the last statement in this entry or default")
+            .def("set_text", &lotm::ini::StrEntry::set_text,
+                nb::arg("text"),
+                "Updates the last statement text in-place (quoting and escaping quotes) or appends a new statement")
             .def("print", [](const lotm::ini::StrEntry& self,
                 const std::optional<lotm::ini::FormatOptions>& options) {
                     const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
@@ -564,6 +574,41 @@ namespace lotm::python {
         );
 
         cls_str_doc
+            .def("find_entry",
+                static_cast<lotm::ini::StrEntry * (lotm::ini::StrDocument::*)(
+                    std::string_view,
+                    std::optional<std::string_view>
+                    )>(&lotm::ini::StrDocument::find_entry),
+                nb::arg("category_or_key"),
+                nb::arg("identifier") = nb::none(),
+                nb::rv_policy::reference_internal,
+                "Finds the first StrEntry matching a 'CATEGORY:Identifier' key or (category, optional identifier)")
+            .def("find_all", [](nb::handle self,
+                std::string_view category,
+                std::optional<std::string_view> identifier) {
+                    auto& obj = nb::cast<lotm::ini::StrDocument&>(self);
+                    return make_ptr_reference_list(self, obj.find_all(category, identifier));
+                },
+                nb::arg("category"),
+                nb::arg("identifier") = nb::none(),
+                "Finds all StrEntry blocks matching a 'CATEGORY:Identifier' key or (category, optional identifier)")
+            .def("get_text", [](const lotm::ini::StrDocument& self, std::string_view key, std::optional<std::string> default_val) {
+            auto found = self.get_text(key);
+            return found.has_value() ? found : default_val;
+                },
+                nb::arg("key"),
+                nb::arg("default") = nb::none(),
+                "Returns the unquoted localized text of the last matching StrEntry (SAGE override precedence) or default")
+            .def("set_text", &lotm::ini::StrDocument::set_text,
+                nb::arg("key"),
+                nb::arg("text"),
+                "Updates the last matching StrEntry in-place (preserving comments) or appends a new StrEntry")
+            .def("remove_entry", &lotm::ini::StrDocument::remove_entry,
+                nb::arg("category_or_key"),
+                nb::arg("identifier") = nb::none(),
+                nb::kw_only(),
+                nb::arg("all_occurrences") = false,
+                "Removes the first (or all) matching StrEntry blocks")
             .def("print", [](const lotm::ini::StrDocument& self,
                 const std::optional<lotm::ini::FormatOptions>& options) {
                     const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});

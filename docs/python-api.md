@@ -316,6 +316,12 @@ All container nodes (`ConstructFile`, `ConstructLevel`, `StrDocument`, `StrEntry
 * **`set_value(key, value) -> None`**: Updates the last matching statement in-place (preserving formatting and comments) or appends a new statement, validating keys, values, and 32-bit SAGE bounds.
 * **`remove_value(key, *, all_occurrences=False) -> bool`** and **`remove_block(block_class, name=None, identifier=None) -> bool`**: Removes matching statements or direct child blocks.
 
+`StrDocument` and `StrEntry` provide matching fluent localization query and mutation methods:
+* **`StrDocument.find_entry(category_or_key, identifier=None) -> StrEntry | None`** and **`StrDocument.find_all(category, identifier=None) -> list[StrEntry]`**: Locate the first or all matching `StrEntry` blocks using either a combined `"CATEGORY:Identifier"` key or split `(category, identifier)` arguments, returning live internal references.
+* **`StrDocument.get_text(key, default=None) -> str | None`** and **`StrEntry.get_text(default=None) -> str | None`**: Return the unquoted localized text (unescaping `\"` while preserving literal `\n` sequences) using SAGE last-wins override precedence.
+* **`StrDocument.set_text(key, text) -> None`** and **`StrEntry.set_text(text) -> None`**: Update the last matching entry/statement in-place (preserving inline and block comments, escaping `"` as `\"`, and rejecting raw newline characters) or append a new entry/statement while validating 32-bit SAGE category/identifier bounds.
+* **`StrDocument.remove_entry(category_or_key, identifier=None, *, all_occurrences=False) -> bool`**: Remove the first or all matching `StrEntry` blocks.
+
 Node types:
 * **`ConstructFile`**: Root document container exposing `.name`, `.delimiters` (`list[DelimiterGroup]`), `.active_group` (`int | None`), `.start_level`, `.strict`, `.items`, `.errors`, `.warnings`, `.construct(preserve_metadata=False)`, `.construct_with_metadata()`, and `.print(options=None)`. When caller-supplied `DelimiterGroup`s are passed via metadata, parsing switches strictly among those groups without falling back to built-in tables.
 * **`ConstructLevel`**: Nested block node (`_class`, `name`, `identifier`, `comment`, `header_comment`, `end_token`, `end_comment`, `canonical_class`, `missing_equals`, `items`) exposing `.print(level=0, file_type=".ini", options=None)`.

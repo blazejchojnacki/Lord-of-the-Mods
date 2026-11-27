@@ -1,6 +1,6 @@
 /**
  * @file src/ini/ast.cpp
- * @brief Implementation of ConstructLevel and ConstructFile AST query, search, and mutation methods.
+ * @brief Implementation of ConstructLevel, ConstructFile, StrEntry, and StrDocument AST query, search, and mutation methods.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -466,6 +466,147 @@ namespace lotm::ini {
             return false;
         }
 
+        struct ParsedStrQuery {
+            std::string_view category{};
+            std::optional<std::string_view> identifier{};
+        };
+
+        [[nodiscard]] constexpr std::optional<ParsedStrQuery> parse_str_query(
+            std::string_view category_or_key,
+            std::optional<std::string_view> identifier,
+            bool require_exact_key
+        ) noexcept {
+            if (identifier.has_value()) {
+                const std::string_view cat = detail::trim_view(category_or_key);
+                if (cat.empty()) {
+                    return std::nullopt;
+                }
+                return ParsedStrQuery{ cat, detail::trim_view(*identifier) };
+            }
+
+            const std::string_view trimmed = detail::trim_view(category_or_key);
+            if (trimmed.empty()) {
+                return std::nullopt;
+            }
+
+            const std::size_t colon_pos = trimmed.find(':');
+            if (colon_pos != std::string_view::npos) {
+                const std::string_view cat = detail::trim_view(trimmed.substr(0, colon_pos));
+                if (cat.empty()) {
+                    return std::nullopt;
+                }
+                const std::string_view ident = detail::trim_view(trimmed.substr(colon_pos + 1));
+                return ParsedStrQuery{ cat, ident };
+            }
+
+            if (require_exact_key) {
+                return ParsedStrQuery{ trimmed, std::string_view{} };
+            }
+            return ParsedStrQuery{ trimmed, std::nullopt };
+        }
+
+        [[nodiscard]] constexpr bool matches_str_entry(
+            const StrEntry& entry,
+            const ParsedStrQuery& query
+        ) noexcept {
+            if (!detail::iequals_ascii(detail::trim_view(entry.category), query.category)) {
+                return false;
+            }
+            if (query.identifier.has_value() &&
+                !iequals_collapsed_whitespace(entry.identifier, *query.identifier)) {
+                return false;
+            }
+            return true;
+        }
+
+        [[nodiscard]] std::string unquote_str_text(std::string_view raw) {
+            const std::string_view trimmed = detail::trim_view(raw);
+            if (trimmed.size() < 2 || trimmed.front() != '"' || trimmed.back() != '"') {
+                return std::string{ trimmed };
+            }
+
+            const std::string_view inner = trimmed.substr(1, trimmed.size() - 2);
+            std::string out;
+            out.reserve(inner.size());
+            for (std::size_t i = 0; i < inner.size(); ++i) {
+                if (inner[i] == '\\' && (i + 1) < inner.size() && inner[i + 1] == '"') {
+                    out.push_back('"');
+                    ++i;
+                }
+                else {
+                    out.push_back(inner[i]);
+                }
+            }
+            return out;
+        }
+
+        [[nodiscard]] std::string quote_str_text(std::string_view text) {
+            for (const char c : text) {
+                if (c == '\r' || c == '\n') {
+                    throw std::invalid_argument("Localized text cannot contain newline characters.");
+                }
+            }
+
+            std::string out;
+            out.reserve(text.size() + 2);
+            out.push_back('"');
+            for (const char c : text) {
+                if (c == '"') {
+                    out.append("\\\"");
+                }
+                else {
+                    out.push_back(c);
+                }
+            }
+            out.push_back('"');
+            return out;
+        }
+
+        template <typename VecT>
+        [[nodiscard]] auto find_str_entry_impl(
+            VecT& entries,
+            std::string_view category_or_key,
+            std::optional<std::string_view> identifier
+        ) {
+            using EntryPtr = std::conditional_t<std::is_const_v<VecT>, const StrEntry*, StrEntry*>;
+            const auto query = parse_str_query(category_or_key, identifier, false);
+            if (!query.has_value()) {
+                return static_cast<EntryPtr>(nullptr);
+            }
+
+            for (auto& item : entries) {
+                if (auto* entry = std::get_if<StrEntry>(&item)) {
+                    if (matches_str_entry(*entry, *query)) {
+                        return entry;
+                    }
+                }
+            }
+            return static_cast<EntryPtr>(nullptr);
+        }
+
+        template <typename VecT>
+        [[nodiscard]] auto find_all_str_entries_impl(
+            VecT& entries,
+            std::string_view category,
+            std::optional<std::string_view> identifier
+        ) {
+            using EntryPtr = std::conditional_t<std::is_const_v<VecT>, const StrEntry*, StrEntry*>;
+            std::vector<EntryPtr> matches;
+            const auto query = parse_str_query(category, identifier, false);
+            if (!query.has_value()) {
+                return matches;
+            }
+
+            for (auto& item : entries) {
+                if (auto* entry = std::get_if<StrEntry>(&item)) {
+                    if (matches_str_entry(*entry, *query)) {
+                        matches.push_back(entry);
+                    }
+                }
+            }
+            return matches;
+        }
+
     } // namespace
 
     ConstructLevel* ConstructLevel::find_block(
@@ -586,6 +727,163 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier
     ) {
         return remove_block_impl(items, block_class, block_name, block_identifier);
+    }
+
+    std::optional<std::string> StrEntry::get_text() const {
+        std::optional<std::string> last_text;
+        for (const auto& item : items) {
+            if (const auto* stmt = std::get_if<StatementNode>(&item)) {
+                last_text = unquote_str_text(stmt->text);
+            }
+        }
+        return last_text;
+    }
+
+    void StrEntry::set_text(std::string_view text) {
+        std::string quoted = quote_str_text(text);
+        StatementNode* target_stmt = nullptr;
+        for (auto& item : items) {
+            if (auto* stmt = std::get_if<StatementNode>(&item)) {
+                target_stmt = stmt;
+            }
+        }
+        if (target_stmt != nullptr) {
+            target_stmt->text = std::move(quoted);
+            return;
+        }
+        items.emplace_back(StatementNode{ std::move(quoted), "" });
+    }
+
+    StrEntry* StrDocument::find_entry(
+        std::string_view category_or_key,
+        std::optional<std::string_view> identifier
+    ) {
+        return find_str_entry_impl(entries, category_or_key, identifier);
+    }
+
+    const StrEntry* StrDocument::find_entry(
+        std::string_view category_or_key,
+        std::optional<std::string_view> identifier
+    ) const {
+        return find_str_entry_impl(entries, category_or_key, identifier);
+    }
+
+    std::vector<StrEntry*> StrDocument::find_all(
+        std::string_view category,
+        std::optional<std::string_view> identifier
+    ) {
+        return find_all_str_entries_impl(entries, category, identifier);
+    }
+
+    std::vector<const StrEntry*> StrDocument::find_all(
+        std::string_view category,
+        std::optional<std::string_view> identifier
+    ) const {
+        return find_all_str_entries_impl(entries, category, identifier);
+    }
+
+    std::optional<std::string> StrDocument::get_text(std::string_view key) const {
+        const auto query = parse_str_query(key, std::nullopt, true);
+        if (!query.has_value()) {
+            return std::nullopt;
+        }
+
+        const StrEntry* last_match = nullptr;
+        for (const auto& item : entries) {
+            if (const auto* entry = std::get_if<StrEntry>(&item)) {
+                if (matches_str_entry(*entry, *query)) {
+                    last_match = entry;
+                }
+            }
+        }
+        if (last_match == nullptr) {
+            return std::nullopt;
+        }
+        return last_match->get_text();
+    }
+
+    void StrDocument::set_text(std::string_view key, std::string_view text) {
+        const auto query = parse_str_query(key, std::nullopt, true);
+        if (!query.has_value()) {
+            throw std::invalid_argument("Localization key category cannot be empty.");
+        }
+        for (const char c : query->category) {
+            if (detail::is_lex_space(c) || c == '=' || c == ':' || c == '\r' || c == '\n') {
+                throw std::invalid_argument("Localization key category contains invalid whitespace or separator characters.");
+            }
+        }
+        const std::string_view ident = query->identifier.value_or(std::string_view{});
+        for (const char c : ident) {
+            if (c == '\r' || c == '\n') {
+                throw std::invalid_argument("Localization key identifier cannot contain newline characters.");
+            }
+        }
+        validate_sage_bounds(query->category, ident);
+        std::string quoted = quote_str_text(text);
+
+        StrEntry* target_entry = nullptr;
+        for (auto& item : entries) {
+            if (auto* entry = std::get_if<StrEntry>(&item)) {
+                if (matches_str_entry(*entry, *query)) {
+                    target_entry = entry;
+                }
+            }
+        }
+
+        if (target_entry != nullptr) {
+            StatementNode* target_stmt = nullptr;
+            for (auto& child : target_entry->items) {
+                if (auto* stmt = std::get_if<StatementNode>(&child)) {
+                    target_stmt = stmt;
+                }
+            }
+            if (target_stmt != nullptr) {
+                target_stmt->text = std::move(quoted);
+            }
+            else {
+                target_entry->items.emplace_back(StatementNode{ std::move(quoted), "" });
+            }
+            return;
+        }
+
+        StrEntry new_entry{ std::string{ query->category }, std::string{ ident } };
+        new_entry.append(StatementNode{ std::move(quoted), "" });
+        entries.emplace_back(std::move(new_entry));
+    }
+
+    bool StrDocument::remove_entry(
+        std::string_view category_or_key,
+        std::optional<std::string_view> identifier,
+        bool all_occurrences
+    ) {
+        const auto query = parse_str_query(category_or_key, identifier, false);
+        if (!query.has_value()) {
+            return false;
+        }
+
+        if (!all_occurrences) {
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                if (const auto* entry = std::get_if<StrEntry>(&entries[i])) {
+                    if (matches_str_entry(*entry, *query)) {
+                        entries.erase_at(i);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        bool removed_any = false;
+        for (std::size_t i = entries.size(); i > 0; --i) {
+            const std::size_t idx = i - 1;
+            if (const auto* entry = std::get_if<StrEntry>(&entries[idx])) {
+                if (matches_str_entry(*entry, *query)) {
+                    entries.erase_at(idx);
+                    removed_any = true;
+                }
+            }
+        }
+        return removed_any;
     }
 
 } // namespace lotm::ini

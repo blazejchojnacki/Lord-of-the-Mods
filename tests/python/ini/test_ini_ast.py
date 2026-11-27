@@ -924,3 +924,93 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     assert custom_blk.name == "CustomCurve"
     assert custom_blk.identifier == "CurveTag"
     assert not custom_blk.missing_equals
+
+def test_str_document_and_entry_query_mutation_api() -> None:
+    """Verify fluent query/mutation methods on StrEntry and StrDocument with reference semantics and validation."""
+    raw_str = (
+        "; File comment\n"
+        "\n"
+        "OBJECT:GondorHero ; hdr\n"
+        '    "First \\"Hero\\"\\nSubtitle" ; cmt1\n'
+        "End\n"
+        "OBJECT:GondorHero\n"
+        '    "Second Hero" ; cmt2\n'
+        "End\n"
+        "OBJECT:GondorArcher\n"
+        '    "Gondor Archer"\n'
+        "End\n"
+        "GUI\n"
+        '    "Bare GUI"\n'
+        "End\n"
+        "GUI:EmptySlot\n"
+        "    ; no text yet\n"
+        "End\n"
+    )
+    doc = ini.parse_str("lotr.str", strict=True, file_content=raw_str)
+
+    # find_entry returns an internal reference that mutates the document in-place
+    first_hero = doc.find_entry("object:gondorhero")
+    assert first_hero is not None
+    assert first_hero.get_text() == 'First "Hero"\\nSubtitle'
+    first_hero.set_text('Renamed "Hero"')
+    assert '"Renamed \\"Hero\\"" ; cmt1' in doc.print()
+
+    # find_entry with split arguments and missing keys
+    archer = doc.find_entry("OBJECT", "GondorArcher")
+    assert archer is not None
+    assert archer.get_text() == "Gondor Archer"
+    assert doc.find_entry("OBJECT:DoesNotExist") is None
+
+    # Empty entry get_text respects default parameter
+    empty_slot = doc.find_entry("GUI:EmptySlot")
+    assert empty_slot is not None
+    assert empty_slot.get_text() is None
+    assert empty_slot.get_text(default="Fallback") == "Fallback"
+
+    # find_all returns live internal references
+    all_heroes = doc.find_all("OBJECT:GondorHero")
+    assert len(all_heroes) == 2
+    assert len(doc.find_all("OBJECT")) == 3
+    all_heroes[1].set_text("Live Ref Updated")
+    assert doc.get_text("OBJECT:GondorHero") == "Live Ref Updated"
+
+    # get_text follows SAGE last-wins override precedence and default fallback
+    assert doc.get_text("GUI") == "Bare GUI"
+    assert doc.get_text("GUI:EmptySlot", default="DefaultVal") == "DefaultVal"
+    assert doc.get_text("OBJECT:Missing") is None
+    assert doc.get_text("OBJECT:Missing", default="MissingFallback") == "MissingFallback"
+
+    # set_text updates last duplicate in-place, fills empty entries, and creates new entries
+    doc.set_text("OBJECT:GondorHero", 'King "Aragorn"')
+    assert doc.get_text("OBJECT:GondorHero") == 'King "Aragorn"'
+    assert '"King \\"Aragorn\\"" ; cmt2' in doc.print()
+
+    doc.set_text("GUI:EmptySlot", "Filled Slot")
+    assert doc.get_text("GUI:EmptySlot") == "Filled Slot"
+
+    long_tooltip = "T" * 1024
+    doc.set_text("TOOLTIP:LongHelp", long_tooltip)
+    assert doc.get_text("TOOLTIP:LongHelp") == long_tooltip
+
+    # Validation checks on StrEntry.set_text and StrDocument.set_text
+    with pytest.raises(ValueError, match="newline"):
+        first_hero.set_text("Line1\nLine2")
+    with pytest.raises(ValueError, match="cannot be empty"):
+        doc.set_text("   ", "Text")
+    with pytest.raises(ValueError, match="invalid whitespace or separator"):
+        doc.set_text("Bad Cat:Id", "Text")
+    with pytest.raises(ValueError, match="newline"):
+        doc.set_text("OBJECT:Bad\nId", "Text")
+    with pytest.raises(ValueError, match="newline"):
+        doc.set_text("OBJECT:GoodId", "Line1\rLine2")
+    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
+        doc.set_text("C" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1) + ":Id", "Text")
+    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
+        doc.set_text("OBJECT:" + "I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1), "Text")
+
+    # remove_entry supports single and all_occurrences deletion
+    assert doc.remove_entry("OBJECT:GondorHero") is True
+    assert len(doc.find_all("OBJECT:GondorHero")) == 1
+    assert doc.remove_entry("OBJECT", all_occurrences=True) is True
+    assert doc.find_all("OBJECT") == []
+    assert doc.remove_entry("OBJECT:Missing") is False
