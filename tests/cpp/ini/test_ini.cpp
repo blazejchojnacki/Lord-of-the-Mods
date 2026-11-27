@@ -664,3 +664,109 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_THROWS_AS(StrParser::parse_file("bounds.str", true, overlong_str), IniParseError);
     }
 }
+
+TEST_CASE("ConstructFile detects closing End underflow below start_level in .inc fragments", "[ini][parser][inc][underflow]") {
+    constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
+    constexpr auto weapon_idx = find_builtin_group_index(schema_tables::G_WEAPON).value();
+
+    SECTION("Lenient mode records start_level underflow, clamps current_level, and preserves subsequent group switching") {
+        const std::string inc_with_stray_end =
+            "Draw = W3DScriptedModelDraw ModuleTag_01\n"
+            "    ExtraPublicBone = BONE01\n"
+            "End\n"
+            "End ; stray closing\n"
+            "DamageNugget\n"
+            "    Damage = 50\n"
+            "End\n";
+
+        ConstructFile cf{ "stray_end.inc", false, inc_with_stray_end };
+        CHECK(cf.start_level == 1);
+        CHECK(cf.current_level == 1);
+        REQUIRE(cf.errors.size() == 1);
+        CHECK(cf.errors[0].find("level dropped below start_level (1)") != std::string::npos);
+        CHECK(cf.errors[0].find("stray closing") != std::string::npos);
+
+        REQUIRE(cf.size() == 3);
+        CHECK(std::get<ConstructLevel>(std::get<AstNode>(cf[0]))._class == "Draw =");
+        CHECK(std::get<StatementNode>(std::get<AstNode>(cf[1])).text == "End");
+        CHECK(std::get<ConstructLevel>(std::get<AstNode>(cf[2]))._class == "DamageNugget");
+
+        REQUIRE(cf.delimiters.size() == 2);
+        CHECK(cf.delimiters[0].schema_index() == object_idx);
+        CHECK(cf.delimiters[1].schema_index() == weapon_idx);
+    }
+
+    SECTION("Strict mode throws immediately and stray End cannot mask a later unclosed block") {
+        const std::string masked_unclosed =
+            "Draw = W3DScriptedModelDraw ModuleTag_01\n"
+            "End\n"
+            "End ; stray closing\n"
+            "Body = ActiveBody ModuleTag_02\n"
+            "    MaxHealth = 500\n";
+
+        CHECK_THROWS_AS(ConstructFile("masked.inc", true, masked_unclosed), IniParseError);
+
+        ConstructFile lenient{ "masked.inc", false, masked_unclosed };
+        CHECK(lenient.start_level == 1);
+        CHECK(lenient.current_level == 2);
+        REQUIRE(lenient.errors.size() == 2);
+        CHECK(lenient.errors[0].find("level dropped below start_level (1)") != std::string::npos);
+        CHECK(lenient.errors[1].find("unclosed block(s) remain") != std::string::npos);
+    }
+
+    SECTION("Deeper .inc fragment (start_level == 2) reports level 2 underflow") {
+        const std::string depth2_inc =
+            "LodOptions = LOW\n"
+            "    AllowMultipleModels = YES\n"
+            "End\n"
+            "End\n";
+
+        CHECK_THROWS_AS(ConstructFile("depth2.inc", true, depth2_inc), IniParseError);
+
+        ConstructFile lenient{ "depth2.inc", false, depth2_inc };
+        CHECK(lenient.start_level == 2);
+        CHECK(lenient.current_level == 2);
+        REQUIRE(lenient.errors.size() == 1);
+        CHECK(lenient.errors[0].find("level dropped below start_level (2)") != std::string::npos);
+    }
+}
+
+TEST_CASE("Base-level group fallback skips already-tested built-in groups cleanly", "[ini][parser][fallback]") {
+    constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
+    constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
+    constexpr auto weapon_idx = find_builtin_group_index(schema_tables::G_WEAPON).value();
+
+    const std::string multi_group_with_statements =
+        "Armor FirstArmor\n"
+        "    Armor = DEFAULT 10%\n"
+        "End\n"
+        "StandaloneTopA = 1\n"
+        "Object MidHero\n"
+        "    Side = Men\n"
+        "End\n"
+        "StandaloneTopB = 2\n"
+        "Weapon MidSword\n"
+        "    Damage = 40\n"
+        "End\n"
+        "StandaloneTopC = 3\n"
+        "Armor LastArmor\n"
+        "    Armor = DEFAULT 20%\n"
+        "End\n";
+
+    ConstructFile cf{ "fallback_multi.ini", true, multi_group_with_statements };
+    CHECK(cf.errors.empty());
+    REQUIRE(cf.size() == 7);
+    REQUIRE(cf.delimiters.size() == 3);
+    CHECK(cf.delimiters[0].schema_index() == single_idx);
+    CHECK(cf.delimiters[1].schema_index() == object_idx);
+    CHECK(cf.delimiters[2].schema_index() == weapon_idx);
+    CHECK(cf.active_group == 0);
+
+    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[1])).text == "StandaloneTopA = 1");
+    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[3])).text == "StandaloneTopB = 2");
+    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[5])).text == "StandaloneTopC = 3");
+
+    const std::string printed = cf.print();
+    ConstructFile reparsed{ "fallback_multi.ini", true, printed };
+    CHECK(reparsed.print() == printed);
+}

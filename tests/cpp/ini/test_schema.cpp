@@ -516,3 +516,158 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
         CHECK_NOTHROW(make_single("= " + std::string(MAX_DELIMITER_LEN, 'B')));
     }
 }
+
+TEST_CASE("First-character rule bucketing and indexed SchemaLevel matching", "[ini][schema][bucketing]") {
+    SECTION("first_char_bucket maps ASCII letters case-insensitively and groups non-alpha/empty into bucket 26") {
+        STATIC_REQUIRE(detail::first_char_bucket("Armor") == 0);
+        STATIC_REQUIRE(detail::first_char_bucket("alpha") == 0);
+        STATIC_REQUIRE(detail::first_char_bucket("Zebra") == 25);
+        STATIC_REQUIRE(detail::first_char_bucket("zebra") == 25);
+        STATIC_REQUIRE(detail::first_char_bucket("_Custom") == RULE_BUCKET_COUNT - 1);
+        STATIC_REQUIRE(detail::first_char_bucket("123Block") == RULE_BUCKET_COUNT - 1);
+        STATIC_REQUIRE(detail::first_char_bucket(":Tag") == RULE_BUCKET_COUNT - 1);
+        STATIC_REQUIRE(detail::first_char_bucket("") == RULE_BUCKET_COUNT - 1);
+
+        CHECK(detail::first_char_bucket("Object") == 14);
+        CHECK(detail::first_char_bucket("_NonAlpha") == RULE_BUCKET_COUNT - 1);
+        CHECK(detail::first_char_bucket("") == RULE_BUCKET_COUNT - 1);
+    }
+
+    SECTION("CompiledRuleLevel and indexed SchemaLevel handle ConstructClass, StructuredValue, non-alpha buckets, and fast exits") {
+        constexpr auto compiled = compile_static_rules(std::to_array<std::string_view>({
+            "Object",
+            "Draw =",
+            "_Custom",
+            "= FCurve",
+            "= _Special"
+            }));
+
+        STATIC_REQUIRE(compiled.size() == 5);
+        STATIC_REQUIRE_FALSE(compiled.empty());
+        STATIC_REQUIRE(compiled.cc_count == 3);
+        STATIC_REQUIRE(compiled.sv_count == 2);
+        STATIC_REQUIRE(compiled.data() != nullptr);
+
+        std::size_t iter_count = 0;
+        for (const auto& rule : compiled) {
+            CHECK(rule.token_count > 0);
+            ++iter_count;
+        }
+        CHECK(iter_count == 5);
+
+        const SchemaLevel indexed_lvl{ compiled };
+        CHECK(indexed_lvl.is_indexed());
+
+        const auto m_obj = match_delimiter_rule(lex_line("object Hero").line_tokens, compiled);
+        REQUIRE(m_obj != nullptr);
+        CHECK(m_obj->raw == "Object");
+
+        const auto m_draw = match_delimiter_rule(lex_line("Draw = W3D").line_tokens, indexed_lvl);
+        REQUIRE(m_draw != nullptr);
+        CHECK(m_draw->raw == "Draw =");
+
+        const auto m_non_alpha_cc = match_delimiter_rule(lex_line("_Custom Tag1").line_tokens, indexed_lvl);
+        REQUIRE(m_non_alpha_cc != nullptr);
+        CHECK(m_non_alpha_cc->raw == "_Custom");
+
+        const auto m_sv_eq = match_delimiter_rule(lex_line("Size = FCurve").line_tokens, indexed_lvl);
+        REQUIRE(m_sv_eq != nullptr);
+        CHECK(m_sv_eq->raw == "= FCurve");
+
+        const auto m_sv_no_eq = match_delimiter_rule(lex_line("Size fcurve").line_tokens, indexed_lvl);
+        REQUIRE(m_sv_no_eq != nullptr);
+        CHECK(m_sv_no_eq->raw == "= FCurve");
+
+        const auto m_sv_non_alpha = match_delimiter_rule(lex_line("Attr = _Special").line_tokens, indexed_lvl);
+        REQUIRE(m_sv_non_alpha != nullptr);
+        CHECK(m_sv_non_alpha->raw == "= _Special");
+
+        // Negative cases: empty tokens, empty level, misses, invalid SV keys, missing RHS token
+        CHECK(match_delimiter_rule(lex_line("").line_tokens, indexed_lvl) == nullptr);
+        CHECK(match_delimiter_rule(lex_line("Object Hero").line_tokens, SchemaLevel{}) == nullptr);
+        CHECK(match_delimiter_rule(lex_line("UnknownKey = Value").line_tokens, indexed_lvl) == nullptr);
+        CHECK(match_delimiter_rule(lex_line("ObjectMismatch").line_tokens, indexed_lvl) == nullptr);
+        CHECK(match_delimiter_rule(lex_line("Size").line_tokens, indexed_lvl) == nullptr);
+        CHECK(match_delimiter_rule(lex_line("Size =").line_tokens, indexed_lvl) == nullptr);
+        CHECK(match_delimiter_rule(lex_line("End = FCurve").line_tokens, indexed_lvl) == nullptr);
+        CHECK(match_delimiter_rule(lex_line("Size = Other").line_tokens, indexed_lvl) == nullptr);
+
+        // sv_count == 0 fast exit on built-in G_SINGLE_LEVEL_L0
+        STATIC_REQUIRE(schema_tables::G_SINGLE_LEVEL_L0.sv_count == 0);
+        CHECK(match_delimiter_rule(lex_line("Size = FCurve").line_tokens, schema_tables::G_SINGLE_LEVEL_L0) == nullptr);
+        const auto m_armor = match_delimiter_rule(lex_line("Armor HeroArmor").line_tokens, schema_tables::G_SINGLE_LEVEL_L0);
+        REQUIRE(m_armor != nullptr);
+        CHECK(m_armor->raw == "Armor");
+    }
+
+    SECTION("Unindexed SchemaLevel falls back to raw-span matching and build_rule_buckets skips empty rules") {
+        const std::array<DelimiterRule, 2> raw_arr = {
+            compile_delimiter_rule("Object"),
+            compile_delimiter_rule("= FCurve")
+        };
+        const SchemaLevel unindexed_lvl{ raw_arr };
+        CHECK_FALSE(unindexed_lvl.is_indexed());
+
+        const auto m_obj = match_delimiter_rule(lex_line("Object Hero").line_tokens, unindexed_lvl);
+        REQUIRE(m_obj != nullptr);
+        CHECK(m_obj->raw == "Object");
+
+        const auto m_fc = match_delimiter_rule(lex_line("Size = FCurve").line_tokens, unindexed_lvl);
+        REQUIRE(m_fc != nullptr);
+        CHECK(m_fc->raw == "= FCurve");
+        CHECK(match_delimiter_rule(lex_line("Nope = Val").line_tokens, unindexed_lvl) == nullptr);
+
+        // Empty rule (token_count == 0) is ignored during bucketing
+        const std::array<DelimiterRule, 2> with_empty = {
+            DelimiterRule{},
+            compile_delimiter_rule("Alpha")
+        };
+        std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> cc_off{};
+        std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> sv_off{};
+        std::array<std::uint32_t, 2> indices{};
+        std::uint32_t cc_cnt = 0;
+        std::uint32_t sv_cnt = 0;
+        detail::build_rule_buckets(with_empty, cc_off, sv_off, indices, cc_cnt, sv_cnt);
+        CHECK(cc_cnt == 1);
+        CHECK(sv_cnt == 0);
+        CHECK(indices[0] == 1);
+    }
+
+    SECTION("Custom DelimiterGroup levels are bucket-indexed and match ConstructClass and StructuredValue rules") {
+        const DelimiterGroup custom{ std::vector<std::vector<std::string>>{
+            { "_Root", "Alpha", "= _Tag", "= Curve" }
+        } };
+        REQUIRE(custom.size() == 1);
+        CHECK(custom[0].is_indexed());
+
+        CHECK(match_delimiter_rule(lex_line("_Root Name").line_tokens, custom[0])->raw == "_Root");
+        CHECK(match_delimiter_rule(lex_line("alpha Name").line_tokens, custom[0])->raw == "Alpha");
+        CHECK(match_delimiter_rule(lex_line("Key = _Tag").line_tokens, custom[0])->raw == "= _Tag");
+        CHECK(match_delimiter_rule(lex_line("Key Curve").line_tokens, custom[0])->raw == "= Curve");
+        CHECK(match_delimiter_rule(lex_line("Key = Unmatched").line_tokens, custom[0]) == nullptr);
+    }
+
+    SECTION("Indexed matching matches raw-span matching across all built-in INI and STR levels") {
+        auto verify_level_parity = [](const SchemaLevel& level) {
+            CHECK(level.is_indexed());
+            for (const auto& rule : level.rules) {
+                const std::string probe = (rule.kind == DelimiterKind::StructuredValue)
+                    ? ("SampleKey " + std::string{ rule.raw } + " Arg")
+                    : (std::string{ rule.raw } + " Arg");
+                const auto lexed = lex_line(probe);
+                const DelimiterRule* indexed_match = match_delimiter_rule(lexed.line_tokens, level);
+                const DelimiterRule* linear_match = match_delimiter_rule(lexed.line_tokens, level.rules);
+                REQUIRE(indexed_match != nullptr);
+                CHECK(indexed_match == linear_match);
+            }
+            };
+
+        for (std::size_t g = 0; g < DelimiterGroup::builtin_count(); ++g) {
+            const DelimiterGroup grp = DelimiterGroup::from_builtin_unchecked(g);
+            for (const auto& level : grp.levels()) {
+                verify_level_parity(level);
+            }
+        }
+        verify_level_parity(DelimiterGroup::from_str_schema()[0]);
+    }
+}

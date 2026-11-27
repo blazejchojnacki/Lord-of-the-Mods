@@ -28,6 +28,7 @@ namespace lotm::ini {
 
     inline constexpr std::size_t MAX_RULE_TOKENS = 8;
     inline constexpr std::size_t MAX_DELIMITER_LEN = 256;
+    inline constexpr std::size_t RULE_BUCKET_COUNT = 27; // 0..25: ASCII 'a'..'z', 26: non-alpha
 
     /**
      * @brief Classifies whether a delimiter rule matches the opening class keyword(s)
@@ -78,13 +79,41 @@ namespace lotm::ini {
     };
 
     /**
-     * @brief Single schema nesting level pairing compiled rules with an optional-wrapper flag.
+     * @brief Compile-time compiled level combining ordered rules with 27-bucket first-character indices.
+     *
+     * Preserves `rules` sorted by rule kind (`ConstructClass` before `StructuredValue`) and descending
+     * token count while providing O(1) first-character bucket slices for fast lookup.
+     */
+    template <std::size_t N>
+    struct CompiledRuleLevel {
+        std::array<DelimiterRule, N> rules{};
+        std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> cc_offsets{};
+        std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> sv_offsets{};
+        std::array<std::uint32_t, N> bucket_indices{};
+        std::uint32_t cc_count{ 0 };
+        std::uint32_t sv_count{ 0 };
+
+        [[nodiscard]] constexpr std::size_t size() const noexcept { return N; }
+        [[nodiscard]] constexpr bool empty() const noexcept { return N == 0; }
+        [[nodiscard]] constexpr const DelimiterRule& operator[](std::size_t idx) const noexcept { return rules[idx]; }
+        [[nodiscard]] constexpr auto begin() const noexcept { return rules.begin(); }
+        [[nodiscard]] constexpr auto end() const noexcept { return rules.end(); }
+        [[nodiscard]] constexpr const DelimiterRule* data() const noexcept { return rules.data(); }
+        [[nodiscard]] constexpr operator std::span<const DelimiterRule>() const noexcept { return rules; }
+    };
+
+    /**
+     * @brief Single schema nesting level pairing compiled rules, optional bucket indices, and an optional-wrapper flag.
      *
      * When `optional` is true, unmatched lines at this level fall through to the next schema
      * level, while matching a rule advances children to `schema_level + 1` (preventing stacking).
      */
     struct SchemaLevel {
         std::span<const DelimiterRule> rules{};
+        const std::uint32_t* cc_offsets{ nullptr };
+        const std::uint32_t* sv_offsets{ nullptr };
+        const std::uint32_t* bucket_indices{ nullptr };
+        std::uint32_t sv_count{ 0 };
         bool optional{ false };
 
         constexpr SchemaLevel() noexcept = default;
@@ -93,9 +122,39 @@ namespace lotm::ini {
             : rules(r), optional(opt) {
         }
 
+        constexpr SchemaLevel(
+            std::span<const DelimiterRule> r,
+            const std::uint32_t* cc_off,
+            const std::uint32_t* sv_off,
+            const std::uint32_t* indices,
+            std::uint32_t sv_cnt,
+            bool opt = false
+        ) noexcept
+            : rules(r),
+            cc_offsets(cc_off),
+            sv_offsets(sv_off),
+            bucket_indices(indices),
+            sv_count(sv_cnt),
+            optional(opt) {
+        }
+
         template <std::size_t N>
-        constexpr SchemaLevel(const std::array<DelimiterRule, N>& arr, bool opt = false) noexcept
+        explicit constexpr SchemaLevel(const std::array<DelimiterRule, N>& arr, bool opt = false) noexcept
             : rules(arr), optional(opt) {
+        }
+
+        template <std::size_t N>
+        constexpr SchemaLevel(const CompiledRuleLevel<N>& compiled, bool opt = false) noexcept
+            : rules(compiled.rules),
+            cc_offsets(compiled.cc_offsets.data()),
+            sv_offsets(compiled.sv_offsets.data()),
+            bucket_indices(compiled.bucket_indices.data()),
+            sv_count(compiled.sv_count),
+            optional(opt) {
+        }
+
+        [[nodiscard]] constexpr bool is_indexed() const noexcept {
+            return cc_offsets != nullptr && sv_offsets != nullptr && bucket_indices != nullptr;
         }
 
         [[nodiscard]] constexpr operator std::span<const DelimiterRule>() const noexcept {
@@ -122,6 +181,20 @@ namespace lotm::ini {
 
         [[nodiscard]] constexpr bool is_delim_space(char c) noexcept {
             return lotm::core::is_ascii_space(c);
+        }
+
+        /**
+         * @brief Maps a token's leading byte to a case-insensitive bucket index (0..25 for 'a'..'z', 26 otherwise).
+         */
+        [[nodiscard]] constexpr std::size_t first_char_bucket(std::string_view token) noexcept {
+            if (token.empty()) {
+                return RULE_BUCKET_COUNT - 1;
+            }
+            const char lc = lotm::core::to_lower_ascii_char(token[0]);
+            if (lc >= 'a' && lc <= 'z') {
+                return static_cast<std::size_t>(lc - 'a');
+            }
+            return RULE_BUCKET_COUNT - 1;
         }
 
         /**
@@ -157,6 +230,97 @@ namespace lotm::ini {
                 return a.kind == DelimiterKind::ConstructClass;
             }
             return a.token_count > b.token_count;
+        }
+
+        /**
+         * @brief Populates first-character bucket offsets and rule index slices for a sorted rule span.
+         */
+        constexpr void build_rule_buckets(
+            std::span<const DelimiterRule> rules,
+            std::array<std::uint32_t, RULE_BUCKET_COUNT + 1>& cc_offsets,
+            std::array<std::uint32_t, RULE_BUCKET_COUNT + 1>& sv_offsets,
+            std::span<std::uint32_t> bucket_indices,
+            std::uint32_t& cc_count,
+            std::uint32_t& sv_count
+        ) noexcept {
+            std::array<std::uint32_t, RULE_BUCKET_COUNT> cc_counts{};
+            std::array<std::uint32_t, RULE_BUCKET_COUNT> sv_counts{};
+            cc_count = 0;
+            sv_count = 0;
+
+            for (const auto& rule : rules) {
+                if (rule.token_count == 0) {
+                    continue;
+                }
+                const std::size_t bucket = first_char_bucket(rule.match_tokens[0]);
+                if (rule.kind == DelimiterKind::ConstructClass) {
+                    ++cc_counts[bucket];
+                    ++cc_count;
+                }
+                else {
+                    ++sv_counts[bucket];
+                    ++sv_count;
+                }
+            }
+
+            std::uint32_t running = 0;
+            for (std::size_t b = 0; b < RULE_BUCKET_COUNT; ++b) {
+                cc_offsets[b] = running;
+                running += cc_counts[b];
+            }
+            cc_offsets[RULE_BUCKET_COUNT] = running;
+
+            for (std::size_t b = 0; b < RULE_BUCKET_COUNT; ++b) {
+                sv_offsets[b] = running;
+                running += sv_counts[b];
+            }
+            sv_offsets[RULE_BUCKET_COUNT] = running;
+
+            auto cc_cursor = cc_offsets;
+            auto sv_cursor = sv_offsets;
+            for (std::size_t i = 0; i < rules.size(); ++i) {
+                const auto& rule = rules[i];
+                if (rule.token_count == 0) {
+                    continue;
+                }
+                const std::size_t bucket = first_char_bucket(rule.match_tokens[0]);
+                if (rule.kind == DelimiterKind::ConstructClass) {
+                    bucket_indices[cc_cursor[bucket]++] = static_cast<std::uint32_t>(i);
+                }
+                else {
+                    bucket_indices[sv_cursor[bucket]++] = static_cast<std::uint32_t>(i);
+                }
+            }
+        }
+
+        /**
+         * @brief Matches a single pre-compiled rule starting at `start_line_idx`, skipping optional infix '=' tokens.
+         */
+        [[nodiscard]] constexpr bool match_single_rule(
+            std::span<const std::string_view> line_tokens,
+            const DelimiterRule& rule,
+            std::size_t start_line_idx
+        ) noexcept {
+            const std::size_t k = rule.token_count;
+            const std::size_t token_count = line_tokens.size();
+            if (k == 0 || start_line_idx >= token_count || (token_count - start_line_idx) < k) {
+                return false;
+            }
+
+            std::size_t line_idx = start_line_idx;
+            std::size_t rule_idx = 0;
+            while (rule_idx < k && line_idx < token_count) {
+                if (rule_idx > 0 && line_tokens[line_idx] == "=") {
+                    ++line_idx;
+                    continue;
+                }
+                if (!iequals_ascii(line_tokens[line_idx], rule.match_tokens[rule_idx])) {
+                    return false;
+                }
+                ++rule_idx;
+                ++line_idx;
+            }
+            return rule_idx == k;
         }
 
         /**
@@ -246,26 +410,34 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Compiles and stably sorts an array of raw delimiter strings at compile time by rule kind and descending token count.
+     * @brief Compiles, stably sorts, and first-character-buckets an array of raw delimiter strings at compile time.
      */
     template <std::size_t N>
-    [[nodiscard]] constexpr std::array<DelimiterRule, N> compile_static_rules(
+    [[nodiscard]] constexpr CompiledRuleLevel<N> compile_static_rules(
         const std::array<std::string_view, N>& raw_delims
     ) noexcept {
-        std::array<DelimiterRule, N> rules{};
+        CompiledRuleLevel<N> level{};
         for (std::size_t i = 0; i < N; ++i) {
-            rules[i] = compile_delimiter_rule(raw_delims[i]);
+            level.rules[i] = compile_delimiter_rule(raw_delims[i]);
         }
         for (std::size_t i = 1; i < N; ++i) {
-            const DelimiterRule key = rules[i];
+            const DelimiterRule key = level.rules[i];
             std::size_t j = i;
-            while (j > 0 && detail::rule_precedes(key, rules[j - 1])) {
-                rules[j] = rules[j - 1];
+            while (j > 0 && detail::rule_precedes(key, level.rules[j - 1])) {
+                level.rules[j] = level.rules[j - 1];
                 --j;
             }
-            rules[j] = key;
+            level.rules[j] = key;
         }
-        return rules;
+        detail::build_rule_buckets(
+            level.rules,
+            level.cc_offsets,
+            level.sv_offsets,
+            level.bucket_indices,
+            level.cc_count,
+            level.sv_count
+        );
+        return level;
     }
 
     /**
@@ -289,7 +461,7 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Matches a tokenized line against pre-compiled delimiter rules without allocation.
+     * @brief Matches a tokenized line against a raw span of pre-compiled delimiter rules without allocation.
      *
      * Optional '=' separators in the input line are skipped during token comparison so both
      * `ConstructClass` and `StructuredValue` rules match with or without '=' present.
@@ -304,44 +476,87 @@ namespace lotm::ini {
         }
 
         const bool valid_structured_key = detail::is_valid_structured_key(line_tokens[0]);
+        std::size_t sv_start = 1;
+        if (valid_structured_key && token_count >= 2 && line_tokens[1] == "=") {
+            sv_start = 2;
+        }
 
         for (const auto& rule : rules) {
-            const std::size_t k = rule.token_count;
-            if (k == 0) {
-                continue;
-            }
-
-            std::size_t line_idx = 0;
             if (rule.kind == DelimiterKind::StructuredValue) {
-                if (!valid_structured_key || token_count < k + 1) {
+                if (!valid_structured_key) {
                     continue;
                 }
-                line_idx = 1;
-                if (line_tokens[line_idx] == "=") {
-                    ++line_idx;
-                }
-                if (token_count - line_idx < k) {
-                    continue;
+                if (detail::match_single_rule(line_tokens, rule, sv_start)) {
+                    return &rule;
                 }
             }
-
-            std::size_t rule_idx = 0;
-            while (rule_idx < k && line_idx < token_count) {
-                if (rule_idx > 0 && line_tokens[line_idx] == "=") {
-                    ++line_idx;
-                    continue;
-                }
-                if (!detail::iequals_ascii(line_tokens[line_idx], rule.match_tokens[rule_idx])) {
-                    break;
-                }
-                ++rule_idx;
-                ++line_idx;
-            }
-            if (rule_idx == k) {
+            else if (detail::match_single_rule(line_tokens, rule, 0)) {
                 return &rule;
             }
         }
         return nullptr;
+    }
+
+    /**
+     * @brief Matches a tokenized line against a SchemaLevel using O(1) first-character bucketing when indexed.
+     *
+     * Evaluates `ConstructClass` rules matching `line_tokens[0]` before `StructuredValue` rules
+     * matching the RHS delimiter token, preserving exact rule precedence.
+     */
+    [[nodiscard]] constexpr const DelimiterRule* match_delimiter_rule(
+        std::span<const std::string_view> line_tokens,
+        const SchemaLevel& level
+    ) noexcept {
+        if (line_tokens.empty() || level.rules.empty()) {
+            return nullptr;
+        }
+        if (!level.is_indexed()) {
+            return match_delimiter_rule(line_tokens, level.rules);
+        }
+
+        const std::size_t cc_bucket = detail::first_char_bucket(line_tokens[0]);
+        const std::uint32_t cc_begin = level.cc_offsets[cc_bucket];
+        const std::uint32_t cc_end = level.cc_offsets[cc_bucket + 1];
+        for (std::uint32_t i = cc_begin; i < cc_end; ++i) {
+            const DelimiterRule& rule = level.rules[level.bucket_indices[i]];
+            if (detail::match_single_rule(line_tokens, rule, 0)) {
+                return &rule;
+            }
+        }
+
+        if (level.sv_count == 0 || !detail::is_valid_structured_key(line_tokens[0])) {
+            return nullptr;
+        }
+
+        std::size_t sv_start = 1;
+        if (sv_start < line_tokens.size() && line_tokens[sv_start] == "=") {
+            ++sv_start;
+        }
+        if (sv_start >= line_tokens.size()) {
+            return nullptr;
+        }
+
+        const std::size_t sv_bucket = detail::first_char_bucket(line_tokens[sv_start]);
+        const std::uint32_t sv_begin = level.sv_offsets[sv_bucket];
+        const std::uint32_t sv_end = level.sv_offsets[sv_bucket + 1];
+        for (std::uint32_t i = sv_begin; i < sv_end; ++i) {
+            const DelimiterRule& rule = level.rules[level.bucket_indices[i]];
+            if (detail::match_single_rule(line_tokens, rule, sv_start)) {
+                return &rule;
+            }
+        }
+        return nullptr;
+    }
+
+    /**
+     * @brief Matches a tokenized line against a compile-time CompiledRuleLevel using O(1) first-character bucketing.
+     */
+    template <std::size_t N>
+    [[nodiscard]] constexpr const DelimiterRule* match_delimiter_rule(
+        std::span<const std::string_view> line_tokens,
+        const CompiledRuleLevel<N>& level
+    ) noexcept {
+        return match_delimiter_rule(line_tokens, SchemaLevel{ level });
     }
 
     namespace detail {
@@ -518,11 +733,26 @@ namespace lotm::ini {
                 owned->compiled_levels.push_back(std::move(level_rules));
             }
 
+            owned->level_indices.resize(owned->compiled_levels.size());
             owned->level_spans.reserve(owned->compiled_levels.size());
             for (std::size_t i = 0; i < owned->compiled_levels.size(); ++i) {
                 const auto& compiled_level = owned->compiled_levels[i];
+                auto& idx = owned->level_indices[i];
+                idx.bucket_indices.resize(compiled_level.size());
+                detail::build_rule_buckets(
+                    compiled_level,
+                    idx.cc_offsets,
+                    idx.sv_offsets,
+                    idx.bucket_indices,
+                    idx.cc_count,
+                    idx.sv_count
+                );
                 owned->level_spans.emplace_back(
                     std::span<const DelimiterRule>{ compiled_level.data(), compiled_level.size() },
+                    idx.cc_offsets.data(),
+                    idx.sv_offsets.data(),
+                    idx.bucket_indices.data(),
+                    idx.sv_count,
                     is_optional[i]
                 );
             }
@@ -660,9 +890,18 @@ namespace lotm::ini {
         }
 
     private:
+        struct OwnedLevelIndex {
+            std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> cc_offsets{};
+            std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> sv_offsets{};
+            std::vector<std::uint32_t> bucket_indices{};
+            std::uint32_t cc_count{ 0 };
+            std::uint32_t sv_count{ 0 };
+        };
+
         struct OwnedGroup {
             std::string text_buffer{};
             std::vector<std::vector<DelimiterRule>> compiled_levels{};
+            std::vector<OwnedLevelIndex> level_indices{};
             std::vector<SchemaLevel> level_spans{};
         };
 

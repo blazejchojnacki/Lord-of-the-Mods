@@ -470,3 +470,163 @@ def test_pipeline_error_handling_and_atomic_cleanup(
             big.BigArchiveError, match="Underlying archive or overlay has been closed"
         ):
             borrowed_editor.open_ini("data/ini/weapon.ini")
+
+
+def test_pipeline_chained_stages_and_transforms_composition(tmp_path: Path) -> None:
+    """Verify chained stages and transforms+stages compose edits without dropping earlier changes."""
+    src_big = _build_sample_archive(tmp_path / "base.big")
+
+    def set_damage_250(doc: ini.ConstructFile) -> None:
+        wpn = doc.find_block("Weapon", "GondorSword")
+        assert wpn is not None
+        wpn.set_value("Damage", "250")
+
+    def add_attack_range(doc: ini.ConstructFile) -> None:
+        wpn = doc.find_block("Weapon", "GondorSword")
+        assert wpn is not None
+        wpn.set_value("AttackRange", "30")
+
+    def rename_str(doc: ini.StrDocument) -> None:
+        first = doc[0]
+        assert isinstance(first, ini.StrEntry)
+        first[0] = ini.StatementNode('"Reforged Sword"')
+
+    fmt_opts = ini.FormatOptions(
+        normalize_end_tokens=True,
+        normalize_statement_equals=True,
+        normalize_comments=True,
+    )
+
+    # transforms + stages must preserve the transform edit before running FormatConfigStage
+    combined = pipeline.transform_archive(
+        src_big,
+        transforms={"data/ini/weapon.ini": set_damage_250},
+        stages=[pipeline.FormatConfigStage(options=fmt_opts)],
+        patch_only=True,
+    )
+    assert combined.output_bytes is not None
+    with tempfile_archive(tmp_path / "combined.big", combined.output_bytes) as arc:
+        weapon_txt = arc.read_entry("data/ini/weapon.ini").decode("utf-8")
+        assert "Damage = 250 ; slash" in weapon_txt
+        assert weapon_txt.endswith("End\n\n")
+
+    # Chained EntryStages (IniAstStage -> IniAstStage -> FormatConfigStage and StrAstStage -> FormatConfigStage)
+    chained = pipeline.transform_archive(
+        src_big,
+        stages=[
+            pipeline.IniAstStage(mutator=set_damage_250, extensions=(".ini",)),
+            pipeline.IniAstStage(mutator=add_attack_range, extensions=(".ini",)),
+            pipeline.StrAstStage(mutator=rename_str),
+            pipeline.FormatConfigStage(options=fmt_opts),
+        ],
+        patch_only=True,
+    )
+    assert chained.output_bytes is not None
+    with tempfile_archive(tmp_path / "chained.big", chained.output_bytes) as arc:
+        weapon_txt = arc.read_entry("data/ini/weapon.ini").decode("utf-8")
+        assert "Damage = 250 ; slash" in weapon_txt
+        assert "AttackRange = 30" in weapon_txt
+        assert weapon_txt.endswith("End\n\n")
+
+        str_txt = arc.read_entry("lang/lotr.str").decode("utf-8")
+        assert '"Reforged Sword"' in str_txt
+        assert "OBJECT:GondorSword ; hdr" in str_txt
+        assert str_txt.endswith("End\n\n")
+
+    # Direct ArchiveEditor composition over cached INI and STR ASTs (both with and without FormatOptions)
+    with pipeline.ArchiveEditor(src_big) as editor:
+        editor.edit_ini("data/ini/weapon.ini", set_damage_250)
+        editor.edit_str("lang/lotr.str", rename_str)
+        editor.apply_stage(pipeline.FormatConfigStage(options=fmt_opts))
+        raw_no_opts = editor.to_patch_memory()
+
+    with tempfile_archive(tmp_path / "cached_no_opts.big", raw_no_opts) as arc:
+        assert "Damage = 250 ; slash" in arc.read_entry("data/ini/weapon.ini").decode(
+            "utf-8"
+        )
+        assert '"Reforged Sword"' in arc.read_entry("lang/lotr.str").decode("utf-8")
+
+    with pipeline.ArchiveEditor(src_big) as editor:
+        editor.edit_ini(
+            "data/ini/weapon.ini",
+            set_damage_250,
+            format_options=ini.FormatOptions(normalize_header_spacing=True),
+        )
+        editor.edit_str(
+            "lang/lotr.str",
+            rename_str,
+            format_options=ini.FormatOptions(normalize_comments=True),
+        )
+        editor.apply_stage(
+            pipeline.IniAstStage(mutator=add_attack_range), filter_pattern="*.ini"
+        )
+        editor.apply_stage(
+            pipeline.FormatConfigStage(
+                options=ini.FormatOptions(normalize_end_tokens=True)
+            ),
+            filter_pattern="*.str",
+        )
+        raw_with_opts = editor.to_patch_memory()
+
+    with tempfile_archive(tmp_path / "cached_with_opts.big", raw_with_opts) as arc:
+        weapon_txt = arc.read_entry("data/ini/weapon.ini").decode("utf-8")
+        assert "Weapon GondorSword // header" in weapon_txt
+        assert "Damage=250" in weapon_txt
+        assert "AttackRange = 30" in weapon_txt
+
+        str_txt = arc.read_entry("lang/lotr.str").decode("utf-8")
+        assert "OBJECT:GondorSword ; hdr" in str_txt
+        assert '"Reforged Sword"' in str_txt
+        assert str_txt.endswith("End\n\n")
+
+
+def test_archive_editor_stages_and_format_entries_include_added_entries(
+    tmp_path: Path,
+) -> None:
+    """Verify format_entries() and apply_stage() process newly staged additions."""
+    src_big = _build_sample_archive(tmp_path / "base.big")
+    out_patch = tmp_path / "added_formatted.big"
+
+    def set_cost_100(doc: ini.ConstructFile) -> None:
+        blk = doc.find_block("Weapon", "AddedBow")
+        assert blk is not None
+        blk.set_value("AttackRange", "400")
+
+    fmt_opts = ini.FormatOptions(
+        normalize_end_tokens=True,
+        normalize_statement_equals=True,
+    )
+
+    with pipeline.ArchiveEditor(src_big) as editor:
+        editor.put_bytes(
+            "data/ini/added_bow.ini",
+            b"Weapon AddedBow\n    Damage=75\nEND\n",
+        )
+        editor.put_bytes(
+            "lang/added.str",
+            b'OBJECT:AddedBow\n    "Added Bow"\nend\n',
+        )
+
+        formatted = editor.format_entries("*/added*", strict=True, options=fmt_opts)
+        assert set(formatted) == {"data\\ini\\added_bow.ini", "lang\\added.str"}
+
+        applied = editor.apply_stage(
+            pipeline.IniAstStage(mutator=set_cost_100, format_options=fmt_opts),
+            filter_pattern="*added_bow.ini",
+            strict=True,
+        )
+        assert applied == ["data\\ini\\added_bow.ini"]
+
+        res = editor.save_patch(out_patch)
+        assert res.modified_entries == []
+        assert res.added_entries == ["data\\ini\\added_bow.ini", "lang\\added.str"]
+
+    with big.BigArchive(out_patch) as patch_arc:
+        bow_txt = patch_arc.read_entry("data/ini/added_bow.ini").decode("utf-8")
+        assert "Damage = 75" in bow_txt
+        assert "AttackRange = 400" in bow_txt
+        assert bow_txt.endswith("End\n\n")
+
+        str_txt = patch_arc.read_entry("lang/added.str").decode("utf-8")
+        assert '"Added Bow"' in str_txt
+        assert str_txt.endswith("End\n\n")
