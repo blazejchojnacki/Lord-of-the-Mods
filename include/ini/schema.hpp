@@ -206,7 +206,7 @@ namespace lotm::ini {
             "LightPulse",  // specific to ini/fxlist.ini
             "EvaEvent",  // specific to ini/fxlist.ini
             "AttachedModel",  // specific to ini/fxlist.ini
-            "Sound"  // specific to ini/fxlist.ini, ini/largegroupaudio.ini (shadow G14)
+            "Sound"  // specific to ini/fxlist.ini, ini/largegroupaudio.ini (shadow G_LARGE_GROUP_AUDIO)
             }));
         inline constexpr auto G_FX_LIST = std::to_array<SchemaLevel>({
             G_FX_LIST_L0, G_FX_LIST_L1
