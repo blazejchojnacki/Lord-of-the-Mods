@@ -110,10 +110,9 @@ class ArchiveEditor:
 
     Examples
     --------
-    >>> from lotm.big import pack_to_memory
-    >>> raw = pack_to_memory({"data/weapon.ini": b"Weapon Sword\\n    Damage = 10\\nEnd\\n"})
-    >>> with ArchiveEditor(raw) if False else ...:  # doctest: +SKIP
-    ...     pass
+    >>> with ArchiveEditor("ini.big") as editor:  # doctest: +SKIP
+    ...     doc = editor.open_ini("data/ini/weapon.ini", strict=True)
+    ...     editor.save("ini_patched.big")
     """
 
     def __init__(self, source: ArchiveInput) -> None:
@@ -181,6 +180,36 @@ class ArchiveEditor:
         canonical_name = _to_big_path(resolved.name)
         payload = self._source_handle.read_entry(resolved.name)
         return canonical_name, payload
+
+    def _iter_active_entries(self) -> list[tuple[str, str]]:
+        """Return `(normalized_key, entry_name)` for non-removed base and staged entries."""
+        active: dict[str, str] = {
+            key: name
+            for key, (name, _) in self._base_entries_by_key.items()
+            if key not in self._removed_keys
+        }
+        staged_names: list[tuple[str, str]] = [
+            *((k, v[0]) for k, v in self._ini_asts.items()),
+            *((k, v[0]) for k, v in self._str_asts.items()),
+            *((k, v[0]) for k, v in self._raw_overrides.items()),
+        ]
+        for key, canon_name in staged_names:
+            active.setdefault(key, canon_name)
+        return list(active.items())
+
+    def _read_current_bytes(self, key: str, entry_name: str) -> tuple[str, bytes]:
+        """Return staged bytes from AST caches or raw overrides, else source archive."""
+        if key in self._ini_asts:
+            canon_name, ini_doc, opts = self._ini_asts[key]
+            rendered = ini_doc.print() if opts is None else ini_doc.print(opts)
+            return canon_name, rendered.encode("utf-8")
+        if key in self._str_asts:
+            canon_name, str_doc, opts = self._str_asts[key]
+            rendered = str_doc.print() if opts is None else str_doc.print(opts)
+            return canon_name, rendered.encode("utf-8")
+        if key in self._raw_overrides:
+            return self._raw_overrides[key]
+        return self._read_source_bytes(entry_name)
 
     def open_ini(self, entry_name: str, *, strict: bool = False) -> ConstructFile:
         """
@@ -274,20 +303,16 @@ class ArchiveEditor:
         opts = options if options is not None else FormatOptions()
         formatted_names: list[str] = []
 
-        for entry in self._source_handle.get_entries():
-            key = _normalize_key(entry.name)
-            if key in self._removed_keys or not _matches_glob(
-                entry.name, filter_pattern
-            ):
+        for key, entry_name in self._iter_active_entries():
+            if not _matches_glob(entry_name, filter_pattern):
                 continue
 
-            lower = key
-            if lower.endswith(".str"):
-                str_doc = self.open_str(entry.name, strict=strict)
+            if key.endswith(".str"):
+                str_doc = self.open_str(entry_name, strict=strict)
                 self._str_asts[key] = (self._str_asts[key][0], str_doc, opts)
                 formatted_names.append(self._str_asts[key][0])
-            elif lower.endswith((".ini", ".inc")):
-                ini_doc = self.open_ini(entry.name, strict=strict)
+            elif key.endswith((".ini", ".inc")):
+                ini_doc = self.open_ini(entry_name, strict=strict)
                 self._ini_asts[key] = (self._ini_asts[key][0], ini_doc, opts)
                 formatted_names.append(self._ini_asts[key][0])
 
@@ -300,16 +325,13 @@ class ArchiveEditor:
         self._ensure_open()
         applied: list[str] = []
 
-        for entry in self._source_handle.get_entries():
-            key = _normalize_key(entry.name)
-            if key in self._removed_keys:
-                continue
-            if not _matches_glob(entry.name, filter_pattern) or not stage.matches(
-                entry.name
+        for key, entry_name in self._iter_active_entries():
+            if not _matches_glob(entry_name, filter_pattern) or not stage.matches(
+                entry_name
             ):
                 continue
 
-            canon_name, raw_buf = self._read_source_bytes(entry.name)
+            canon_name, raw_buf = self._read_current_bytes(key, entry_name)
             transformed = stage.apply(canon_name, raw_buf, strict=strict)
             self.put_bytes(canon_name, transformed)
             applied.append(canon_name)
