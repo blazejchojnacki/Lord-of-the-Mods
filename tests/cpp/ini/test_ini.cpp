@@ -730,3 +730,43 @@ TEST_CASE("ConstructFile detects closing End underflow below start_level in .inc
         CHECK(lenient.errors[0].find("level dropped below start_level (2)") != std::string::npos);
     }
 }
+
+TEST_CASE("Base-level group fallback skips already-tested built-in groups cleanly", "[ini][parser][fallback]") {
+    constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
+    constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
+    constexpr auto weapon_idx = find_builtin_group_index(schema_tables::G_WEAPON).value();
+
+    const std::string multi_group_with_statements =
+        "Armor FirstArmor\n"
+        "    Armor = DEFAULT 10%\n"
+        "End\n"
+        "StandaloneTopA = 1\n"
+        "Object MidHero\n"
+        "    Side = Men\n"
+        "End\n"
+        "StandaloneTopB = 2\n"
+        "Weapon MidSword\n"
+        "    Damage = 40\n"
+        "End\n"
+        "StandaloneTopC = 3\n"
+        "Armor LastArmor\n"
+        "    Armor = DEFAULT 20%\n"
+        "End\n";
+
+    ConstructFile cf{ "fallback_multi.ini", true, multi_group_with_statements };
+    CHECK(cf.errors.empty());
+    REQUIRE(cf.size() == 7);
+    REQUIRE(cf.delimiters.size() == 3);
+    CHECK(cf.delimiters[0].schema_index() == single_idx);
+    CHECK(cf.delimiters[1].schema_index() == object_idx);
+    CHECK(cf.delimiters[2].schema_index() == weapon_idx);
+    CHECK(cf.active_group == 0);
+
+    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[1])).text == "StandaloneTopA = 1");
+    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[3])).text == "StandaloneTopB = 2");
+    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[5])).text == "StandaloneTopC = 3");
+
+    const std::string printed = cf.print();
+    ConstructFile reparsed{ "fallback_multi.ini", true, printed };
+    CHECK(reparsed.print() == printed);
+}

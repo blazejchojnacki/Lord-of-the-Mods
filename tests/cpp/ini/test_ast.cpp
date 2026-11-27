@@ -325,3 +325,70 @@ TEST_CASE("ConstructLevel and ConstructFile AST query, mutation, and key/value v
         CHECK_THROWS_AS(doc.set_value("ValidKey", overlong_val), IniParseError);
     }
 }
+
+TEST_CASE("AST queries support zero-allocation class/identifier matching and const traversal", "[ini][ast][query][const]") {
+    ConstructFile doc;
+    doc.name = "const_query.ini";
+    doc.delimiters = {
+        DelimiterGroup{ std::vector<std::vector<std::string>>{
+            { "Object" },
+            { "Custom = Pair", "Draw =" },
+            { "AnimationState =" }
+        } }
+    };
+    doc.start_level = 0;
+    doc.strict = true;
+    doc.file_content =
+        "Object GondorHero\n"
+        "    Custom = Pair Alpha   ModTag_A\n"
+        "        AnimationState = MOVING   SPECIAL_ONE\tDAMAGED\n"
+        "            StateName = MovingState\n"
+        "        End\n"
+        "    End\n"
+        "    Draw = W3DScriptedModelDraw\n"
+        "        AnimationState = IDLE\n"
+        "            StateName = IdleState\n"
+        "        End\n"
+        "    End\n"
+        "End\n";
+    doc.construct_with_metadata();
+
+    const ConstructFile& const_doc = doc;
+
+    // Class spec matching with trailing/infix '=' and whitespace normalization
+    const ConstructLevel* pair_blk = const_doc.find_block("custom=pair", "alpha", "  modtag_a ", true);
+    REQUIRE(pair_blk != nullptr);
+    CHECK(const_doc.find_block("Custom = Pair =", "Alpha", "ModTag_A", true) == pair_blk);
+    CHECK(const_doc.find_block("Custom", "Alpha", std::nullopt, true) == nullptr);
+    CHECK(const_doc.find_block("Custom = Pair Extra", "Alpha", std::nullopt, true) == nullptr);
+    CHECK(const_doc.find_block("", std::nullopt, std::nullopt, true) == nullptr);
+
+    // Identifier collapsed-whitespace matching (exact, extra whitespace, token mismatch, count mismatch, empty)
+    const ConstructLevel* moving_state = pair_blk->find_block(
+        "AnimationState", "MOVING", "  special_one   damaged  ", false
+    );
+    REQUIRE(moving_state != nullptr);
+    CHECK(moving_state->get_value("StateName") == "MovingState");
+    CHECK(pair_blk->find_block("AnimationState", "MOVING", "SPECIAL_ONE", false) == nullptr);
+    CHECK(pair_blk->find_block("AnimationState", "MOVING", "SPECIAL_ONE DAMAGED EXTRA", false) == nullptr);
+    CHECK(pair_blk->find_block("AnimationState", "MOVING", "SPECIAL_TWO DAMAGED", false) == nullptr);
+
+    // Empty identifier matches whitespace-only query
+    const ConstructLevel* draw_blk = const_doc.find_block("Draw=", "W3DScriptedModelDraw", "  \t ", true);
+    REQUIRE(draw_blk != nullptr);
+    CHECK(draw_blk->find_block("AnimationState=", "IDLE", "", false) != nullptr);
+
+    // Const and mutable find_all() return identical block counts and addresses
+    const auto const_all_anims = const_doc.find_all("AnimationState", std::nullopt, std::nullopt, true);
+    const auto mut_all_anims = doc.find_all("AnimationState", std::nullopt, std::nullopt, true);
+    REQUIRE(const_all_anims.size() == 2);
+    REQUIRE(mut_all_anims.size() == 2);
+    CHECK(const_all_anims[0] == mut_all_anims[0]);
+    CHECK(const_all_anims[1] == mut_all_anims[1]);
+
+    const ConstructLevel* const_hero = const_doc.find_block("Object", "GondorHero");
+    REQUIRE(const_hero != nullptr);
+    CHECK(const_hero->find_all("AnimationState", std::nullopt, std::nullopt, true).size() == 2);
+    CHECK(const_hero->find_all("Draw").size() == 1);
+    CHECK(const_hero->find_all("Missing").empty());
+}
