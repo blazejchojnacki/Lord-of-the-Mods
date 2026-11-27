@@ -12,6 +12,7 @@
 #include <core/path_utils.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -21,6 +22,19 @@
 namespace lotm::ini {
 
     namespace {
+
+        static_assert(
+            INI_DELIMITER_GROUP_COUNT <= 64,
+            "Built-in delimiter group bitmask requires INI_DELIMITER_GROUP_COUNT <= 64."
+            );
+
+        struct ParsedBlockHeader {
+            std::string class_token{};
+            std::string canonical_class{};
+            std::string name{};
+            std::string identifier{};
+            bool missing_equals{ false };
+        };
 
         [[nodiscard]] bool has_expected_equals(
             std::span<const std::string_view> line_tokens,
@@ -46,6 +60,81 @@ namespace lotm::ini {
             return false;
         }
 
+        [[nodiscard]] std::string format_class_tokens_with_equals(
+            std::span<const std::string_view> class_words,
+            std::size_t eq_pos
+        ) {
+            const std::size_t clamped_pos = std::min(eq_pos, class_words.size());
+            std::string out = detail::join_views(class_words.subspan(0, clamped_pos));
+            out.append(" =");
+            if (clamped_pos < class_words.size()) {
+                out.push_back(' ');
+                out.append(detail::join_views(class_words.subspan(clamped_pos)));
+            }
+            return out;
+        }
+
+        [[nodiscard]] ParsedBlockHeader build_block_header(
+            std::span<const std::string_view> words,
+            std::span<const std::string_view> line_tokens,
+            const DelimiterRule& rule,
+            bool split_name_and_ident
+        ) {
+            ParsedBlockHeader header;
+            const bool saw_equals = has_expected_equals(line_tokens, rule);
+            header.missing_equals = rule.expects_equals && !saw_equals;
+
+            if (rule.kind == DelimiterKind::StructuredValue) {
+                const std::size_t key_words = std::min<std::size_t>(1, words.size());
+                const std::size_t val_word_count = std::min(rule.word_count, words.size() - key_words);
+                const std::size_t ident_offset = key_words + val_word_count;
+
+                if (key_words > 0) {
+                    header.canonical_class = std::string{ words[0] } + " =";
+                    header.class_token = saw_equals ? header.canonical_class : std::string{ words[0] };
+                }
+
+                header.name = detail::join_views(words.subspan(key_words, val_word_count));
+                if (ident_offset < words.size()) {
+                    header.identifier = detail::join_views(words.subspan(ident_offset));
+                }
+                return header;
+            }
+
+            const std::size_t class_word_count = std::min(rule.word_count, words.size());
+            const auto class_words = words.subspan(0, class_word_count);
+            const auto remaining_words = words.subspan(class_word_count);
+
+            if (remaining_words.size() >= 2 && split_name_and_ident) {
+                header.name = std::string{ remaining_words[0] };
+                header.identifier = detail::join_views(remaining_words.subspan(1));
+            }
+            else if (!remaining_words.empty()) {
+                header.name = detail::join_views(remaining_words);
+            }
+
+            const bool has_only_word_tokens = (rule.word_count == rule.token_count);
+            if (class_words.empty() || (!header.missing_equals && !has_only_word_tokens)) {
+                header.class_token = std::string{ rule.raw };
+            }
+            else if (saw_equals && !header.missing_equals) {
+                const std::size_t eq_pos = rule.expects_equals ? rule.equals_after_word : class_word_count;
+                header.class_token = format_class_tokens_with_equals(class_words, eq_pos);
+            }
+            else {
+                header.class_token = detail::join_views(class_words);
+            }
+
+            if (rule.expects_equals) {
+                header.canonical_class = std::string{ rule.raw };
+            }
+            else if (saw_equals && !header.class_token.ends_with('=')) {
+                header.canonical_class = header.class_token + " =";
+            }
+
+            return header;
+        }
+
         [[nodiscard]] std::optional<std::pair<const DelimiterRule*, std::size_t>> match_with_optional_fallthrough(
             const DelimiterGroup& group,
             std::size_t start_schema_idx,
@@ -53,7 +142,7 @@ namespace lotm::ini {
         ) noexcept {
             std::size_t idx = start_schema_idx;
             while (idx < group.size()) {
-                if (const DelimiterRule* rule = match_delimiter_rule(line_tokens, group[idx].rules)) {
+                if (const DelimiterRule* rule = match_delimiter_rule(line_tokens, group[idx])) {
                     return std::pair{ rule, idx };
                 }
                 if (!group.is_optional_level(idx)) {
@@ -84,7 +173,7 @@ namespace lotm::ini {
                         if (is_ini && level_idx > 0) {
                             break;
                         }
-                        if (match_delimiter_rule(lexed.line_tokens, candidate[level_idx].rules) != nullptr) {
+                        if (match_delimiter_rule(lexed.line_tokens, candidate[level_idx]) != nullptr) {
                             matched_result = {
                                 candidate,
                                 candidate.mandatory_depth_of(level_idx)
@@ -397,12 +486,22 @@ namespace lotm::ini {
         // At base level, check other groups in `delimiters` first, then built-in groups (unless user-supplied)
         if (current_level == start_level && !is_ini_end(lexed.words[0]) && !lexed.words[0].starts_with('#')) {
             bool switched = false;
+            std::uint64_t tested_builtin_mask = 0;
+
+            if (active_group.has_value() && *active_group < delimiters.size()) {
+                if (const auto active_builtin = delimiters[*active_group].schema_index(); active_builtin.has_value()) {
+                    tested_builtin_mask |= (std::uint64_t{ 1 } << *active_builtin);
+                }
+            }
 
             for (std::size_t idx = 0; idx < delimiters.size(); ++idx) {
                 if (active_group.has_value() && idx == *active_group) {
                     continue;
                 }
                 const DelimiterGroup& candidate = delimiters[idx];
+                if (const auto builtin_idx = candidate.schema_index(); builtin_idx.has_value()) {
+                    tested_builtin_mask |= (std::uint64_t{ 1 } << *builtin_idx);
+                }
                 const std::size_t cand_schema_lvl = candidate.first_schema_index_for_depth(start_level);
                 if (match_with_optional_fallthrough(candidate, cand_schema_lvl, lexed.line_tokens).has_value()) {
                     active_group = idx;
@@ -414,6 +513,9 @@ namespace lotm::ini {
 
             if (!switched && !user_supplied_delimiters_) {
                 for (std::size_t group_idx = 0; group_idx < INI_DELIMITER_GROUPS.size(); ++group_idx) {
+                    if ((tested_builtin_mask & (std::uint64_t{ 1 } << group_idx)) != 0) {
+                        continue;
+                    }
                     const DelimiterGroup candidate = DelimiterGroup::from_builtin_unchecked(group_idx);
                     const std::size_t cand_schema_lvl = candidate.first_schema_index_for_depth(start_level);
                     if (match_with_optional_fallthrough(candidate, cand_schema_lvl, lexed.line_tokens).has_value()) {
@@ -485,94 +587,34 @@ namespace lotm::ini {
             );
         }
 
-        const bool saw_equals = has_expected_equals(line_tokens, *matched_rule);
-        const bool missing_eq = matched_rule->expects_equals && !saw_equals;
+        const bool split_name_and_ident =
+            detail::ends_with_ci(name, ".ini") || detail::ends_with_ci(name, ".inc");
+        ParsedBlockHeader header = build_block_header(
+            words,
+            line_tokens,
+            *matched_rule,
+            split_name_and_ident
+        );
 
-        std::string class_token;
-        std::string canonical_cls;
-        std::string block_name;
-        std::string block_identifier;
-
-        if (matched_rule->kind == DelimiterKind::StructuredValue) {
-            const std::size_t key_words = std::min<std::size_t>(1, words.size());
-            const std::size_t val_word_count = std::min(matched_rule->word_count, words.size() - key_words);
-            const std::size_t ident_offset = key_words + val_word_count;
-
-            if (key_words > 0) {
-                class_token = std::string{ words[0] };
-                canonical_cls = class_token + " =";
-                if (saw_equals) {
-                    class_token.append(" =");
-                }
-            }
-
-            block_name = detail::join_views(words.subspan(key_words, val_word_count));
-            if (ident_offset < words.size()) {
-                block_identifier = detail::join_views(words.subspan(ident_offset));
-            }
-        }
-        else {
-            const std::size_t class_word_count = std::min(matched_rule->word_count, words.size());
-            const auto remaining_words = words.subspan(class_word_count);
-
-            if (remaining_words.size() >= 2 && (detail::ends_with_ci(name, ".ini") || detail::ends_with_ci(name, ".inc"))) {
-                block_name = std::string{ remaining_words[0] };
-                block_identifier = detail::join_views(remaining_words.subspan(1));
-            }
-            else if (!remaining_words.empty()) {
-                block_name = detail::join_views(remaining_words);
-            }
-
-            if (missing_eq && class_word_count > 0) {
-                class_token = detail::join_views(words.subspan(0, class_word_count));
-            }
-            else if (matched_rule->word_count == matched_rule->token_count && class_word_count > 0) {
-                if (saw_equals) {
-                    const std::size_t eq_pos = matched_rule->expects_equals
-                        ? std::min(matched_rule->equals_after_word, class_word_count)
-                        : class_word_count;
-                    class_token = detail::join_views(words.subspan(0, eq_pos));
-                    class_token.append(" =");
-                    if (eq_pos < class_word_count) {
-                        class_token.push_back(' ');
-                        class_token.append(detail::join_views(words.subspan(eq_pos, class_word_count - eq_pos)));
-                    }
-                }
-                else {
-                    class_token = detail::join_views(words.subspan(0, class_word_count));
-                }
-            }
-            else {
-                class_token = std::string{ matched_rule->raw };
-            }
-
-            if (matched_rule->expects_equals) {
-                canonical_cls = std::string{ matched_rule->raw };
-            }
-            else if (saw_equals && !class_token.ends_with('=')) {
-                canonical_cls = class_token + " =";
-            }
-        }
-
-        if (missing_eq) {
+        if (header.missing_equals) {
             warnings.push_back(
-                "Style warning: missing '=' after delimiter '" + class_token + "' at " +
+                "Style warning: missing '=' after delimiter '" + header.class_token + "' at " +
                 name + ":" + std::to_string(line_num)
             );
         }
 
-        validate_sage_bounds(block_name, block_identifier, class_token);
+        validate_sage_bounds(header.name, header.identifier, header.class_token);
 
         push_context_node(ConstructLevel{
-            std::move(class_token),
-            std::move(block_name),
-            std::move(block_identifier),
+            std::move(header.class_token),
+            std::move(header.name),
+            std::move(header.identifier),
             std::move(last_comment),
             std::string{ inline_comment },
             "",
             "",
-            std::move(canonical_cls),
-            missing_eq
+            std::move(header.canonical_class),
+            header.missing_equals
             }, matched_schema_idx + 1, last_comment);
         return true;
     }
