@@ -39,7 +39,7 @@ Install build dependencies:
 pip install --upgrade pip
 ```
 ```cmd
-pip install nanobind scikit-build-core mypy build
+pip install nanobind scikit-build-core mypy ruff build
 ```
 
 ## 2. Development Workflow
@@ -68,9 +68,16 @@ pip install -e ".[test]"
 
 ## 3. Testing & Coverage
 
-Pull requests modifying core logic must maintain >90% test coverage. Always run both test suites locally before committing.
+Pull requests modifying core logic must maintain >90% test coverage. Always run both test suites and linter checks locally before committing.
 
-### Python (Pytest & Doctests)
+### Python (Ruff, Pytest & Doctests)
+Run lint and formatting checks with Ruff:
+```cmd
+ruff check src tests
+```
+```cmd
+ruff format --check src tests
+```
 Run the integration test suite and generate a terminal coverage report:
 ```cmd
 python -m pytest tests/python -v --cov=lotm --cov-report=term-missing
