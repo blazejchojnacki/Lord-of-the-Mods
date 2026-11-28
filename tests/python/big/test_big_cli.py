@@ -17,8 +17,10 @@ from lotm.big import cli
 
 
 def test_cli_pack_successful_execution(
-    standard_mod_directory: Path, tmp_path: Path, capsys
-):
+    standard_mod_directory: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """Verify standard packing CLI command executes successfully and creates the archive."""
     out_big = tmp_path / "cli_test.big"
     argv = ["pack", str(standard_mod_directory), "-o", str(out_big)]
@@ -30,7 +32,9 @@ def test_cli_pack_successful_execution(
     assert "Packed archive:" in stdout
 
 
-def test_cli_pack_invalid_source_exits_with_error(tmp_path: Path, capsys):
+def test_cli_pack_invalid_source_exits_with_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Verify packing an invalid directory exits non-zero and writes diagnostic output."""
     missing_dir = tmp_path / "void"
     argv = ["pack", str(missing_dir)]
@@ -42,8 +46,10 @@ def test_cli_pack_invalid_source_exits_with_error(tmp_path: Path, capsys):
 
 
 def test_cli_unpack_successful_execution(
-    standard_mod_directory: Path, tmp_path: Path, capsys
-):
+    standard_mod_directory: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """Verify standard unpacking CLI command executes successfully and extracts files."""
     archive = tmp_path / "ready.big"
     extract_dir = tmp_path / "extracted"
@@ -58,7 +64,9 @@ def test_cli_unpack_successful_execution(
     assert "Extracted 3 entries into:" in stdout
 
 
-def test_cli_unpack_missing_archive_exits_with_error(tmp_path: Path, capsys):
+def test_cli_unpack_missing_archive_exits_with_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Verify unpacking a missing archive exits non-zero and writes diagnostic output."""
     missing_file = tmp_path / "void.big"
     argv = ["unpack", str(missing_file)]
@@ -69,7 +77,9 @@ def test_cli_unpack_missing_archive_exits_with_error(tmp_path: Path, capsys):
     assert "failed:" in stderr
 
 
-def test_cli_unpack_with_filter_pattern(standard_mod_directory: Path, tmp_path: Path):
+def test_cli_unpack_with_filter_pattern(
+    standard_mod_directory: Path, tmp_path: Path
+) -> None:
     """Verify unpacking CLI command with -f/--filter extracts only matching files."""
     archive = tmp_path / "filtered.big"
     extract_dir = tmp_path / "extracted_filtered"
@@ -83,7 +93,9 @@ def test_cli_unpack_with_filter_pattern(standard_mod_directory: Path, tmp_path: 
     assert not (extract_dir / "readme.txt").exists()
 
 
-def test_cli_diff_successful_and_verbose_execution(tmp_path: Path, capsys):
+def test_cli_diff_successful_and_verbose_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Verify lotm-big diff CLI command executes cleanly with and without verbose and patch output."""
     base_arc = tmp_path / "base.big"
     target_arc = tmp_path / "target.big"
@@ -108,7 +120,9 @@ def test_cli_diff_successful_and_verbose_execution(tmp_path: Path, capsys):
     assert "Generated delta patch:" in stdout_verbose
 
 
-def test_cli_diff_missing_archive_exits_with_error(tmp_path: Path, capsys):
+def test_cli_diff_missing_archive_exits_with_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Verify comparing a missing archive exits non-zero and writes diagnostic output."""
     missing_file = tmp_path / "void.big"
     argv = ["diff", str(missing_file), str(missing_file)]
@@ -119,7 +133,9 @@ def test_cli_diff_missing_archive_exits_with_error(tmp_path: Path, capsys):
     assert "failed:" in stderr
 
 
-def test_cli_overlay_successful_and_verbose_execution(tmp_path: Path, capsys):
+def test_cli_overlay_successful_and_verbose_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Verify lotm-big overlay CLI command executes cleanly for directory and file inputs."""
     arc1 = tmp_path / "01_base.big"
     arc2 = tmp_path / "02_patch.big"
@@ -138,7 +154,9 @@ def test_cli_overlay_successful_and_verbose_execution(tmp_path: Path, capsys):
     assert "a.ini -> 02_patch.big (overrides=1)" in stdout_verbose
 
 
-def test_cli_overlay_missing_source_exits_with_error(tmp_path: Path, capsys):
+def test_cli_overlay_missing_source_exits_with_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Verify lotm-big overlay exits non-zero when given a non-existent archive path."""
     missing_file = tmp_path / "void.big"
     argv = ["overlay", str(missing_file)]
@@ -150,8 +168,10 @@ def test_cli_overlay_missing_source_exits_with_error(tmp_path: Path, capsys):
 
 
 def test_cli_entry_invokes_sys_exit(
-    standard_mod_directory: Path, tmp_path: Path, monkeypatch
-):
+    standard_mod_directory: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify cli_entry() parses sys.argv and exits with the returned status code."""
     out_big = tmp_path / "entry.big"
     monkeypatch.setattr(

@@ -10,7 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
-from collections.abc import Buffer
+from collections.abc import Buffer, Callable
 from pathlib import Path
 
 import pytest
@@ -33,6 +33,19 @@ def _build_sample_archive(path: Path) -> Path:
     }
     path.write_bytes(big.pack_to_memory(payloads))
     return path
+
+
+def _make_gondor_sword_mutator(
+    key: str, value: str
+) -> Callable[[ini.ConstructFile], None]:
+    """Build a mutator updating `key` on the sample `Weapon GondorSword` block."""
+
+    def _mutate(doc: ini.ConstructFile) -> None:
+        wpn = doc.find_block("Weapon", "GondorSword")
+        assert wpn is not None
+        wpn.set_value(key, value)
+
+    return _mutate
 
 
 def test_pipeline_public_exports() -> None:
@@ -146,13 +159,11 @@ def test_archive_editor_ast_caching_deduplication_and_full_repack(
         # Two sequential edits compose on the same cached AST
         editor.edit_ini(
             "data/ini/weapon.ini",
-            lambda d: d.find_block("Weapon", "GondorSword").set_value("Damage", "120"),  # type: ignore[union-attr]
+            _make_gondor_sword_mutator("Damage", "120"),
         )
         editor.edit_ini(
             "DATA\\INI\\WEAPON.INI",
-            lambda d: d.find_block("Weapon", "GondorSword").set_value(
-                "AttackRange", "25"
-            ),  # type: ignore[union-attr]
+            _make_gondor_sword_mutator("AttackRange", "25"),
             format_options=ini.FormatOptions(normalize_end_tokens=True),
         )
 
@@ -224,9 +235,7 @@ def test_archive_editor_delta_patch_and_raw_override_precedence(tmp_path: Path) 
             # Modify one existing file and replace an existing binary file with raw bytes
             editor.edit_ini(
                 "data/ini/weapon.ini",
-                lambda d: d.find_block("Weapon", "GondorSword").set_value(
-                    "Damage", "85"
-                ),  # type: ignore[union-attr]
+                _make_gondor_sword_mutator("Damage", "85"),
             )
             editor.put_bytes("art/textures/sword.dds", b"UPDATED_DDS_BYTES")
 
@@ -337,9 +346,7 @@ def test_transform_archive_one_shot_and_custom_stage(tmp_path: Path) -> None:
     mem_res = pipeline.transform_archive(
         src_big,
         transforms={
-            "data/ini/weapon.ini": lambda doc: doc.find_block(
-                "Weapon", "GondorSword"
-            ).set_value("Damage", "200"),  # type: ignore[union-attr]
+            "data/ini/weapon.ini": _make_gondor_sword_mutator("Damage", "200"),
         },
         format_options=ini.FormatOptions(
             normalize_end_tokens=True, normalize_statement_equals=True

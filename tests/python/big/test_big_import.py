@@ -10,13 +10,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import importlib
 
 
-def test_native_core_import():
+def test_native_core_import() -> None:
     """Verify that the private native C++ extension core loads cleanly."""
     core = importlib.import_module("lotm._core")
     assert hasattr(core, "big"), "Native extension missing 'big' submodule"
 
 
-def test_big_subpackage_exports():
+def test_big_subpackage_exports() -> None:
     """Verify that lotm.big exposes the unified C++ and Python public interface."""
     from lotm import big
 
@@ -54,7 +54,7 @@ def test_big_subpackage_exports():
     assert callable(big.unpack)
 
 
-def test_cli_modules_import():
+def test_cli_modules_import() -> None:
     """Verify that CLI entry point handlers and __main__ module are discoverable."""
     from lotm.big import cli
 

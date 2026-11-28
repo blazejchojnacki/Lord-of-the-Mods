@@ -8,6 +8,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 """
 
 import struct
+from collections.abc import Buffer, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,9 +17,21 @@ import pytest
 from lotm import big
 
 
+def _record_progress(
+    target: list[str], result: bool | None = True
+) -> Callable[[big.ProgressReport], bool | None]:
+    """Create a progress callback that appends entry names and returns `result`."""
+
+    def _cb(report: big.ProgressReport) -> bool | None:
+        target.append(report.entry_name)
+        return result
+
+    return _cb
+
+
 def test_programmatic_packing_and_unpacking_roundtrip(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that packing and unpacking a directory maintains structural and byte fidelity."""
     archive_path = tmp_path / "mod_test.big"
     extract_dir = tmp_path / "output_dir"
@@ -28,7 +41,7 @@ def test_programmatic_packing_and_unpacking_roundtrip(
     big.pack(
         standard_mod_directory,
         archive_path,
-        progress_callback=lambda r: (packed_reports.append(r.entry_name), True)[1],
+        progress_callback=_record_progress(packed_reports),
     )
     assert archive_path.is_file()
     assert archive_path.stat().st_size > 0
@@ -39,7 +52,7 @@ def test_programmatic_packing_and_unpacking_roundtrip(
     entries = big.unpack(
         archive_path,
         extract_dir,
-        progress_callback=lambda r: (unpacked_reports.append(r.entry_name), None)[1],
+        progress_callback=_record_progress(unpacked_reports, None),
     )
     assert len(unpacked_reports) == 3
 
@@ -58,7 +71,7 @@ def test_programmatic_packing_and_unpacking_roundtrip(
 
 def test_pack_invalid_source_directory_raises_error(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that pack() raises NotADirectoryError or FileNotFoundError for missing paths."""
     missing_dir = tmp_path / "does_not_exist"
     out_file = tmp_path / "out.big"
@@ -71,7 +84,9 @@ def test_pack_invalid_source_directory_raises_error(
         big.pack(standard_mod_directory, missing_parent_out)
 
 
-def test_pack_output_inside_source_directory_raises_error(standard_mod_directory: Path):
+def test_pack_output_inside_source_directory_raises_error(
+    standard_mod_directory: Path,
+) -> None:
     """Verify that packing an archive directly inside the source directory raises ValueError."""
     self_included_out = standard_mod_directory / "nested.big"
 
@@ -79,7 +94,7 @@ def test_pack_output_inside_source_directory_raises_error(standard_mod_directory
         big.pack(standard_mod_directory, self_included_out)
 
 
-def test_unpack_missing_archive_raises_error(tmp_path: Path):
+def test_unpack_missing_archive_raises_error(tmp_path: Path) -> None:
     """Verify that unpack() raises FileNotFoundError when target archive is missing."""
     missing_file = tmp_path / "ghost.big"
     out_dir = tmp_path / "out"
@@ -90,7 +105,7 @@ def test_unpack_missing_archive_raises_error(tmp_path: Path):
 
 def test_unpack_missing_output_dir_strict_mode(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that unpack() respects create_directories=False."""
     archive_path = tmp_path / "mod.big"
     big.pack(standard_mod_directory, archive_path)
@@ -102,7 +117,7 @@ def test_unpack_missing_output_dir_strict_mode(
 
 def test_progress_report_lifetime_retention(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify ProgressReport objects can be safely retained and accessed after operations."""
     archive_path = tmp_path / "retention.big"
 
@@ -127,7 +142,7 @@ def test_progress_report_lifetime_retention(
         assert str(r.bytes_transferred) in repr(r)
 
 
-def test_diff_streaming_io_and_bounds_failures(tmp_path: Path):
+def test_diff_streaming_io_and_bounds_failures(tmp_path: Path) -> None:
     """Verify streaming diff propagates native IO and Format errors safely to Python."""
     base_path = tmp_path / "base.big"
     target_path = tmp_path / "target.big"
@@ -143,7 +158,7 @@ def test_diff_streaming_io_and_bounds_failures(tmp_path: Path):
         big.diff(base_path, target_path)
 
 
-def test_cpp_api_raises_big_format_error_on_corrupt_magic(tmp_path: Path):
+def test_cpp_api_raises_big_format_error_on_corrupt_magic(tmp_path: Path) -> None:
     """Verify that the C++ bindings propagate BigFormatError for invalid and binary magic headers."""
     bad_archive = tmp_path / "corrupt.big"
     bad_archive.write_bytes(b"BOGUS_DATA")
@@ -158,7 +173,9 @@ def test_cpp_api_raises_big_format_error_on_corrupt_magic(tmp_path: Path):
         big.BigArchive(binary_magic)
 
 
-def test_cpp_api_raises_big_format_error_on_total_size_underflow(tmp_path: Path):
+def test_cpp_api_raises_big_format_error_on_total_size_underflow(
+    tmp_path: Path,
+) -> None:
     """Verify that header total_size smaller than header_size raises BigFormatError."""
     bad_archive = tmp_path / "underflow.big"
     with open(bad_archive, "wb") as f:
@@ -172,7 +189,7 @@ def test_cpp_api_raises_big_format_error_on_total_size_underflow(tmp_path: Path)
         big.BigArchive(bad_archive)
 
 
-def test_cpp_api_raises_big_security_error_on_zip_slip(tmp_path: Path):
+def test_cpp_api_raises_big_security_error_on_zip_slip(tmp_path: Path) -> None:
     """Verify that the C++ bindings propagate BigSecurityError for path traversal attempts."""
     bad_archive = tmp_path / "zipslip.big"
 
@@ -213,7 +230,7 @@ def test_cpp_api_raises_big_security_error_on_zip_slip(tmp_path: Path):
 )
 def test_cpp_api_raises_big_security_error_on_ntfs_evasion(
     tmp_path: Path, malicious_path: bytes
-):
+) -> None:
     """Verify that the C++ bindings propagate BigSecurityError for extended NTFS path evasions."""
     bad_archive = tmp_path / "ntfs_evasion.big"
 
@@ -241,7 +258,7 @@ def test_cpp_api_raises_big_security_error_on_ntfs_evasion(
 
 def test_concurrent_pack_and_unpack_releases_gil(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify multi-threaded packing and extraction execute concurrently without GIL deadlocks."""
 
     def worker(worker_id: int) -> int:
@@ -259,7 +276,7 @@ def test_concurrent_pack_and_unpack_releases_gil(
 
 def test_cpp_api_progress_callbacks_propagate(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that C++ progress callbacks correctly invoke Python callables with ProgressReport."""
     archive_path = tmp_path / "callback.big"
     out_dir = tmp_path / "out"
@@ -294,7 +311,7 @@ def test_cpp_api_progress_callbacks_propagate(
 
 def test_cooperative_cancellation_across_python_api(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify returning False from progress_callback cancels operations cleanly."""
     archive_path = tmp_path / "cancel_pack.big"
     with pytest.raises(big.BigArchiveError, match="cancelled"):
@@ -319,7 +336,7 @@ def test_cooperative_cancellation_across_python_api(
 
 def test_pack_exception_in_callback_cleans_up_partial_file(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that Python exceptions inside the C++ callback clean up temp files and preserve existing targets."""
     archive_path = tmp_path / "failed_pack.big"
 
@@ -349,7 +366,7 @@ def test_pack_exception_in_callback_cleans_up_partial_file(
 
 def test_unpack_exception_in_callback_aborts_safely(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify GIL safe exception unwinding during extraction."""
     archive = tmp_path / "valid.big"
     out_dir = tmp_path / "aborted_extract"
@@ -365,7 +382,7 @@ def test_unpack_exception_in_callback_aborts_safely(
 
 def test_in_memory_read_entry_and_buffer_protocol(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify single-file in-memory extraction via path string, BigEntry, and memoryview."""
     archive_path = tmp_path / "in_memory.big"
     big.pack(standard_mod_directory, archive_path)
@@ -396,7 +413,7 @@ def test_in_memory_read_entry_and_buffer_protocol(
         assert raw_dds == b"DDS_HEADER_DATA"
 
         # Verify streaming entry
-        streamed_chunks = []
+        streamed_chunks: list[bytes] = []
 
         def chunk_cb(mv: memoryview) -> bool:
             streamed_chunks.append(mv.tobytes())
@@ -410,7 +427,7 @@ def test_in_memory_read_entry_and_buffer_protocol(
 
 def test_read_entry_missing_file_raises_big_archive_error(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that requesting a non-existent entry raises BigArchiveError."""
     archive_path = tmp_path / "missing_entry.big"
     big.pack(standard_mod_directory, archive_path)
@@ -424,7 +441,7 @@ def test_read_entry_missing_file_raises_big_archive_error(
 
 def test_closed_archive_rejects_operations_and_context_reentry(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that closing an archive blocks further operations and context manager re-entry."""
     archive_path = tmp_path / "lifecycle.big"
     big.pack(standard_mod_directory, archive_path)
@@ -453,7 +470,7 @@ def test_closed_archive_rejects_operations_and_context_reentry(
 
 def test_pack_to_memory_from_directory_and_records(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify in-memory archive packing from a directory, a mapping, and buffer-protocol objects."""
     disk_archive = tmp_path / "disk_reference.big"
     big.pack(standard_mod_directory, disk_archive)
@@ -463,7 +480,7 @@ def test_pack_to_memory_from_directory_and_records(
     dir_reports: list[str] = []
     mem_from_dir = big.pack_to_memory(
         standard_mod_directory,
-        progress_callback=lambda r: (dir_reports.append(r.entry_name), True)[1],
+        progress_callback=_record_progress(dir_reports),
     )
     assert isinstance(mem_from_dir, bytes)
     assert mem_from_dir == expected_bytes
@@ -478,7 +495,7 @@ def test_pack_to_memory_from_directory_and_records(
     dict_reports: list[str] = []
     mem_from_dict = big.pack_to_memory(
         mapping_input,
-        progress_callback=lambda r: (dict_reports.append(r.entry_name), None)[1],
+        progress_callback=_record_progress(dict_reports, None),
     )
     assert mem_from_dict == expected_bytes
     assert len(dict_reports) == 3
@@ -491,7 +508,7 @@ def test_pack_to_memory_from_directory_and_records(
     # Pack zero-copy from bytearray and memoryview slices
     raw_padded = bytearray(b"__Damage=50__")
     with memoryview(raw_padded)[2:11] as ini_slice:
-        buffer_input = [
+        buffer_input: list[tuple[str, Buffer]] = [
             ("data/weapon.ini", ini_slice),
             ("art/texture.dds", bytearray(b"DDS_HEADER_DATA")),
             ("readme.txt", memoryview(b"Lord of the Mods")),
@@ -500,7 +517,7 @@ def test_pack_to_memory_from_directory_and_records(
         assert mem_from_buffers == expected_bytes
 
 
-def test_pack_to_memory_validation_and_callbacks(tmp_path: Path):
+def test_pack_to_memory_validation_and_callbacks(tmp_path: Path) -> None:
     """Verify error propagation and progress callbacks for in-memory packing."""
     missing_dir = tmp_path / "missing_source"
     with pytest.raises(NotADirectoryError, match="does not exist"):
@@ -518,13 +535,13 @@ def test_pack_to_memory_validation_and_callbacks(tmp_path: Path):
     reported: list[str] = []
     raw_bytes = big.BigPacker.pack_to_memory(
         [("b.txt", b"B"), ("a.txt", b"A")],
-        progress_callback=lambda r: (reported.append(r.entry_name), True)[1],
+        progress_callback=_record_progress(reported),
     )
     assert len(raw_bytes) > 0
     assert reported == ["a.txt", "b.txt"]
 
 
-def test_pack_to_memory_path_injection():
+def test_pack_to_memory_path_injection() -> None:
     """Verify pack_to_memory blocks embedded nulls and directory traversals."""
     with pytest.raises(ValueError, match="Invalid or unsafe archive entry path"):
         big.pack_to_memory([("data/weapon.ini\x00b.ini", b"payload")])
@@ -536,7 +553,7 @@ def test_pack_to_memory_path_injection():
 
 def test_selective_unpack_with_glob_filter(
     standard_mod_directory: Path, tmp_path: Path
-):
+) -> None:
     """Verify that unpack() with filter_pattern extracts and returns only matching entries."""
     archive_path = tmp_path / "selective.big"
     extract_dir = tmp_path / "selective_out"
@@ -551,7 +568,7 @@ def test_selective_unpack_with_glob_filter(
     assert not (extract_dir / "art" / "texture.dds").exists()
 
 
-def test_diff_archives_and_error_handling(tmp_path: Path):
+def test_diff_archives_and_error_handling(tmp_path: Path) -> None:
     """Verify diff() categorizes archive changes accurately and validates input paths."""
     base_path = tmp_path / "base.big"
     target_path = tmp_path / "target.big"
@@ -600,7 +617,7 @@ def test_diff_archives_and_error_handling(tmp_path: Path):
         big.diff(base_path, tmp_path / "missing_target.big")
 
 
-def test_diff_amplification_limit(tmp_path: Path):
+def test_diff_amplification_limit(tmp_path: Path) -> None:
     """Verify diff and create_patch bounds check amplification ratios."""
     base_archive = tmp_path / "zipbomb_base.big"
     target_archive = tmp_path / "safe_target.big"
@@ -631,7 +648,7 @@ def test_diff_amplification_limit(tmp_path: Path):
         big.diff(base_archive, target_archive)
 
 
-def test_create_patch_and_create_patch_to_memory(tmp_path: Path):
+def test_create_patch_and_create_patch_to_memory(tmp_path: Path) -> None:
     """Verify delta patch generation to disk and memory packs only added and modified files."""
     base_path = tmp_path / "base.big"
     target_path = tmp_path / "target.big"
@@ -660,7 +677,7 @@ def test_create_patch_and_create_patch_to_memory(tmp_path: Path):
         base_path,
         target_path,
         patch_path,
-        progress_callback=lambda r: (patch_cb_names.append(r.entry_name), True)[1],
+        progress_callback=_record_progress(patch_cb_names),
     )
     assert patch_path.is_file()
     assert patch_cb_names == ["data\\new_unit.ini", "data\\weapon.ini"]
@@ -669,7 +686,7 @@ def test_create_patch_and_create_patch_to_memory(tmp_path: Path):
     mem_patch = big.create_patch_to_memory(
         base_path,
         target_path,
-        progress_callback=lambda r: (mem_cb_names.append(r.entry_name), None)[1],
+        progress_callback=_record_progress(mem_cb_names, None),
     )
     assert patch_path.read_bytes() == mem_patch
     assert mem_cb_names == patch_cb_names
@@ -709,14 +726,14 @@ def test_create_patch_and_create_patch_to_memory(tmp_path: Path):
         raw = big.BigDiff.create_patch_to_memory(
             b_arc,
             t_arc,
-            progress_callback=lambda r: (cb_mem.append(r.entry_name), True)[1],
+            progress_callback=_record_progress(cb_mem),
         )
         assert raw == mem_patch
         big.BigDiff.create_patch(
             b_arc,
             t_arc,
             direct_patch_path,
-            progress_callback=lambda r: (cb_disk.append(r.entry_name), True)[1],
+            progress_callback=_record_progress(cb_disk),
         )
 
     assert cb_mem == ["data\\new_unit.ini", "data\\weapon.ini"]
@@ -745,7 +762,7 @@ def test_create_patch_and_create_patch_to_memory(tmp_path: Path):
         big.create_patch_to_memory(base_path, missing)
 
 
-def test_load_overlay_from_directory_and_archive_sequence(tmp_path: Path):
+def test_load_overlay_from_directory_and_archive_sequence(tmp_path: Path) -> None:
     """Verify SAGE load-order emulation across directories and explicit archive sequences."""
     arc1 = tmp_path / "01_ini.big"
     arc2 = tmp_path / "02_patch.big"
