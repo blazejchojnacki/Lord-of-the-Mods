@@ -154,11 +154,14 @@ def _create_archive_pair(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_workspace_public_exports() -> None:
-    """Verify lotm.workspace is exported on top-level lotm and exposes its __all__ API."""
+    """Verify lotm.workspace is exported on top-level lotm and exposes __all__."""
     assert hasattr(lotm, "workspace")
     assert "workspace" in lotm.__all__
 
     expected = {
+        "ConstructDefinition",
+        "ConstructReference",
+        "ConstructTraceResult",
         "DefineDefinition",
         "DefineRefContext",
         "DefineReference",
@@ -166,12 +169,21 @@ def test_workspace_public_exports() -> None:
         "IncludeReference",
         "IncludeStatus",
         "PreprocessorIndex",
+        "StrDefinition",
+        "StrReference",
+        "StrTraceResult",
+        "UsageContext",
         "WorkspaceEntry",
+        "WorkspaceIndex",
         "WorkspaceInput",
         "WorkspaceSource",
+        "collect_all_str_references",
         "find_define_references",
         "find_include_references",
         "index_preprocessor",
+        "index_workspace",
+        "trace_construct_usage",
+        "trace_str_usage",
     }
     assert set(workspace.__all__) == expected
     for name in expected:
