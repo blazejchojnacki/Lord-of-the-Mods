@@ -353,3 +353,29 @@ Session class supporting `with ArchiveEditor(source) as editor:` or explicit `.c
 * **`IniAstStage`**, **`StrAstStage`**, and **`FormatConfigStage`**: Built-in frozen dataclasses implementing `EntryStage` for `.ini`/`.inc` mutations, `.str` mutations, and `FormatOptions` formatting.
 * **`TransformResult`**: Dataclass holding `modified_entries`, `added_entries`, `removed_entries`, `output_bytes`, and `output_path`.
 * **`transform_archive(source, output_file=None, *, transforms=None, stages=None, filter_pattern=None, format_options=None, strict=False, patch_only=False, progress_callback=None) -> TransformResult`**: One-shot pipeline runner over a file path, `BigArchive`, or `BigOverlay`.
+
+### `WorkspaceIndex` & `index_workspace`
+* **`index_workspace(source, *, virtual_root=None, strict=False, filter_pattern="*") -> WorkspaceIndex`**: Parses all matching `.ini`, `.inc`, and `.str` files once via `WorkspaceSource` into a reusable handle-free index exposing `.entries`, `.preprocessor`, `.ini_documents`, `.str_documents`, `.constructs`, `.str_definitions`, `.parse_errors`, and `.known_str_categories`.
+* **`WorkspaceIndex.get_entry(key) -> WorkspaceEntry | None`**: Looks up a `WorkspaceEntry` by normalized path key.
+* **`WorkspaceIndex.find_construct_definitions(name, *, block_class=None, top_level_only=True, case_sensitive=False) -> list[ConstructDefinition]`**: Locates INI/INC block definitions by symbol name and optional block class.
+* **`WorkspaceIndex.find_constructs_by_class(block_class, *, top_level_only=True) -> list[ConstructDefinition]`**: Lists all indexed block definitions belonging to a given construct class (e.g. `"Weapon"`, `"Object"`, `"FXList"`).
+* **`WorkspaceIndex.find_str_definitions(category_or_key, identifier=None, *, case_sensitive=False) -> list[StrDefinition]`**: Locates `.str` localization definitions by `"CATEGORY:Identifier"`, split `(category, identifier)`, or category name.
+
+### Construct & `.str` Usage Tracers
+* **`trace_construct_usage(source_or_index, name, *, block_class=None, case_sensitive=False, include_scripts=True, virtual_root=None, strict=False, filter_pattern="*") -> ConstructTraceResult`**: Returns matching `ConstructDefinition`s and all `ConstructReference` sites across `"statement"`, `"block_header"` (including `ChildObject` / `ObjectReskin` inheritance), `"define_value"`, and `"script"` contexts while excluding comments and false-positive property keys.
+* **`trace_str_usage(source_or_index, key, identifier=None, *, case_sensitive=False, include_scripts=True, virtual_root=None, strict=False, filter_pattern="*") -> StrTraceResult`**: Returns matching `StrDefinition`s and all `StrReference` sites for a `"CATEGORY:Identifier"` key or category while ignoring URL schemes such as `URL://`.
+* **`collect_all_str_references(index, *, include_scripts=True) -> list[StrReference]`**: Scans an existing `WorkspaceIndex` once to collect every `CATEGORY:Identifier` reference across indexed `.ini` and `.inc` files.
+
+```python
+from lotm.workspace import index_workspace, trace_construct_usage, trace_str_usage
+
+ws_idx = index_workspace(["01_base.big", "02_mod.big"])
+
+sword_trace = trace_construct_usage(ws_idx, "GondorSword", block_class="Weapon")
+for ref in sword_trace.references:
+    print(f"{ref.source_entry.path} ({ref.enclosing_construct}): {ref.text}")
+
+name_trace = trace_str_usage(ws_idx, "OBJECT:GondorAragorn")
+for ref in name_trace.references:
+    print(f"{ref.source_entry.path} [{ref.context}]: {ref.text}")
+```
