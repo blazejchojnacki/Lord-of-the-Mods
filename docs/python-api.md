@@ -379,3 +379,39 @@ name_trace = trace_str_usage(ws_idx, "OBJECT:GondorAragorn")
 for ref in name_trace.references:
     print(f"{ref.source_entry.path} [{ref.context}]: {ref.text}")
 ```
+
+---
+
+## lotm.workspace
+
+### Workspace Diagnostics (`analyze_workspace`)
+* **`analyze_workspace(source_or_index, *, orphan_construct_classes=None, exclude_construct_classes=(), reference_properties=None, include_scripts=True, virtual_root=None, strict=False, filter_pattern="*") -> WorkspaceDiagnosticReport`**: Runs cross-file orphan, missing-reference, patch-aware duplicate, and overlay shadowing diagnostics over a pre-built `WorkspaceIndex` or any `WorkspaceSource` input.
+* **Construct Operational Roles**:
+  * **`classify_construct_role(block_class) -> ConstructRole`**: Classifies any top-level (`L0`) INI block class as `"referenceable"`, `"external_entrypoint"`, or `"engine_root"`.
+  * **`REFERENCEABLE_CONSTRUCT_CLASSES`**: Default classes checked for orphaned constructs (`Weapon`, `Armor`, `Upgrade`, `FXList`, `FXParticleSystem`, `ParticleSystem`, `ObjectCreationList`, `CommandSet`, `CommandButton`, `Locomotor`, `SpecialPower`, `Science`, `ModifierList`, `DamageFX`, `EmotionNugget`, `CrowdResponse`).
+  * **`EXTERNAL_ENTRYPOINT_CLASSES`**: Map, script, UI, and audio entry points excluded from default orphan checks unless explicitly passed via `orphan_construct_classes` (`Object`, `ChildObject`, `ObjectReskin`, `AudioEvent`, `MappedImage`, etc.).
+  * **`ENGINE_ROOT_CLASSES`**: Built-in engine-loaded singletons and global registries (computed dynamically from built-in `DelimiterGroup` `L0` schemas).
+  * **`OBJECT_TEMPLATE_CLASSES`** & **`CONSTRUCT_REFERENCE_PROPERTIES`**: Shared object template namespace (`Object`, `ChildObject`, `ObjectReskin`) and the default single-target property-to-construct map used for missing-reference detection.
+* **`WorkspaceDiagnosticReport`**:
+  * Exposes `parse_errors`, `unresolved_includes`, `orphan_includes`, `orphan_constructs`, `orphan_str_definitions`, `missing_construct_references` (`MissingConstructReference`), `missing_str_references`, `duplicate_constructs`, `duplicate_defines` (`DuplicateDefineDiagnostic`), `duplicate_str_definitions` (`DuplicateStrDiagnostic`), and `shadowed_entries` (`OverlayShadowDiagnostic`), plus summary properties `.has_errors`, `.has_issues`, and `.total_issues`.
+  * **`DuplicateConstructDiagnostic`** models SAGE incremental merge-on-redeclaration semantics (reading `data/ini/default/` before alphabetical paths, sharing the `"Object"` namespace across `Object`/`ChildObject`/`ObjectReskin`, and keeping separate registries like `Weapon` distinct): exposes `declarations`, `same_file`, `cross_file`, `effective_properties`, `overridden_properties` (`PropertyOverride`), `added_properties` (`PatchedProperty`), and `patched_child_blocks` (`PatchedChildBlock`). See `docs/sage-engine.md` for SAGE patching rules.
+
+```python
+from lotm.workspace import analyze_workspace
+
+report = analyze_workspace(["01_base.big", "02_mod.big"])
+
+for dup in report.duplicate_constructs:
+    print(f"{dup.namespace} {dup.name} -> effective: {dict(dup.effective_properties)}")
+    for ov in dup.overridden_properties:
+        print(
+            f"  {ov.key}: {ov.previous_value} ({ov.previous_source.path})"
+            f" -> {ov.new_value} ({ov.new_source.path})"
+        )
+
+for missing in report.missing_construct_references:
+    print(
+        f"Missing {missing.expected_class} '{missing.target_name}'"
+        f" in {missing.source_entry.path}"
+    )
+```
