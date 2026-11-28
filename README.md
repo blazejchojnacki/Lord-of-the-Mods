@@ -27,6 +27,7 @@ A high-performance C++20 and Python toolkit designed for modding EA *The Battle 
 The `lotm` project provides comprehensive documentation for contributors and users:
 * **[Python API Reference](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/python-api.md)**: Programmatic archive extraction, packing, diffing, overlay emulation, INI/INC/STR AST parsing/mutation, and pipeline APIs.
 * **[Command-Line Tools](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/cli.md)**: Standalone terminal instructions for BIG archive operations and INI configuration scanning, formatting, and inspection.
+* **[SAGE Engine Behavior & Invariants](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/sage-engine.md)**: Runtime load-order rules, incremental INI object patching semantics, construct namespaces, preprocessor behavior, and legacy 32-bit engine limits.
 * **[BIG4 Format Specs](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/big4-format.md)**: Deep technical details regarding the BIG4 binary layout and SAGE engine alignment quirks.
 * **[INI Parser & AST Specs](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/ini-parser.md)**: Architectural overview of the zero-copy SAGE `.ini`, `.inc`, and `.str` lexer, compile-time schema tables, `StableVector` AST, and iterative serializer.
 * **[Contributing Guide](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/CONTRIBUTING.md)**: Development, compilation, and testing workflows for C++ and Python.

@@ -15,6 +15,6 @@ logging.getLogger("lotm").addHandler(logging.NullHandler())
 
 __version__ = version("lord-of-the-mods")
 
-from . import big, ini, pipeline
+from . import big, ini, pipeline, workspace
 
-__all__ = ["__version__", "big", "ini", "pipeline"]
+__all__ = ["__version__", "big", "ini", "pipeline", "workspace"]
