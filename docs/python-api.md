@@ -353,3 +353,65 @@ Session class supporting `with ArchiveEditor(source) as editor:` or explicit `.c
 * **`IniAstStage`**, **`StrAstStage`**, and **`FormatConfigStage`**: Built-in frozen dataclasses implementing `EntryStage` for `.ini`/`.inc` mutations, `.str` mutations, and `FormatOptions` formatting.
 * **`TransformResult`**: Dataclass holding `modified_entries`, `added_entries`, `removed_entries`, `output_bytes`, and `output_path`.
 * **`transform_archive(source, output_file=None, *, transforms=None, stages=None, filter_pattern=None, format_options=None, strict=False, patch_only=False, progress_callback=None) -> TransformResult`**: One-shot pipeline runner over a file path, `BigArchive`, or `BigOverlay`.
+
+### `WorkspaceIndex` & `index_workspace`
+* **`index_workspace(source, *, virtual_root=None, strict=False, filter_pattern="*") -> WorkspaceIndex`**: Parses all matching `.ini`, `.inc`, and `.str` files once via `WorkspaceSource` into a reusable handle-free index exposing `.entries`, `.preprocessor`, `.ini_documents`, `.str_documents`, `.constructs`, `.str_definitions`, `.parse_errors`, and `.known_str_categories`.
+* **`WorkspaceIndex.get_entry(key) -> WorkspaceEntry | None`**: Looks up a `WorkspaceEntry` by normalized path key.
+* **`WorkspaceIndex.find_construct_definitions(name, *, block_class=None, top_level_only=True, case_sensitive=False) -> list[ConstructDefinition]`**: Locates INI/INC block definitions by symbol name and optional block class.
+* **`WorkspaceIndex.find_constructs_by_class(block_class, *, top_level_only=True) -> list[ConstructDefinition]`**: Lists all indexed block definitions belonging to a given construct class (e.g. `"Weapon"`, `"Object"`, `"FXList"`).
+* **`WorkspaceIndex.find_str_definitions(category_or_key, identifier=None, *, case_sensitive=False) -> list[StrDefinition]`**: Locates `.str` localization definitions by `"CATEGORY:Identifier"`, split `(category, identifier)`, or category name.
+
+### Construct & `.str` Usage Tracers
+* **`trace_construct_usage(source_or_index, name, *, block_class=None, case_sensitive=False, include_scripts=True, virtual_root=None, strict=False, filter_pattern="*") -> ConstructTraceResult`**: Returns matching `ConstructDefinition`s and all `ConstructReference` sites across `"statement"`, `"block_header"` (including `ChildObject` / `ObjectReskin` inheritance), `"define_value"`, and `"script"` contexts while excluding comments and false-positive property keys.
+* **`trace_str_usage(source_or_index, key, identifier=None, *, case_sensitive=False, include_scripts=True, virtual_root=None, strict=False, filter_pattern="*") -> StrTraceResult`**: Returns matching `StrDefinition`s and all `StrReference` sites for a `"CATEGORY:Identifier"` key or category while ignoring URL schemes such as `URL://`.
+* **`collect_all_str_references(index, *, include_scripts=True) -> list[StrReference]`**: Scans an existing `WorkspaceIndex` once to collect every `CATEGORY:Identifier` reference across indexed `.ini` and `.inc` files.
+
+```python
+from lotm.workspace import index_workspace, trace_construct_usage, trace_str_usage
+
+ws_idx = index_workspace(["01_base.big", "02_mod.big"])
+
+sword_trace = trace_construct_usage(ws_idx, "GondorSword", block_class="Weapon")
+for ref in sword_trace.references:
+    print(f"{ref.source_entry.path} ({ref.enclosing_construct}): {ref.text}")
+
+name_trace = trace_str_usage(ws_idx, "OBJECT:GondorAragorn")
+for ref in name_trace.references:
+    print(f"{ref.source_entry.path} [{ref.context}]: {ref.text}")
+```
+
+---
+
+## lotm.workspace
+
+### Workspace Diagnostics (`analyze_workspace`)
+* **`analyze_workspace(source_or_index, *, orphan_construct_classes=None, exclude_construct_classes=(), reference_properties=None, include_scripts=True, virtual_root=None, strict=False, filter_pattern="*") -> WorkspaceDiagnosticReport`**: Runs cross-file orphan, missing-reference, patch-aware duplicate, and overlay shadowing diagnostics over a pre-built `WorkspaceIndex` or any `WorkspaceSource` input.
+* **Construct Operational Roles**:
+  * **`classify_construct_role(block_class) -> ConstructRole`**: Classifies any top-level (`L0`) INI block class as `"referenceable"`, `"external_entrypoint"`, or `"engine_root"`.
+  * **`REFERENCEABLE_CONSTRUCT_CLASSES`**: Default classes checked for orphaned constructs (`Weapon`, `Armor`, `Upgrade`, `FXList`, `FXParticleSystem`, `ParticleSystem`, `ObjectCreationList`, `CommandSet`, `CommandButton`, `Locomotor`, `SpecialPower`, `Science`, `ModifierList`, `DamageFX`, `EmotionNugget`, `CrowdResponse`).
+  * **`EXTERNAL_ENTRYPOINT_CLASSES`**: Map, script, UI, and audio entry points excluded from default orphan checks unless explicitly passed via `orphan_construct_classes` (`Object`, `ChildObject`, `ObjectReskin`, `AudioEvent`, `MappedImage`, etc.).
+  * **`ENGINE_ROOT_CLASSES`**: Built-in engine-loaded singletons and global registries (computed dynamically from built-in `DelimiterGroup` `L0` schemas).
+  * **`OBJECT_TEMPLATE_CLASSES`** & **`CONSTRUCT_REFERENCE_PROPERTIES`**: Shared object template namespace (`Object`, `ChildObject`, `ObjectReskin`) and the default single-target property-to-construct map used for missing-reference detection.
+* **`WorkspaceDiagnosticReport`**:
+  * Exposes `parse_errors`, `unresolved_includes`, `orphan_includes`, `orphan_constructs`, `orphan_str_definitions`, `missing_construct_references` (`MissingConstructReference`), `missing_str_references`, `duplicate_constructs`, `duplicate_defines` (`DuplicateDefineDiagnostic`), `duplicate_str_definitions` (`DuplicateStrDiagnostic`), and `shadowed_entries` (`OverlayShadowDiagnostic`), plus summary properties `.has_errors`, `.has_issues`, and `.total_issues`.
+  * **`DuplicateConstructDiagnostic`** models SAGE incremental merge-on-redeclaration semantics (reading `data/ini/default/` before alphabetical paths, sharing the `"Object"` namespace across `Object`/`ChildObject`/`ObjectReskin`, and keeping separate registries like `Weapon` distinct): exposes `declarations`, `same_file`, `cross_file`, `effective_properties`, `overridden_properties` (`PropertyOverride`), `added_properties` (`PatchedProperty`), and `patched_child_blocks` (`PatchedChildBlock`). See `docs/sage-engine.md` for SAGE patching rules.
+
+```python
+from lotm.workspace import analyze_workspace
+
+report = analyze_workspace(["01_base.big", "02_mod.big"])
+
+for dup in report.duplicate_constructs:
+    print(f"{dup.namespace} {dup.name} -> effective: {dict(dup.effective_properties)}")
+    for ov in dup.overridden_properties:
+        print(
+            f"  {ov.key}: {ov.previous_value} ({ov.previous_source.path})"
+            f" -> {ov.new_value} ({ov.new_source.path})"
+        )
+
+for missing in report.missing_construct_references:
+    print(
+        f"Missing {missing.expected_class} '{missing.target_name}'"
+        f" in {missing.source_entry.path}"
+    )
+```
