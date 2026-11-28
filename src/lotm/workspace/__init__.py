@@ -7,6 +7,12 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from .index import (
+    ConstructDefinition,
+    StrDefinition,
+    WorkspaceIndex,
+    index_workspace,
+)
 from .preprocessor import (
     DefineDefinition,
     DefineRefContext,
@@ -19,8 +25,21 @@ from .preprocessor import (
     index_preprocessor,
 )
 from .sources import IncludeStatus, WorkspaceEntry, WorkspaceInput, WorkspaceSource
+from .tracer import (
+    ConstructReference,
+    ConstructTraceResult,
+    StrReference,
+    StrTraceResult,
+    UsageContext,
+    collect_all_str_references,
+    trace_construct_usage,
+    trace_str_usage,
+)
 
 __all__ = [
+    "ConstructDefinition",
+    "ConstructReference",
+    "ConstructTraceResult",
     "DefineDefinition",
     "DefineRefContext",
     "DefineReference",
@@ -28,10 +47,19 @@ __all__ = [
     "IncludeReference",
     "IncludeStatus",
     "PreprocessorIndex",
+    "StrDefinition",
+    "StrReference",
+    "StrTraceResult",
+    "UsageContext",
     "WorkspaceEntry",
+    "WorkspaceIndex",
     "WorkspaceInput",
     "WorkspaceSource",
+    "collect_all_str_references",
     "find_define_references",
     "find_include_references",
     "index_preprocessor",
+    "index_workspace",
+    "trace_construct_usage",
+    "trace_str_usage",
 ]
