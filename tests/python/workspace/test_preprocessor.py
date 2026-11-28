@@ -16,6 +16,7 @@ import pytest
 import lotm
 from lotm import big, ini, workspace
 from lotm.workspace.preprocessor import _format_block_label, _parse_define_text
+from lotm.workspace.sources import _resolve_virtual_candidate
 
 
 def _create_disk_workspace(root: Path) -> Path:
@@ -228,9 +229,7 @@ def test_workspace_source_disk_lifecycle_and_resolution(tmp_path: Path) -> None:
         ws.list_entries()
 
     # Relative explicit virtual_root and missing explicit virtual_root
-    with workspace.WorkspaceSource(
-        ws_root, virtual_root="data/ini/includes"
-    ) as rel_ws:
+    with workspace.WorkspaceSource(ws_root, virtual_root="data/ini/includes") as rel_ws:
         assert rel_ws.virtual_root == (ws_root / "data" / "ini" / "includes").resolve()
 
     with pytest.raises(FileNotFoundError, match="Virtual root directory not found"):
@@ -382,7 +381,9 @@ def test_preprocessor_index_disk_includes_and_defines(tmp_path: Path) -> None:
         "data/ini/object/gondor/aragorn.ini",
     }
     assert idx.find_include_references("data/ini/includes/macros.inc") == direct_macros
-    assert idx.find_include_references("./data/ini/includes/macros.inc") == direct_macros
+    assert (
+        idx.find_include_references("./data/ini/includes/macros.inc") == direct_macros
+    )
     assert (
         idx.find_include_references(
             ws_root / "data" / "ini" / "includes" / "macros.inc"
@@ -513,7 +514,9 @@ def test_preprocessor_include_cycles_parse_errors_and_helpers(tmp_path: Path) ->
     ini_dir = ws_root / "data" / "ini"
     ini_dir.mkdir(parents=True)
 
-    (ini_dir / "a.inc").write_text('#include "b.inc"\n#define CYC 1\n', encoding="utf-8")
+    (ini_dir / "a.inc").write_text(
+        '#include "b.inc"\n#define CYC 1\n', encoding="utf-8"
+    )
     (ini_dir / "b.inc").write_text('#include "a.inc"\nDamage = CYC\n', encoding="utf-8")
     (ini_dir / "lenient_err.ini").write_text(
         "Object Broken\nEnd\nEnd\n", encoding="utf-8"
@@ -552,3 +555,4 @@ def test_preprocessor_include_cycles_parse_errors_and_helpers(tmp_path: Path) ->
     assert _parse_define_text("#define   ") is None
     assert _parse_define_text("BARE_MACRO 42") == ("BARE_MACRO", "42")
     assert _format_block_label(ini.ConstructLevel()) == "<AnonymousBlock>"
+    assert _resolve_virtual_candidate("data/ini", "   ", "data/ini") == (None, True)

@@ -13,6 +13,7 @@ import os
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, TypeAlias
 
@@ -193,9 +194,13 @@ def _strip_script_comments(line: str) -> str:
             return line[:i]
         if ch == "-" and i + 1 < n and line[i + 1] == "-":
             return line[:i]
-        if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            if i == 0 or line[i - 1] != ":":
-                return line[:i]
+        if (
+            ch == "/"
+            and i + 1 < n
+            and line[i + 1] == "/"
+            and (i == 0 or line[i - 1] != ":")
+        ):
+            return line[:i]
         i += 1
     return line
 

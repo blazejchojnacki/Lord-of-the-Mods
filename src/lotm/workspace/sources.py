@@ -112,11 +112,12 @@ def _resolve_virtual_candidate(
             stack.append(part)
 
     normalized = "/".join(stack).lower()
-    if virtual_root:
-        if normalized != virtual_root and not normalized.startswith(
-            f"{virtual_root}/"
-        ):
-            return None, False
+    if (
+        virtual_root
+        and normalized != virtual_root
+        and not normalized.startswith(f"{virtual_root}/")
+    ):
+        return None, False
     return normalized, True
 
 
@@ -203,9 +204,7 @@ class WorkspaceSource:
             )
             self._index_archive_entries(virtual_root)
 
-    def _index_disk_entries(
-        self, virtual_root: str | os.PathLike[str] | None
-    ) -> None:
+    def _index_disk_entries(self, virtual_root: str | os.PathLike[str] | None) -> None:
         """Populate entry maps and resolve `virtual_root` for a filesystem directory."""
         assert self._disk_root is not None
         if virtual_root is not None:
@@ -227,18 +226,21 @@ class WorkspaceSource:
         try:
             rel_vroot = self._disk_virtual_root.relative_to(self._disk_root)
             self._virtual_root_key = (
-                "" if rel_vroot == Path(".") else _normalize_virtual_key(rel_vroot.as_posix())
+                ""
+                if rel_vroot == Path(".")
+                else _normalize_virtual_key(rel_vroot.as_posix())
             )
         except ValueError:
             self._virtual_root_key = ""
 
+        disk_root = self._disk_root
         paths = sorted(
             (
                 p
                 for p in self._disk_root.rglob("*")
                 if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
             ),
-            key=lambda p: p.relative_to(self._disk_root).as_posix().lower(),
+            key=lambda p: p.relative_to(disk_root).as_posix().lower(),
         )
         for path in paths:
             resolved = path.resolve()
@@ -526,9 +528,7 @@ class WorkspaceSource:
             except IniParseError as exc:
                 msg = str(exc)
                 status: IncludeStatus = (
-                    "security_violation"
-                    if "Security violation" in msg
-                    else "missing"
+                    "security_violation" if "Security violation" in msg else "missing"
                 )
                 return None, status, msg
 
@@ -560,7 +560,11 @@ class WorkspaceSource:
         local_key, local_in_root = _resolve_virtual_candidate(
             current_dir, clean, self._virtual_root_key
         )
-        if local_in_root and local_key is not None and local_key in self._entries_by_key:
+        if (
+            local_in_root
+            and local_key is not None
+            and local_key in self._entries_by_key
+        ):
             return self._entries_by_key[local_key], "resolved", None
 
         root_key, root_in_root = _resolve_virtual_candidate(

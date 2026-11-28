@@ -925,6 +925,7 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     assert custom_blk.identifier == "CurveTag"
     assert not custom_blk.missing_equals
 
+
 def test_str_document_and_entry_query_mutation_api() -> None:
     """Verify fluent query/mutation methods on StrEntry and StrDocument with reference semantics and validation."""
     raw_str = (
@@ -978,8 +979,9 @@ def test_str_document_and_entry_query_mutation_api() -> None:
     assert doc.get_text("GUI") == "Bare GUI"
     assert doc.get_text("GUI:EmptySlot", default="DefaultVal") == "DefaultVal"
     assert doc.get_text("OBJECT:Missing") is None
-    assert doc.get_text("OBJECT:Missing", default="MissingFallback") == "MissingFallback"
-
+    assert (
+        doc.get_text("OBJECT:Missing", default="MissingFallback") == "MissingFallback"
+    )
     # set_text updates last duplicate in-place, fills empty entries, and creates new entries
     doc.set_text("OBJECT:GondorHero", 'King "Aragorn"')
     assert doc.get_text("OBJECT:GondorHero") == 'King "Aragorn"'
