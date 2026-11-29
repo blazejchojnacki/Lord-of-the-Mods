@@ -6,9 +6,11 @@ Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
+
 import shutil
 from pathlib import Path
-import lotm.big as big
+
+from lotm import big
 
 
 def main() -> None:
@@ -21,22 +23,34 @@ def main() -> None:
     arc2_path = workspace_dir / "02_patch.big"
     arc3_path = workspace_dir / "03_mod.big"
 
-    arc1_path.write_bytes(big.pack_to_memory({
-        "data/ini/weapon.ini": b"Damage=10",
-        "data/ini/armor.ini": b"Armor=Heavy",
-        "readme.txt": b"Official SAGE release",
-    }))
+    arc1_path.write_bytes(
+        big.pack_to_memory(
+            {
+                "data/ini/weapon.ini": b"Damage=10",
+                "data/ini/armor.ini": b"Armor=Heavy",
+                "readme.txt": b"Official SAGE release",
+            }
+        )
+    )
 
-    arc2_path.write_bytes(big.pack_to_memory({
-        "data/ini/weapon.ini": b"Damage=25",      # Overrides 01_ini.big
-        "art/textures/icon.dds": b"DDS_ICON_V1",
-    }))
+    arc2_path.write_bytes(
+        big.pack_to_memory(
+            {
+                "data/ini/weapon.ini": b"Damage=25",  # Overrides 01_ini.big
+                "art/textures/icon.dds": b"DDS_ICON_V1",
+            }
+        )
+    )
 
-    arc3_path.write_bytes(big.pack_to_memory({
-        "data/ini/weapon.ini": b"Damage=75",      # Overrides 02_patch.big
-        "art/textures/icon.dds": b"DDS_ICON_V2",  # Overrides 02_patch.big
-        "data/ini/spell.ini": b"Mana=100",        # New file
-    }))
+    arc3_path.write_bytes(
+        big.pack_to_memory(
+            {
+                "data/ini/weapon.ini": b"Damage=75",  # Overrides 02_patch.big
+                "art/textures/icon.dds": b"DDS_ICON_V2",  # Overrides 02_patch.big
+                "data/ini/spell.ini": b"Mana=100",  # New file
+            }
+        )
+    )
 
     print(f"Created 3 test archives inside '{workspace_dir.name}'.\n")
 
@@ -52,7 +66,9 @@ def main() -> None:
     print("\n=== Effective Virtual File Tree ===")
     effective_entries = overlay.get_entries()
     for item in effective_entries:
-        print(f"  * {item.name:<25} -> Winning Archive: {item.source_archive.name:<15} (overrides={item.override_count})")
+        print(
+            f"  * {item.name:<25} -> Winning Archive: {item.source_archive.name:<15} (overrides={item.override_count})"
+        )
 
     # Resolve specific file and read winning payload
     target_file = "data/ini/weapon.ini"
@@ -70,8 +86,12 @@ def main() -> None:
     # Force 01_ini.big to load AFTER 03_mod.big
     custom_overlay = big.load_overlay([arc3_path, arc1_path])
     custom_resolved = custom_overlay.resolve(target_file)
-    print(f"  Reverse order winning archive for '{target_file}': {custom_resolved.source_archive.name}")
-    print(f"  Reverse order content: {custom_overlay.read_entry(target_file).decode('utf-8')}")
+    print(
+        f"  Reverse order winning archive for '{target_file}': {custom_resolved.source_archive.name}"
+    )
+    print(
+        f"  Reverse order content: {custom_overlay.read_entry(target_file).decode('utf-8')}"
+    )
 
     # Clean up temporary directory
     shutil.rmtree(workspace_dir, ignore_errors=True)
