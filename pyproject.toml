@@ -75,6 +75,7 @@ sdist.exclude = [".github", "_prototype", "tools", "docs/lua-support.md"]
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "src"
+explicit_package_bases = true
 strict = true
 
 [tool.pytest.ini_options]
