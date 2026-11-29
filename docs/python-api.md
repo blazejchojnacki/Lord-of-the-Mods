@@ -47,7 +47,7 @@ except (BigFormatError, BigArchiveError) as err:
 ### `pack_to_memory(source, progress_callback: Callable[[ProgressReport], bool | None] | None = None) -> bytes`
 Packs a directory or an in-memory collection of paths and payloads into a contiguous BIG4 byte buffer without touching the disk.
 
-* **`source`**: A directory path `str | os.PathLike`, a `Mapping[str, Buffer]`, or an `Iterable[tuple[str, Buffer]]`.
+* **`source`**: A directory path `str | os.PathLike[str]`, a `Mapping[str, Buffer]`, or an `Iterable[tuple[str, Buffer]]`.
 * **`progress_callback`**: Optional callable receiving a `ProgressReport` instance. Returning `False` cancels the operation.
 * **Returns**: A `bytes` object representing the fully compliant archive.
 
@@ -159,10 +159,10 @@ except BigArchiveError as err:
 
 The `BigDiff` engine compares two archives structurally and byte-by-byte.
 
-### `diff(base: str | Path | BigArchive, target: str | Path | BigArchive, filter_pattern=None) -> BigDiffResult`
+### `diff(base_archive: str | os.PathLike[str] | BigArchive, target_archive: str | os.PathLike[str] | BigArchive, filter_pattern: str | None = None) -> BigDiffResult`
 Outputs a `BigDiffResult` categorizing files into `added`, `removed`, `modified`, and `unchanged`.
 
-### `create_patch(base, target, output_file, filter_pattern=None, progress_callback=None) -> None`
+### `create_patch(base_archive: str | os.PathLike[str] | BigArchive, target_archive: str | os.PathLike[str] | BigArchive, output_file: str | os.PathLike[str], filter_pattern: str | None = None, progress_callback: Callable[[ProgressReport], bool | None] | None = None) -> None`
 Automatically packs only the added and modified entries into a minimal, standalone patch archive. An in-memory variant (`create_patch_to_memory`) is also available.
 
 ---
@@ -171,8 +171,8 @@ Automatically packs only the added and modified entries into a minimal, standalo
 
 Simulates the SAGE engine's load-order to resolve the effective virtual file tree across multiple `.big` files.
 
-### `load_overlay(source: Path | Iterable[Path]) -> BigOverlay`
-`BigOverlay` exposes `resolve(entry_name: str)`, `read_entry(entry_name: str)`, and `stream_entry(entry_name: str, cb)` matching `BigArchive` semantics. It also supports context managers to release memory deterministically.
+### `load_overlay(source: str | os.PathLike[str] | Iterable[str | os.PathLike[str]]) -> BigOverlay`
+`BigOverlay` exposes `resolve(entry_name: str)`, `read_entry(entry_name: str)`, and `stream_entry(entry_name: str, chunk_callback)` matching `BigArchive` semantics. It also supports context managers to release memory deterministically.
 
 ```python
 from lotm.big import load_overlay
@@ -354,6 +354,23 @@ Session class supporting `with ArchiveEditor(source) as editor:` or explicit `.c
 * **`TransformResult`**: Dataclass holding `modified_entries`, `added_entries`, `removed_entries`, `output_bytes`, and `output_path`.
 * **`transform_archive(source, output_file=None, *, transforms=None, stages=None, filter_pattern=None, format_options=None, strict=False, patch_only=False, progress_callback=None) -> TransformResult`**: One-shot pipeline runner over a file path, `BigArchive`, or `BigOverlay`.
 
+---
+
+## `lotm.workspace` — Cross-File Indexing, Tracing & Diagnostics
+
+The `lotm.workspace` package indexes disk mod workspaces, `.big` archives, and `BigOverlay` load-order stacks once (zero-copy memory-mapped on disk, Buffer Protocol on archives) to support preprocessor graph queries, construct/`.str` usage tracing, and cross-file diagnostics.
+
+### `WorkspaceSource` & `WorkspaceEntry`
+* **`WorkspaceSource(source, *, virtual_root=None)`**: Read-only context-managed adapter accepting a disk directory, single `.big` file path, open `BigArchive`, open `BigOverlay`, or ordered sequence of `.big` paths (`WorkspaceInput`). Exposes `.entries`, `.virtual_root`, `.is_archive`, `.closed`, `.close()`, `.list_entries(extensions=..., filter_pattern="*")`, `.resolve_entry_path(target)`, `.read_bytes(entry)`, `.parse_ini(entry, *, strict=False)`, `.parse_str(entry, *, strict=False)`, and `.resolve_include(node, current_entry)` (delegating to `lotm.ini.validate_include` on disk and enforcing equivalent virtual-chroot rules on archives).
+* **`WorkspaceEntry`**: Immutable file descriptor exposing `key`, `path`, `extension`, `disk_path`, `source_archive`, and `override_count`.
+
+### Preprocessor Indexing (`PreprocessorIndex`)
+* **`index_preprocessor(source, *, virtual_root=None, strict=False, filter_pattern="*") -> PreprocessorIndex`**: Parses matching `.ini` and `.inc` files once into a handle-free index exposing `.entries`, `.documents`, `.includes` (`IncludeReference`), `.defines` (`DefineDefinition`), and `.parse_errors` (`FileIndexError`).
+* **`PreprocessorIndex.find_include_references(target_inc, *, transitive=False) -> list[IncludeReference]`** and **`get_includes_for(source_file, *, transitive=False) -> list[IncludeReference]`**: Cycle-safe reverse and forward `#include` dependency queries.
+* **`PreprocessorIndex.get_unresolved_includes() -> list[IncludeReference]`**: Returns missing or virtual-root-escaping `#include` directives (`IncludeStatus`).
+* **`PreprocessorIndex.find_define_definitions(symbol, *, case_sensitive=False) -> list[DefineDefinition]`** and **`find_define_references(symbol, *, case_sensitive=False, include_scripts=True) -> list[DefineReference]`**: Whole-token `#define` declaration and usage lookups across statements, block headers, `#define` RHS values, and scripts (ignoring comments and quoted strings).
+* One-shot convenience helpers: **`find_include_references(...)`** and **`find_define_references(...)`**.
+
 ### `WorkspaceIndex` & `index_workspace`
 * **`index_workspace(source, *, virtual_root=None, strict=False, filter_pattern="*") -> WorkspaceIndex`**: Parses all matching `.ini`, `.inc`, and `.str` files once via `WorkspaceSource` into a reusable handle-free index exposing `.entries`, `.preprocessor`, `.ini_documents`, `.str_documents`, `.constructs`, `.str_definitions`, `.parse_errors`, and `.known_str_categories`.
 * **`WorkspaceIndex.get_entry(key) -> WorkspaceEntry | None`**: Looks up a `WorkspaceEntry` by normalized path key.
@@ -379,10 +396,6 @@ name_trace = trace_str_usage(ws_idx, "OBJECT:GondorAragorn")
 for ref in name_trace.references:
     print(f"{ref.source_entry.path} [{ref.context}]: {ref.text}")
 ```
-
----
-
-## lotm.workspace
 
 ### Workspace Diagnostics (`analyze_workspace`)
 * **`analyze_workspace(source_or_index, *, orphan_construct_classes=None, exclude_construct_classes=(), reference_properties=None, include_scripts=True, virtual_root=None, strict=False, filter_pattern="*") -> WorkspaceDiagnosticReport`**: Runs cross-file orphan, missing-reference, patch-aware duplicate, and overlay shadowing diagnostics over a pre-built `WorkspaceIndex` or any `WorkspaceSource` input.
