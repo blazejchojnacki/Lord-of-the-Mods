@@ -65,11 +65,11 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-_TOOLS_DIR = str(Path(__file__).resolve().parent)
-if _TOOLS_DIR not in sys.path:
-    sys.path.insert(0, _TOOLS_DIR)
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
-from schema_suite import (  # noqa: E402
+from tools.schema_suite import (
     DEFAULT_SCHEMA_HEADER,
     analyze_candidate_schema,
     evaluate_candidate_schema,

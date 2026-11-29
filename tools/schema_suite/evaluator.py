@@ -203,9 +203,13 @@ def _find_comment_start(raw_line: str) -> int:
         elif not in_quotes:
             if ch == ";":
                 return i
-            if ch == "/" and i + 1 < n and raw_line[i + 1] == "/":
-                if i == 0 or raw_line[i - 1] != ":":
-                    return i
+            if (
+                ch == "/"
+                and i + 1 < n
+                and raw_line[i + 1] == "/"
+                and (i == 0 or raw_line[i - 1] != ":")
+            ):
+                return i
         i += 1
     return -1
 
@@ -456,7 +460,11 @@ def load_baseline_corpus(
 
     iterator = root.rglob("*") if recursive else root.glob("*")
     paths = sorted(
-        (p for p in iterator if p.is_file() and p.suffix.lower() in _INI_INC_EXTENSIONS),
+        (
+            p
+            for p in iterator
+            if p.is_file() and p.suffix.lower() in _INI_INC_EXTENSIONS
+        ),
         key=lambda p: str(p).lower(),
     )
 

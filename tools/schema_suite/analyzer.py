@@ -211,9 +211,9 @@ def analyze_candidate_schema(candidate: CandidateSchema) -> StaticSchemaReport:
 
     for group in candidate.groups:
         group_reports.append(_analyze_single_group(group))
-        for lvl_idx, level in enumerate(group.raw_levels):
+        for lvl_idx, raw_level in enumerate(group.raw_levels):
             logical_depth = group.compiled.mandatory_depth_of(lvl_idx)
-            for raw_delim in level:
+            for raw_delim in raw_level:
                 kind_tag, key_ci, expects_eq = _canonical_key(raw_delim)
                 dedup_key = (kind_tag, key_ci)
                 if dedup_key not in cand_inventory:

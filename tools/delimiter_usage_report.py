@@ -44,9 +44,7 @@ _GROUP_LEVEL_ARRAY_RE = re.compile(
     r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
     re.DOTALL,
 )
-_OPTIONAL_LEVEL_RE = re.compile(
-    r"\{\s*(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*,\s*true\s*\}"
-)
+_OPTIONAL_LEVEL_RE = re.compile(r"\{\s*(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*,\s*true\s*\}")
 _BUILTIN_GROUPS_ARRAY_RE = re.compile(
     r"inline\s+constexpr\s+auto\s+BUILTIN_INI_DELIMITER_GROUPS\s*=\s*"
     r"std::to_array<SchemaGroup>\s*\(\s*\{(.*?)\}\s*\)\s*;",
@@ -210,12 +208,24 @@ class DelimiterStats:
         return {
             "delimiter": self.delimiter,
             "source_kind": self.source_kind,
-            "schema_category": self.schema_location.label if self.schema_location else "UNMAPPED",
-            "schema_group": self.schema_location.group_idx if self.schema_location else None,
-            "schema_group_name": self.schema_location.group_name if self.schema_location else "",
-            "schema_group_title": self.schema_location.group_title if self.schema_location else "",
-            "schema_level": self.schema_location.level_idx if self.schema_location else None,
-            "is_optional_level": self.schema_location.is_optional if self.schema_location else False,
+            "schema_category": (
+                self.schema_location.label if self.schema_location else "UNMAPPED"
+            ),
+            "schema_group": (
+                self.schema_location.group_idx if self.schema_location else None
+            ),
+            "schema_group_name": (
+                self.schema_location.group_name if self.schema_location else ""
+            ),
+            "schema_group_title": (
+                self.schema_location.group_title if self.schema_location else ""
+            ),
+            "schema_level": (
+                self.schema_location.level_idx if self.schema_location else None
+            ),
+            "is_optional_level": (
+                self.schema_location.is_optional if self.schema_location else False
+            ),
             "total_count": self.total_count,
             "variants": formatted_variants,
         }
@@ -342,8 +352,7 @@ def _build_schema_catalog_from_header(
 
     group_descriptions = _extract_group_descriptions(raw_hpp)
     optional_pairs = {
-        (m.group(1), int(m.group(2)))
-        for m in _OPTIONAL_LEVEL_RE.finditer(cleaned_hpp)
+        (m.group(1), int(m.group(2))) for m in _OPTIONAL_LEVEL_RE.finditer(cleaned_hpp)
     }
 
     levels_by_name: dict[str, dict[int, list[str]]] = {}
@@ -496,7 +505,9 @@ def _pick_preferred_location(
 
 def _extract_class_delimiter_and_equals(block: ConstructLevel) -> tuple[str, bool]:
     """Extract the case-preserved `ConstructClass` delimiter name and `=` presence."""
-    raw_text = block._class.strip() if block._class.strip() else block.canonical_class.strip()
+    raw_text = (
+        block._class.strip() if block._class.strip() else block.canonical_class.strip()
+    )
     norm = _normalize_equals_spacing(raw_text)
     if not norm:
         return "", False
@@ -565,7 +576,10 @@ def _canonical_delimiter_and_equals(
     if class_candidates:
         if preferred_group_idx is not None:
             for loc in class_candidates:
-                if loc.group_idx == preferred_group_idx and loc.level_idx == schema_level:
+                if (
+                    loc.group_idx == preferred_group_idx
+                    and loc.level_idx == schema_level
+                ):
                     return base_delim, class_has_equals, loc
         for loc in class_candidates:
             if loc.level_idx == schema_level:
@@ -646,8 +660,7 @@ def _collect_ini_or_inc_hits(
     file_errors: list[str],
 ) -> None:
     """Walk a parsed `.ini` or `.inc` AST using `DelimiterGroup` optional-level fallthrough."""
-    for err in doc.errors:
-        file_errors.append(err)
+    file_errors.extend(doc.errors)
 
     base_level = max(0, doc.start_level)
     doc_groups = list(doc.delimiters)
@@ -698,9 +711,7 @@ def _collect_ini_or_inc_hits(
                     matched = _match_block_in_group_with_fallthrough(
                         item, block_group, schema_idx
                     )
-                    matched_schema_idx = (
-                        matched if matched is not None else schema_idx
-                    )
+                    matched_schema_idx = matched if matched is not None else schema_idx
                 else:
                     matched_schema_idx = schema_idx
 
@@ -759,8 +770,7 @@ def _collect_str_hits(
     file_errors: list[str],
 ) -> None:
     """Collect `.str` localization category delimiters (`StrEntry.category`)."""
-    for err in doc.errors:
-        file_errors.append(err)
+    file_errors.extend(doc.errors)
 
     for entry in doc.entries:
         if not isinstance(entry, StrEntry):
@@ -951,8 +961,12 @@ def analyze_corpus(
             "by_extension": dict(sorted(ext_counts.items())),
             "unique_delimiters": len(sorted_delims),
             "files_with_errors": sum(1 for r in file_records if r["errors"]),
-            "unused_ini_delimiters": len(unused_ini) if unused_ini is not None else None,
-            "unused_str_delimiters": len(unused_str) if unused_str is not None else None,
+            "unused_ini_delimiters": (
+                len(unused_ini) if unused_ini is not None else None
+            ),
+            "unused_str_delimiters": (
+                len(unused_str) if unused_str is not None else None
+            ),
             "schema_extension_mismatch": not extension_in_sync,
         },
         "unused_delimiters": {
@@ -1068,7 +1082,9 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
                 lines.append("")
             else:
                 lines.append(f"#### INI/INC ({len(unused_ini)} unused)")
-                grouped_unused: dict[tuple[int, str, int, bool], list[str]] = defaultdict(list)
+                grouped_unused: dict[tuple[int, str, int, bool], list[str]] = (
+                    defaultdict(list)
+                )
                 for entry in unused_ini:
                     g_key = (
                         int(entry["schema_group"]),
@@ -1100,9 +1116,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
                 lines.append("")
             else:
                 lines.append(f"#### STR ({len(unused_str)} unused)")
-                lines.append(
-                    "- " + ", ".join(f"`{d}`" for d in unused_str)
-                )
+                lines.append("- " + ", ".join(f"`{d}`" for d in unused_str))
                 lines.append("")
         else:
             lines.append(
@@ -1151,7 +1165,9 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
             v = variants[var_key]
             level_label = v.get("level", "L0")
             has_eq = bool(v.get("has_equals", False))
-            display_label = v.get("display_label") or _format_variant_display(name, has_eq)
+            display_label = v.get("display_label") or _format_variant_display(
+                name, has_eq
+            )
             count = v["count"]
             exceeded = v.get("distinct_file_cap_exceeded", False)
             sample_files = v.get("sample_files", [])
