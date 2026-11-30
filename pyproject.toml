@@ -83,5 +83,5 @@ addopts = "--doctest-modules"
 testpaths = ["tests/python"]
 
 [tool.ruff.lint]
-# Keep explicit TypeAlias annotations for consistent typing across runtime modules and _core.pyi stubs.
+# Keep explicit TypeAlias annotations for consistent typing across runtime modules and _core/*.pyi stubs.
 ignore = ["UP040"]

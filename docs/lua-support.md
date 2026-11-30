@@ -65,7 +65,7 @@ Putting lexing, structural validation, and configurable formatting into a single
   * `src/bindings/bind_lua.cpp`: register `lotm._core.lua` submodule, `LuaScriptWarning` (`UserWarning` subclass), `LuaFormatOptions`, `LuaDiagnostic`, `format_lua`, `validate_lua`, and helper `emit_lua_warnings(...)` using `PyErr_WarnEx`.
   * `src/bindings/bind_ini.cpp`: bind `format_scripts` and `lua_options` on `ini.FormatOptions`, re-export `LuaScriptWarning` on `_core.ini`, collect `warnings_out` while GIL is released in `.print()`, and emit warnings once the GIL is reacquired.
   * `src/bindings/CMakeLists.txt`: add `bind_lua.cpp` and link `lotm_lua`.
-  * `src/lotm/_core.pyi`: add `class lua:` stubs and updated `ini.FormatOptions` / `ini.LuaScriptWarning` declarations.
+  * `src/lotm/_core/`: add `lua.pyi`, export `lua` in `__init__.pyi`, and update `ini.pyi` with `FormatOptions` / `LuaScriptWarning` declarations.
 * **Python packages & CLI:**
   * `src/lotm/lua/__init__.py`, `src/lotm/lua/formatter.py`, `src/lotm/lua/diagnostics.py`, `src/lotm/lua/cli.py`
   * `src/lotm/__init__.py`: export `lua` in `__all__`.
@@ -157,7 +157,7 @@ Before enabling opt-in Lua formatting:
 ### Phase 3 — Python Bindings (`_core.lua`, `_core.ini`), High-Level API, and CLI
 1. Add `src/bindings/bind_lua.cpp` exporting `LuaScriptWarning`, `LuaFormatOptions`, `LuaDiagnostic`, `format_lua`, and `validate_lua`.
 2. Update `src/bindings/bind_ini.cpp` to bind `format_scripts` / `lua_options`, re-export `LuaScriptWarning`, and emit warnings via `PyErr_WarnEx` after GIL reacquisition.
-3. Update `src/lotm/_core.pyi` (strict Mypy validation).
+3. Add `src/lotm/_core/lua.pyi` and update `src/lotm/_core/__init__.pyi` and `src/lotm/_core/ini.pyi` (strict Mypy validation).
 4. Create `src/lotm/lua/` (`__init__.py`, `formatter.py`, `diagnostics.py`, `cli.py`) and register `lotm lua` in `src/lotm/cli.py`.
 5. Update `src/lotm/ini/` (`__init__.py`, `formatter.py`, `cli.py`) to expose `LuaScriptWarning`, `format_scripts`, `lua_options`, `--format-scripts`, and include `--format-scripts` in `--canonical`.
 

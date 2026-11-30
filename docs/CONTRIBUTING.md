@@ -111,7 +111,7 @@ start .\coverage_cpp\index.html
 
 ## 4. Validating Type Stubs & Strict Typing (Mypy)
 
-Type stubs for the native C++ extension (`src/lotm/_core.pyi`) are maintained directly in the repository to provide precise IDE autocomplete and strict typing. Validate the package, stubs, test suite, example scripts, and developer tools with Mypy (matching CI):
+Type stubs for the native C++ extension (`src/lotm/_core/__init__.pyi`, `big.pyi`, `ini.pyi`) are maintained directly in the repository to provide precise IDE autocomplete and strict typing. Validate the package, stubs, test suite, example scripts, and developer tools with Mypy (matching CI):
 
 ```cmd
 python -m mypy src/lotm tests examples tools
