@@ -175,6 +175,8 @@ Type aliases exported by `lotm.ini`:
 
 All container nodes (`ConstructFile`, `ConstructLevel`, `StrDocument`, `StrEntry`) implement `len()`, indexing (`node[i]`), item assignment (`node[i] = ...`), iteration (`for child in node:`), `.append(child)`, and `==`. Indexing and iteration return live internal references (`nb::rv_policy::reference_internal`) backed by `StableVector` storage so Python references stay valid across mutations and re-parses.
 
+> **Memory & Reuse Guidance (`StableVector`):** To guarantee pointer stability for live Python references, replaced, removed, or cleared nodes (from item assignment, `.items = ...`, `remove_value()`, `remove_block()`, `remove_entry()`, or repeated `.construct()` calls) are retained internally in `StableVector::retired_` until the owning container (`ConstructFile`, `ConstructLevel`, `StrDocument`, or `StrEntry`) is garbage-collected. Avoid reusing a single long-lived `ConstructFile` or `StrDocument` instance to repeatedly re-parse or churn many files in a loop; construct a fresh document per file so retired nodes are reclaimed when each document goes out of scope.
+
 ### `ConstructFile` & `ConstructLevel` Query / Mutation Methods
 * **`find_block(block_class, name=None, identifier=None, *, recursive=False) -> ConstructLevel | None`**: Returns the first matching child or descendant block.
 * **`find_all(block_class, name=None, identifier=None, *, recursive=False) -> list[ConstructLevel]`**: Returns all matching blocks.
