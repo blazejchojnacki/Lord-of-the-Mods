@@ -28,7 +28,13 @@ from lotm.ini import (
     StatementNode,
 )
 
-from .sources import IncludeStatus, WorkspaceEntry, WorkspaceInput, WorkspaceSource
+from .sources import (
+    IncludeStatus,
+    WorkspaceEntry,
+    WorkspaceInput,
+    WorkspaceSource,
+    _normalize_virtual_key,
+)
 
 DefineRefContext: TypeAlias = Literal[
     "statement", "block_header", "define_value", "script"
@@ -528,7 +534,7 @@ class PreprocessorIndex:
     def _resolve_target_key(self, target: str | os.PathLike[str]) -> str | None:
         """Resolve a user-provided file path into its normalized entry key."""
         raw = os.fspath(target)
-        norm_key = raw.replace("\\", "/").lstrip("/").lower()
+        norm_key = _normalize_virtual_key(raw)
         if norm_key in self._entries_by_key or norm_key in self._includes_by_target:
             return norm_key
 

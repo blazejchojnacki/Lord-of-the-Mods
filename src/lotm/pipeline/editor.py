@@ -21,7 +21,7 @@ from typing import Self, TypeAlias
 
 from lotm._core import big as _big
 from lotm.big import pack_to_memory
-from lotm.big._paths import _to_big_path
+from lotm.big._paths import _normalize_entry_path, _to_big_path
 from lotm.ini import ConstructFile, FormatOptions, StrDocument, parse_ini, parse_str
 
 from .stages import EntryStage
@@ -58,16 +58,13 @@ class TransformResult:
     output_path: Path | None = None
 
 
-def _normalize_key(entry_name: str) -> str:
-    """Normalize a virtual archive entry path for case-insensitive lookups."""
-    return entry_name.replace("\\", "/").lower()
-
-
 def _matches_glob(entry_name: str, pattern: str | None) -> bool:
     """Match an entry path case-insensitively against a glob pattern."""
     if not pattern or pattern == "*":
         return True
-    return fnmatch.fnmatchcase(_normalize_key(entry_name), _normalize_key(pattern))
+    return fnmatch.fnmatchcase(
+        _normalize_entry_path(entry_name), _normalize_entry_path(pattern)
+    )
 
 
 def _write_atomic_bytes(output_file: str | os.PathLike[str], data: bytes) -> Path:
@@ -139,7 +136,7 @@ class ArchiveEditor:
             self._source_handle = opened
 
         for entry in self._source_handle.get_entries():
-            key = _normalize_key(entry.name)
+            key = _normalize_entry_path(entry.name)
             self._base_entries_by_key[key] = (entry.name, int(entry.size))
 
     @property
@@ -219,7 +216,7 @@ class ArchiveEditor:
         mutable `ConstructFile` instance until committed.
         """
         self._ensure_open()
-        key = _normalize_key(entry_name)
+        key = _normalize_entry_path(entry_name)
         if key in self._ini_asts:
             return self._ini_asts[key][1]
 
@@ -242,7 +239,7 @@ class ArchiveEditor:
         mutable `StrDocument` instance until committed.
         """
         self._ensure_open()
-        key = _normalize_key(entry_name)
+        key = _normalize_entry_path(entry_name)
         if key in self._str_asts:
             return self._str_asts[key][1]
 
@@ -268,7 +265,7 @@ class ArchiveEditor:
         """Open a `.ini`/`.inc` entry AST, run `mutator(doc)` in-place, and record format options."""
         doc = self.open_ini(entry_name, strict=strict)
         mutator(doc)
-        key = _normalize_key(entry_name)
+        key = _normalize_entry_path(entry_name)
         canon_name, _, prev_opts = self._ini_asts[key]
         chosen_opts = format_options if format_options is not None else prev_opts
         self._ini_asts[key] = (canon_name, doc, chosen_opts)
@@ -285,7 +282,7 @@ class ArchiveEditor:
         """Open a `.str` entry AST, run `mutator(doc)` in-place, and record format options."""
         doc = self.open_str(entry_name, strict=strict)
         mutator(doc)
-        key = _normalize_key(entry_name)
+        key = _normalize_entry_path(entry_name)
         canon_name, _, prev_opts = self._str_asts[key]
         chosen_opts = format_options if format_options is not None else prev_opts
         self._str_asts[key] = (canon_name, doc, chosen_opts)
@@ -344,7 +341,7 @@ class ArchiveEditor:
         if not entry_name:
             raise ValueError("Entry path cannot be empty.")
         canon_name = _to_big_path(entry_name)
-        key = _normalize_key(canon_name)
+        key = _normalize_entry_path(canon_name)
         self._ini_asts.pop(key, None)
         self._str_asts.pop(key, None)
         self._removed_keys.discard(key)
@@ -353,7 +350,7 @@ class ArchiveEditor:
     def remove(self, entry_name: str) -> bool:
         """Mark `entry_name` as removed from the staged output."""
         self._ensure_open()
-        key = _normalize_key(entry_name)
+        key = _normalize_entry_path(entry_name)
         existed = (
             key in self._base_entries_by_key
             or key in self._ini_asts
@@ -442,11 +439,13 @@ class ArchiveEditor:
     ) -> bytes:
         """Serialize the full merged archive (unchanged base entries + staged edits/additions) into memory."""
         staged_pairs, _, _, _ = self._collect_staged_payloads()
-        staged_map = {_normalize_key(name): (name, buf) for name, buf in staged_pairs}
+        staged_map = {
+            _normalize_entry_path(name): (name, buf) for name, buf in staged_pairs
+        }
 
         merged: list[tuple[str, bytes]] = []
         for entry in self._source_handle.get_entries():
-            key = _normalize_key(entry.name)
+            key = _normalize_entry_path(entry.name)
             if key in self._removed_keys:
                 continue
             if key in staged_map:

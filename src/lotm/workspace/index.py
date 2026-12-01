@@ -30,7 +30,12 @@ from .preprocessor import (
     PreprocessorIndex,
     _format_block_label,
 )
-from .sources import WorkspaceEntry, WorkspaceInput, WorkspaceSource
+from .sources import (
+    WorkspaceEntry,
+    WorkspaceInput,
+    WorkspaceSource,
+    _normalize_virtual_key,
+)
 
 
 @dataclass(frozen=True)
@@ -326,7 +331,7 @@ class WorkspaceIndex:
 
     def get_entry(self, key: str) -> WorkspaceEntry | None:
         """Return the ``WorkspaceEntry`` for normalized `key`, or ``None`` if absent."""
-        return self._entries_by_key.get(key.replace("\\", "/").lstrip("/").lower())
+        return self._entries_by_key.get(_normalize_virtual_key(key))
 
     def find_construct_definitions(
         self,
