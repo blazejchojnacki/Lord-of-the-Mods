@@ -1,7 +1,7 @@
 # Lord-of-the-Mods
 # `lotm.pipeline` — Zero-Copy Archive-to-AST Pipeline API
 
-[← Back to Python API Reference](../python-api.md) | [`lotm.big`](big.md) | [`lotm.ini`](ini.md)
+[← Back to Python API Reference](../python-api.md) | [`lotm.big`](big.md) | [`lotm.ini`](ini.md) | [`lotm.workspace`](workspace.md)
 
 The `lotm.pipeline` package bridges `lotm.big` and `lotm.ini` so `.ini`, `.inc`, and `.str` entries can be parsed zero-copy from a `BigArchive` or `BigOverlay`, mutated or formatted in AST form, and repacked into memory, disk, or standalone delta patch `.big` archives.
 

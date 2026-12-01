@@ -8,7 +8,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 Usage Workflow
 --------------
-1. Export the current built-in C++ schema (`include/ini/schema.hpp` into an editable, commentable Python file:
+1. Export the current built-in C++ schema (`include/ini/schema.hpp`) into an editable, commentable Python file:
 
        python tools/test_schema_candidate.py --export-schema candidate_schema.py
 

@@ -56,42 +56,41 @@ def main() -> None:
 
     # Mount directory simulating SAGE alphabetical load order
     print("=== Mounting Directory Load Order ===")
-    overlay = big.load_overlay(workspace_dir)
-
-    print("Mounted archives in effective execution order:")
-    for path in overlay.mounted_archives:
-        print(f"  [{path.name}]")
-
-    # Inspect effective virtual file tree and override counts
-    print("\n=== Effective Virtual File Tree ===")
-    effective_entries = overlay.get_entries()
-    for item in effective_entries:
-        print(
-            f"  * {item.name:<25} -> Winning Archive: {item.source_archive.name:<15} (overrides={item.override_count})"
-        )
-
-    # Resolve specific file and read winning payload
     target_file = "data/ini/weapon.ini"
-    resolved = overlay.resolve(target_file)
-    print(f"\nResolving '{target_file}':")
-    print(f"  Source Archive : {resolved.source_archive.name}")
-    print(f"  Times Overridden: {resolved.override_count}")
-    print(f"  Resolved Size  : {resolved.size} bytes")
+    with big.load_overlay(workspace_dir) as overlay:
+        print("Mounted archives in effective execution order:")
+        for path in overlay.mounted_archives:
+            print(f"  [{path.name}]")
 
-    payload = overlay.read_entry(target_file)
-    print(f"  Winning Content : {payload.decode('utf-8')}")
+        # Inspect effective virtual file tree and override counts
+        print("\n=== Effective Virtual File Tree ===")
+        effective_entries = overlay.get_entries()
+        for item in effective_entries:
+            print(
+                f"  * {item.name:<25} -> Winning Archive: {item.source_archive.name:<15} (overrides={item.override_count})"
+            )
+
+        # Resolve specific file and read winning payload
+        resolved = overlay.resolve(target_file)
+        print(f"\nResolving '{target_file}':")
+        print(f"  Source Archive : {resolved.source_archive.name}")
+        print(f"  Times Overridden: {resolved.override_count}")
+        print(f"  Resolved Size  : {resolved.size} bytes")
+
+        payload = overlay.read_entry(target_file)
+        print(f"  Winning Content : {payload.decode('utf-8')}")
 
     # Mount using custom/explicit sequence order
     print("=== Custom Explicit Load Order ===")
     # Force 01_ini.big to load AFTER 03_mod.big
-    custom_overlay = big.load_overlay([arc3_path, arc1_path])
-    custom_resolved = custom_overlay.resolve(target_file)
-    print(
-        f"  Reverse order winning archive for '{target_file}': {custom_resolved.source_archive.name}"
-    )
-    print(
-        f"  Reverse order content: {custom_overlay.read_entry(target_file).decode('utf-8')}"
-    )
+    with big.load_overlay([arc3_path, arc1_path]) as custom_overlay:
+        custom_resolved = custom_overlay.resolve(target_file)
+        print(
+            f"  Reverse order winning archive for '{target_file}': {custom_resolved.source_archive.name}"
+        )
+        print(
+            f"  Reverse order content: {custom_overlay.read_entry(target_file).decode('utf-8')}"
+        )
 
     # Clean up temporary directory
     shutil.rmtree(workspace_dir, ignore_errors=True)
