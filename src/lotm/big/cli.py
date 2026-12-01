@@ -270,16 +270,16 @@ def _handle_overlay(args: argparse.Namespace) -> int:
         if len(args.sources) == 1 and args.sources[0].is_dir()
         else args.sources
     )
-    overlay = load_overlay(target_source)
-    entries = overlay.get_entries(args.filter or "")
-    print(
-        f"Resolved {len(entries)} effective entries across {len(overlay.mounted_archives)} archives"
-    )
-    if args.verbose:
-        for item in entries:
-            print(
-                f"{item.name} -> {item.source_archive.name} (overrides={item.override_count})"
-            )
+    with load_overlay(target_source) as overlay:
+        entries = overlay.get_entries(args.filter or "")
+        print(
+            f"Resolved {len(entries)} effective entries across {len(overlay.mounted_archives)} archives"
+        )
+        if args.verbose:
+            for item in entries:
+                print(
+                    f"{item.name} -> {item.source_archive.name} (overrides={item.override_count})"
+                )
     return EXIT_SUCCESS
 
 

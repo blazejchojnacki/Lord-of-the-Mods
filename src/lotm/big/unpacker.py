@@ -76,21 +76,21 @@ def unpack(
             f"Target output directory '{dest_path}' does not exist."
         )
 
-    archive = big.BigArchive(archive_path)
+    with big.BigArchive(archive_path) as archive:
+        # Inspect parsed entries via bindings
+        entries = archive.get_entries(pattern)
+        logger.info("Loaded %d entries from %s", len(entries), archive_path.name)
 
-    # Inspect parsed entries via bindings
-    entries = archive.get_entries(pattern)
-    logger.info("Loaded %d entries from %s", len(entries), archive_path.name)
+        on_progress = _make_progress_callback(logger, "Extracted", progress_callback)
 
-    on_progress = _make_progress_callback(logger, "Extracted", progress_callback)
+        # Extract all indexed files to the destination folder
+        archive.extract_all(
+            dest_path,
+            progress_callback=on_progress,
+            filter_pattern=pattern,
+            create_directories=create_directories,
+        )
 
-    # Extract all indexed files to the destination folder
-    archive.extract_all(
-        dest_path,
-        progress_callback=on_progress,
-        filter_pattern=pattern,
-        create_directories=create_directories,
-    )
     logger.info("Finished extracting into: %s", dest_path.resolve())
 
     return entries
