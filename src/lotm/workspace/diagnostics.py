@@ -907,7 +907,7 @@ def analyze_workspace(
     }
     orphan_includes = tuple(
         entry
-        for entry in index.entries
+        for entry in index.scoped_entries
         if entry.extension == ".inc" and entry.key not in included_target_keys
     )
 
@@ -969,7 +969,7 @@ def analyze_workspace(
             winning_archive=entry.source_archive,
             override_count=entry.override_count,
         )
-        for entry in index.entries
+        for entry in index.scoped_entries
         if entry.override_count > 0
     )
 
