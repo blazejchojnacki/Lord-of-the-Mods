@@ -12,6 +12,7 @@ from lotm._core import big
 BigArchive = big.BigArchive
 BigPacker = big.BigPacker
 BigEntry = big.BigEntry
+BigOverwriteEntry = big.BigOverwriteEntry
 ProgressReport = big.ProgressReport
 BigDiff = big.BigDiff
 BigDiffResult = big.BigDiffResult
@@ -24,7 +25,7 @@ BigSecurityError = big.BigSecurityError
 from .differ import create_patch, create_patch_to_memory, diff
 from .overlay import load_overlay
 from .packer import pack, pack_to_memory
-from .unpacker import unpack
+from .unpacker import find_overwrites, unpack
 
 __all__ = [
     "BigArchive",
@@ -35,12 +36,14 @@ __all__ = [
     "BigFormatError",
     "BigOverlay",
     "BigOverlayEntry",
+    "BigOverwriteEntry",
     "BigPacker",
     "BigSecurityError",
     "ProgressReport",
     "create_patch",
     "create_patch_to_memory",
     "diff",
+    "find_overwrites",
     "load_overlay",
     "pack",
     "pack_to_memory",
