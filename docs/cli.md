@@ -8,7 +8,7 @@
 | Command | Action |
 |---|---|
 | `lotm big pack <source_dir> [-o <out.big>]` | Pack a directory into a BIG4 archive |
-| `lotm big unpack <archive> [-o <out_dir>] [-f <pattern>]` | Extract an archive into a target directory |
+| `lotm big unpack <archive> [-o <out_dir>] [-f <pattern>] [--safe]` | Extract an archive into a target directory |
 | `lotm big diff <base.big> <target.big> [-o <patch.big>]` | Compare two archives and generate a delta patch |
 | `lotm big overlay <archive1> <archive2> ...` | Emulate SAGE load-order and preview virtual file tree |
 | `lotm ini scan <target> [-o <report>] [--strict]` | Scan `.ini`, `.inc`, and `.str` files for structural errors |
@@ -46,7 +46,8 @@ lotm big unpack "my_mod.big" -o "workspace_dump" -f "data/ini/*.ini"
 * `archive`: Path to the source `.big` file (Positional, Required).
 * `-o`, `--output`: Target extraction directory (Default: `./extracted_files`).
 * `-f`, `--filter`: Optional glob pattern (`*`, `?`) to selectively extract matching files.
-* `-v`, `--verbose`: Enable detailed extraction telemetry on stdout.
+* `--safe`: Stage extracted files into a hidden same-volume directory and commit transactionally with rollback on cancellation or I/O error.
+* `-v`, `--verbose`: Enable detailed extraction telemetry and list existing overwrite collisions before extracting.
 
 ---
 

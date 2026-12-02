@@ -7,8 +7,8 @@ The `lotm.big` package provides native C++20 packing, extraction, in-memory asse
 
 ## Public Exports & Exceptions
 
-* **Functions:** `pack`, `pack_to_memory`, `unpack`, `diff`, `create_patch`, `create_patch_to_memory`, `load_overlay`
-* **Native Classes:** `BigArchive`, `BigEntry`, `BigPacker`, `BigDiff`, `BigDiffResult`, `BigOverlay`, `BigOverlayEntry`, `ProgressReport`
+* **Functions:** `pack`, `pack_to_memory`, `unpack`, `find_overwrites`, `diff`, `create_patch`, `create_patch_to_memory`, `load_overlay`
+* **Native Classes:** `BigArchive`, `BigEntry`, `BigOverwriteEntry`, `BigPacker`, `BigDiff`, `BigDiffResult`, `BigOverlay`, `BigOverlayEntry`, `ProgressReport`
 * **Exceptions:** `BigArchiveError` (`RuntimeError`), `BigFormatError(BigArchiveError)`, `BigSecurityError(BigArchiveError)`
 
 ---
@@ -86,7 +86,7 @@ archive_bytes = pack_to_memory(virtual_mod)
 
 ## Unpacking Archives
 
-### `unpack(big_path, output_dir, filter_pattern=None, progress_callback=None, create_directories=True) -> list[BigEntry]`
+### `unpack(big_path, output_dir, filter_pattern=None, progress_callback=None, create_directories=True, safe_mode=False) -> list[BigEntry]`
 ```python
 def unpack(
     big_path: str | os.PathLike[str],
@@ -94,6 +94,7 @@ def unpack(
     filter_pattern: str | None = None,
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     create_directories: bool = True,
+    safe_mode: bool = False,
 ) -> list[BigEntry]
 ```
 Extracts entries from a BIG4 archive into `output_dir` after pre-flight bounds, Zip-Slip, symlink, NTFS device/ADS, and 20x Zip-Bomb amplification validation.
@@ -103,8 +104,9 @@ Extracts entries from a BIG4 archive into `output_dir` after pre-flight bounds, 
 * **`filter_pattern`**: Optional case-insensitive glob pattern (e.g., `"data/ini/*.ini"`) supporting `*` and `?`.
 * **`progress_callback`**: Optional telemetry/cancellation callback.
 * **`create_directories`**: Automatically creates `output_dir` when `True`; raises `FileNotFoundError` when `False` and `output_dir` is missing.
+* **`safe_mode`**: When `True`, stages all extracted files into a hidden same-volume temporary directory (`.lotm_stg_*`) and commits them transactionally with backup-and-rollback on cancellation or mid-commit I/O errors. Leaves `output_dir` untouched on failure (requires temporary free disk space on the target volume equal to the extracted batch size).
 * **Returns**: `list[BigEntry]` metadata records for the extracted entries.
-* **Raises**: `FileNotFoundError`, `BigFormatError`, `BigSecurityError`, `BigArchiveError`.
+* **Raises**: `FileNotFoundError`, `ValueError`, `BigFormatError`, `BigSecurityError`, `BigArchiveError`.
 
 ```python
 from pathlib import Path
@@ -119,9 +121,29 @@ except BigFormatError as err:
     print(f"Corrupted BIG4 archive: {err}")
 ```
 
+### `find_overwrites(big_archive, output_dir, filter_pattern=None) -> list[BigOverwriteEntry]`
+```python
+def find_overwrites(
+    big_archive: str | os.PathLike[str] | BigArchive,
+    output_dir: str | os.PathLike[str],
+    filter_pattern: str | None = None,
+) -> list[BigOverwriteEntry]
+```
+Scans `output_dir` for existing files or directories that would collide with incoming archive entries, running the same glob filtering and path-security validation as `unpack()`. Returns `[]` if `output_dir` does not yet exist.
+
+```python
+from lotm.big import find_overwrites, unpack
+
+collisions = find_overwrites("downloaded_mod.big", "extracted/", filter_pattern="*.ini")
+for ow in collisions:
+    print(f"{ow.name}: {ow.existing_size} B -> {ow.size} B (dir={ow.is_directory})")
+
+unpack("downloaded_mod.big", "extracted/", filter_pattern="*.ini", safe_mode=True)
+```
+
 ---
 
-## `BigArchive`, `BigEntry` & `BigPacker`
+## `BigArchive`, `BigEntry`, `BigPacker`, `BigOverwriteEntry`
 
 ### `BigEntry`
 Immutable value-semantic metadata record (`__eq__`, `__lt__`, `__hash__`) exposing:
@@ -142,7 +164,8 @@ Object-oriented reader and extractor supporting the context manager protocol (`w
   * `resolve(entry_name: str) -> BigEntry`: $O(1)$ case-insensitive metadata lookup with slash normalization.
   * `read_entry(entry: str | BigEntry) -> bytes`: Reads a single entry directly into memory as `bytes` (Buffer Protocol compatible) while releasing the GIL.
   * `stream_entry(entry: str | BigEntry, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams an entry payload in up to 1 MiB zero-copy `memoryview` chunks without materializing the entire asset in RAM; returning `False` stops streaming.
-  * `extract_all(output_dir, progress_callback=None, filter_pattern="", create_directories=True) -> None`: Low-level native extraction routine used by `unpack()`.
+  * `find_overwrites(output_dir, filter_pattern="") -> list[BigOverwriteEntry]`: Scans `output_dir` for existing file or directory collisions while releasing the GIL.
+  * `extract_all(output_dir, progress_callback=None, filter_pattern="", create_directories=True, safe_mode=False) -> None`: Low-level native extraction routine used by `unpack()`.
 
 ```python
 from lotm.big import BigArchive, BigArchiveError
@@ -162,6 +185,14 @@ except BigArchiveError as err:
 
 ### `BigPacker`
 Low-level native packing class exposing static methods `BigPacker.pack_from_directory(source_dir, output_file, progress_callback=None)` and `BigPacker.pack_to_memory(source, progress_callback=None)` (accepting a directory path or `Sequence[tuple[str, Buffer]]`).
+
+### `BigOverwriteEntry`
+Immutable value-semantic collision record (`__eq__`, `__lt__`, `__hash__`) returned by `find_overwrites()`:
+* **`entry: BigEntry`** — Incoming archive entry metadata record.
+* **`target_path: Path`** — Canonical destination path on disk.
+* **`existing_size: int`** — Size in bytes of the existing on-disk file (`0` when `is_directory` is `True`).
+* **`is_directory: bool`** — `True` if an existing directory occupies `target_path`.
+* **Convenience Properties**: `.name`, `.size`, `.offset` (forwarded from `.entry`).
 
 ---
 
