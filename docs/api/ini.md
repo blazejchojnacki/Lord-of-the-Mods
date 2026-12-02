@@ -187,7 +187,7 @@ All container nodes (`ConstructFile`, `ConstructLevel`, `StrDocument`, `StrEntry
 ### `StrDocument` & `StrEntry` Query / Mutation Methods
 * **`StrDocument.find_entry(category_or_key, identifier=None) -> StrEntry | None`** and **`StrDocument.find_all(category, identifier=None) -> list[StrEntry]`**: Locate the first or all matching `StrEntry` blocks by `"CATEGORY:Identifier"` key or split `(category, identifier)` arguments.
 * **`StrDocument.get_text(key, default=None) -> str | None`** and **`StrEntry.get_text(default=None) -> str | None`**: Return the unquoted localized text (unescaping `\"` while preserving literal `\n` sequences) using SAGE last-wins override precedence.
-* **`StrDocument.set_text(key, text) -> None`** and **`StrEntry.set_text(text) -> None`**: Update the last matching entry/statement in-place (preserving comments, escaping `"` as `\"`, and rejecting raw newline characters) or append a new entry/statement while validating 32-bit SAGE category/identifier bounds.
+* **`StrDocument.set_text(key, text) -> None`** and **`StrEntry.set_text(text) -> None`**: Update the last matching entry/statement in-place (preserving comments, escaping `"` as `\"`, and rejecting raw newline characters) or append a new entry/statement while validating `CATEGORY:Identifier` syntax (requiring a non-empty identifier) and 32-bit SAGE category/identifier bounds.
 * **`StrDocument.remove_entry(category_or_key, identifier=None, *, all_occurrences=False) -> bool`**: Remove the first or all matching `StrEntry` blocks.
 
 ### AST Node Types

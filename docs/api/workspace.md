@@ -107,6 +107,7 @@ Parses all matching `.ini`, `.inc`, and `.str` files once via `WorkspaceSource` 
 ### `WorkspaceIndex`
 * **Properties**:
   * `.entries -> tuple[WorkspaceEntry, ...]`
+  * `.scoped_entries -> tuple[WorkspaceEntry, ...]` — Workspace entries matching the active `filter_pattern` in deterministic order.
   * `.preprocessor -> PreprocessorIndex`
   * `.ini_documents -> Mapping[str, ConstructFile]`
   * `.str_documents -> Mapping[str, StrDocument]`
@@ -206,7 +207,7 @@ Runs orphan, missing-reference, patch-aware duplicate, and overlay shadowing dia
 * **Diagnostic Tuples**:
   * `parse_errors: tuple[FileIndexError, ...]`
   * `unresolved_includes: tuple[IncludeReference, ...]`
-  * `orphan_includes: tuple[WorkspaceEntry, ...]`
+  * `orphan_includes: tuple[WorkspaceEntry, ...]` — `.inc` files within `index.scoped_entries` never targeted by any resolved `#include` directive.
   * `orphan_constructs: tuple[ConstructDefinition, ...]`
   * `orphan_str_definitions: tuple[StrDefinition, ...]`
   * `missing_construct_references: tuple[MissingConstructReference, ...]` — Dangling `ChildObject`/`ObjectReskin` parents and typed property targets (`expected_class`, `target_name`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`).
@@ -214,7 +215,7 @@ Runs orphan, missing-reference, patch-aware duplicate, and overlay shadowing dia
   * `duplicate_constructs: tuple[DuplicateConstructDiagnostic, ...]` — Models SAGE incremental merge-on-redeclaration semantics (`data/ini/default/` before alphabetical paths, shared `"Object"` namespace across `Object`/`ChildObject`/`ObjectReskin`, separate registries per construct family): exposes `namespace`, `name`, `declarations`, `same_file`, `cross_file`, `effective_properties`, `overridden_properties` (`PropertyOverride`), `added_properties` (`PatchedProperty`), and `patched_child_blocks` (`PatchedChildBlock`). See [SAGE Engine Behavior & Invariants](../sage-engine.md).
   * `duplicate_defines: tuple[DuplicateDefineDiagnostic, ...]` — Last-wins `#define` duplicates (`name`, `definitions`, `effective_value`, `value_changed`, `same_file`, `cross_file`).
   * `duplicate_str_definitions: tuple[DuplicateStrDiagnostic, ...]` — Last-wins `.str` key duplicates (`key`, `definitions`, `effective_text`, `text_changed`, `same_file`, `cross_file`).
-  * `shadowed_entries: tuple[OverlayShadowDiagnostic, ...]` — `BigOverlay` entries overriding earlier `.big` layers (`entry`, `winning_archive`, `override_count`).
+  * `shadowed_entries: tuple[OverlayShadowDiagnostic, ...]` — `BigOverlay` entries within `index.scoped_entries` overriding earlier `.big` layers (`entry`, `winning_archive`, `override_count`).
 
 ```python
 from lotm.workspace import analyze_workspace
