@@ -195,3 +195,44 @@ def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     assert exc_info.value.code == 0
     stdout, _ = capsys.readouterr()
     assert "lotm-big" in stdout
+
+def test_cli_unpack_safe_mode_and_verbose_overwrites(
+    standard_mod_directory: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify unpack --safe commits cleanly and -v prints file overwrite details."""
+    archive = tmp_path / "safe_cli.big"
+    extract_dir = tmp_path / "extracted_safe"
+    (extract_dir / "data").mkdir(parents=True)
+    (extract_dir / "data" / "weapon.ini").write_text("Old", encoding="utf-8")
+
+    big.pack(standard_mod_directory, archive)
+    argv = ["unpack", str(archive), "-o", str(extract_dir), "--safe", "-v"]
+
+    assert cli.main(argv) == cli.EXIT_SUCCESS
+    assert (extract_dir / "data" / "weapon.ini").read_text(
+        encoding="utf-8"
+    ) == "Damage=50"
+    stdout, _ = capsys.readouterr()
+    assert "Overwrite: data\\weapon.ini (3 B -> 9 B)" in stdout
+    assert "Extracted 3 entries into:" in stdout
+
+
+def test_cli_unpack_verbose_directory_conflict_reports_and_fails(
+    standard_mod_directory: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify unpack -v reports directory collisions and exits with error when extraction fails."""
+    archive = tmp_path / "conflict_cli.big"
+    extract_dir = tmp_path / "extracted_conflict"
+    (extract_dir / "readme.txt").mkdir(parents=True)
+
+    big.pack(standard_mod_directory, archive)
+    argv = ["unpack", str(archive), "-o", str(extract_dir), "--safe", "-v"]
+
+    assert cli.main(argv) == cli.EXIT_ERROR
+    stdout, stderr = capsys.readouterr()
+    assert "Overwrite: readme.txt (directory conflict)" in stdout
+    assert "Command 'unpack' failed:" in stderr

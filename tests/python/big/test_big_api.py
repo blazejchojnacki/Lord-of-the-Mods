@@ -839,3 +839,138 @@ def test_big_archive_resolve_entry(
 
     with pytest.raises(big.BigArchiveError, match="closed archive"):
         arc.resolve("data/weapon.ini")
+
+def test_find_overwrites_api_and_value_semantics(
+    standard_mod_directory: Path, tmp_path: Path
+) -> None:
+    """Verify find_overwrites across paths, open BigArchives, filters, collisions, and errors."""
+    archive_path = tmp_path / "overwrites.big"
+    out_dir = tmp_path / "dest"
+    big.pack(standard_mod_directory, archive_path)
+
+    # Non-existent output directory yields zero collisions
+    assert big.find_overwrites(archive_path, out_dir) == []
+
+    # Provision a file collision and a directory collision
+    (out_dir / "data").mkdir(parents=True)
+    (out_dir / "data" / "weapon.ini").write_text("Damage=10", encoding="utf-8")
+    (out_dir / "art" / "texture.dds").mkdir(parents=True)
+
+    collisions = big.find_overwrites(archive_path, out_dir)
+    assert len(collisions) == 2
+
+    dir_ow = next(c for c in collisions if c.is_directory)
+    file_ow = next(c for c in collisions if not c.is_directory)
+
+    assert file_ow.name == "data\\weapon.ini"
+    assert file_ow.size == 9
+    assert file_ow.offset > 0
+    assert file_ow.entry.name == "data\\weapon.ini"
+    assert file_ow.existing_size == 9
+    assert file_ow.target_path == (out_dir / "data" / "weapon.ini").resolve()
+    assert "existing_size=9" in repr(file_ow)
+
+    assert dir_ow.name == "art\\texture.dds"
+    assert dir_ow.existing_size == 0
+    assert dir_ow.is_directory is True
+    assert "is_directory=True" in repr(dir_ow)
+
+    # Value semantics (__eq__, __lt__, __hash__)
+    assert file_ow == file_ow
+    assert file_ow != dir_ow
+    assert (file_ow < dir_ow) or (dir_ow < file_ow)
+    assert len({file_ow, dir_ow}) == 2
+
+    # Open BigArchive handle + filter_pattern
+    with big.BigArchive(archive_path) as arc:
+        filtered = big.find_overwrites(arc, out_dir, filter_pattern="*.ini")
+        assert len(filtered) == 1
+        assert filtered[0] == file_ow
+        assert not arc.closed
+
+    # Error handling: closed handle, missing archive, file-as-output-dir
+    with pytest.raises(big.BigArchiveError, match="closed archive"):
+        big.find_overwrites(arc, out_dir)
+
+    with pytest.raises(FileNotFoundError, match="Archive not found"):
+        big.find_overwrites(tmp_path / "missing.big", out_dir)
+
+    file_as_dir = tmp_path / "occupied.txt"
+    file_as_dir.write_text("occupied", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a directory"):
+        big.find_overwrites(archive_path, file_as_dir)
+
+
+def test_unpack_safe_mode_commit_cancellation_and_rollback(
+    standard_mod_directory: Path, tmp_path: Path
+) -> None:
+    """Verify transactional safe_mode commits cleanly, rolls back on cancellation/collision, and blocks staging prefixes."""
+    archive_path = tmp_path / "safe_mod.big"
+    big.pack(standard_mod_directory, archive_path)
+
+    # Clean commit with overwrite leaves no .lotm_stg_* leftovers
+    out_ok = tmp_path / "safe_ok"
+    (out_ok / "data").mkdir(parents=True)
+    (out_ok / "data" / "weapon.ini").write_text("Damage=10", encoding="utf-8")
+
+    entries = big.unpack(archive_path, out_ok, safe_mode=True)
+    assert len(entries) == 3
+    assert (out_ok / "data" / "weapon.ini").read_text(encoding="utf-8") == "Damage=50"
+    assert list(out_ok.glob(".lotm_stg_*")) == []
+
+    # Mid-staging cancellation leaves existing files untouched and removes brand-new output_dir
+    out_cancel_existing = tmp_path / "safe_cancel_existing"
+    (out_cancel_existing / "data").mkdir(parents=True)
+    (out_cancel_existing / "data" / "weapon.ini").write_text(
+        "ORIGINAL", encoding="utf-8"
+    )
+
+    seen_count = 0
+
+    def cancel_on_second(_: big.ProgressReport) -> bool:
+        nonlocal seen_count
+        seen_count += 1
+        return seen_count < 2
+
+    with pytest.raises(big.BigArchiveError, match="cancelled"):
+        big.unpack(
+            archive_path,
+            out_cancel_existing,
+            progress_callback=cancel_on_second,
+            safe_mode=True,
+        )
+    assert (out_cancel_existing / "data" / "weapon.ini").read_text(
+        encoding="utf-8"
+    ) == "ORIGINAL"
+    assert not (out_cancel_existing / "art" / "texture.dds").exists()
+    assert list(out_cancel_existing.glob(".lotm_stg_*")) == []
+
+    out_cancel_new = tmp_path / "safe_cancel_new"
+    seen_count = 0
+    with pytest.raises(big.BigArchiveError, match="cancelled"):
+        big.unpack(
+            archive_path,
+            out_cancel_new,
+            progress_callback=cancel_on_second,
+            safe_mode=True,
+        )
+    assert not out_cancel_new.exists()
+
+    # Mid-commit directory collision rolls back already-committed entries
+    out_rollback = tmp_path / "safe_rollback"
+    (out_rollback / "art").mkdir(parents=True)
+    (out_rollback / "art" / "texture.dds").write_bytes(b"ORIGINAL_DDS")
+    (out_rollback / "readme.txt").mkdir(parents=True)
+
+    with pytest.raises(big.BigArchiveError, match="directory"):
+        big.unpack(archive_path, out_rollback, safe_mode=True)
+    assert (out_rollback / "art" / "texture.dds").read_bytes() == b"ORIGINAL_DDS"
+    assert not (out_rollback / "data" / "weapon.ini").exists()
+    assert (out_rollback / "readme.txt").is_dir()
+    assert list(out_rollback.glob(".lotm_stg_*")) == []
+
+    # Reserved staging prefix entry is blocked with BigSecurityError
+    evil_arc = tmp_path / "evil_staging.big"
+    evil_arc.write_bytes(big.pack_to_memory({".lotm_stg_bad/file.txt": b"evil"}))
+    with pytest.raises(big.BigSecurityError, match="staging directory prefix"):
+        big.unpack(evil_arc, tmp_path / "evil_out", safe_mode=True)
