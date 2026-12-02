@@ -56,7 +56,7 @@ TEST_CASE("StrParser happy paths, comment coalescing, and strict/non-strict erro
         REQUIRE(entry.items.size() == 4);
     }
 
-    SECTION("Detects unclosed entry before new entry, negative level End, orphaned statement, and unclosed EOF") {
+    SECTION("Detects unclosed entry before new entry, negative level End, orphaned statement, bare header, and unclosed EOF") {
         const std::string malformed =
             "OrphanedLine = 1\n"
             "End\n"
@@ -69,17 +69,53 @@ TEST_CASE("StrParser happy paths, comment coalescing, and strict/non-strict erro
             "    ; trailing comment inside unclosed\n";
 
         const StrDocument doc = StrParser::parse_file("broken.str", false, malformed);
-        REQUIRE(doc.errors.size() == 5);
+        REQUIRE(doc.errors.size() == 6);
         CHECK(doc.errors[0].find("Unexpected statement outside entry") != std::string::npos);
         CHECK(doc.errors[1].find("negative level reached") != std::string::npos);
         CHECK(doc.errors[2].find("unclosed entry 'OBJECT:UnclosedOne'") != std::string::npos);
-        CHECK(doc.errors[3].find("unclosed entry 'GUI'") != std::string::npos);
-        CHECK(doc.errors[4].find("unclosed entry 'TOOLTIP:UnclosedEOF'") != std::string::npos);
+        CHECK(doc.errors[3].find("missing ':'") != std::string::npos);
+        CHECK(doc.errors[4].find("unclosed entry 'GUI'") != std::string::npos);
+        CHECK(doc.errors[5].find("unclosed entry 'TOOLTIP:UnclosedEOF'") != std::string::npos);
 
         CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "OrphanedLine\n"), IniParseError);
         CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "End\n"), IniParseError);
         CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "OBJECT:A\nOBJECT:B\nEnd\n"), IniParseError);
-        CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "GUI\n\"Unclosed\"\n"), IniParseError);
+        CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "GUI:Unclosed\n\"Unclosed\"\n"), IniParseError);
+    }
+
+    SECTION("Rejects bare .str entries missing ':' or identifier in strict and lenient modes") {
+        const std::string bare_cat = "GUI\n    \"Bare Text\"\nEnd\n";
+        const std::string missing_colon = "OBJECT MissingColon\n    \"Missing Colon\"\nEnd\n";
+        const std::string empty_after_colon = "OBJECT:\n    \"Empty Ident\"\nEnd\n";
+        const std::string bare_eof = "GUI\n    \"Bare EOF\"\n";
+
+        CHECK_THROWS_AS(StrParser::parse_file("bare.str", true, bare_cat), IniParseError);
+        CHECK_THROWS_AS(StrParser::parse_file("no_colon.str", true, missing_colon), IniParseError);
+        CHECK_THROWS_AS(StrParser::parse_file("empty_id.str", true, empty_after_colon), IniParseError);
+
+        // Lenient mode records the header error while still absorbing the entry body and End cleanly
+        const StrDocument bare_lenient = StrParser::parse_file("bare.str", false, bare_cat);
+        REQUIRE(bare_lenient.errors.size() == 1);
+        CHECK(bare_lenient.errors[0].find("missing ':'") != std::string::npos);
+        REQUIRE(bare_lenient.entries.size() == 1);
+        CHECK(std::get<StrEntry>(bare_lenient.entries[0]).category == "GUI");
+        CHECK(std::get<StrEntry>(bare_lenient.entries[0]).identifier.empty());
+
+        const StrDocument missing_colon_lenient = StrParser::parse_file("no_colon.str", false, missing_colon);
+        REQUIRE(missing_colon_lenient.errors.size() == 1);
+        CHECK(missing_colon_lenient.errors[0].find("missing ':'") != std::string::npos);
+        REQUIRE(missing_colon_lenient.entries.size() == 1);
+        CHECK(std::get<StrEntry>(missing_colon_lenient.entries[0]).identifier == "MissingColon");
+
+        const StrDocument empty_id_lenient = StrParser::parse_file("empty_id.str", false, empty_after_colon);
+        REQUIRE(empty_id_lenient.errors.size() == 1);
+        CHECK(empty_id_lenient.errors[0].find("missing identifier after ':'") != std::string::npos);
+        REQUIRE(empty_id_lenient.entries.size() == 1);
+
+        const StrDocument bare_eof_lenient = StrParser::parse_file("bare_eof.str", false, bare_eof);
+        REQUIRE(bare_eof_lenient.errors.size() == 2);
+        CHECK(bare_eof_lenient.errors[0].find("missing ':'") != std::string::npos);
+        CHECK(bare_eof_lenient.errors[1].find("unclosed entry 'GUI'") != std::string::npos);
     }
 
     SECTION("Panic-mode error recovery coalesces cascading orphan lines into a single line-span diagnostic") {

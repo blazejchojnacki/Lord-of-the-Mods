@@ -410,8 +410,8 @@ TEST_CASE("StrEntry and StrDocument fluent query, mutation, quoting, and validat
         "OBJECT:GondorArcher\n"
         "    \"Gondor Archer\"\n"
         "End\n"
-        "GUI\n"
-        "    \"Bare GUI Label\"\n"
+        "GUI:StartLabel\n"
+        "    \"Start Label\"\n"
         "End\n"
         "GUI:EmptyEntry\n"
         "    ; comment only, no text statement\n"
@@ -464,11 +464,8 @@ TEST_CASE("StrEntry and StrDocument fluent query, mutation, quoting, and validat
 
         const StrEntry* by_category = const_doc.find_entry("GUI");
         REQUIRE(by_category != nullptr);
-        CHECK(by_category->identifier.empty());
-
-        const StrEntry* by_empty_ident = const_doc.find_entry("GUI:");
-        REQUIRE(by_empty_ident != nullptr);
-        CHECK(by_empty_ident == by_category);
+        CHECK(by_category->identifier == "StartLabel");
+        CHECK(const_doc.find_entry("GUI:") == nullptr);
 
         CHECK(const_doc.find_entry("") == nullptr);
         CHECK(const_doc.find_entry("   ") == nullptr);
@@ -492,8 +489,9 @@ TEST_CASE("StrEntry and StrDocument fluent query, mutation, quoting, and validat
     SECTION("StrDocument get_text and set_text follow SAGE last-wins precedence, preserve comments, and validate inputs") {
         CHECK(doc.get_text("object:gondorhero") == "Overridden Aragorn");
         CHECK(doc.get_text("OBJECT:GondorArcher") == "Gondor Archer");
-        CHECK(doc.get_text("GUI") == "Bare GUI Label");
-        CHECK(doc.get_text("GUI:") == "Bare GUI Label");
+        CHECK(doc.get_text("GUI:StartLabel") == "Start Label");
+        CHECK_FALSE(doc.get_text("GUI").has_value());
+        CHECK_FALSE(doc.get_text("GUI:").has_value());
         CHECK_FALSE(doc.get_text("GUI:EmptyEntry").has_value());
         CHECK_FALSE(doc.get_text("OBJECT").has_value());
         CHECK_FALSE(doc.get_text("OBJECT:Missing").has_value());
@@ -516,21 +514,24 @@ TEST_CASE("StrEntry and StrDocument fluent query, mutation, quoting, and validat
         REQUIRE(filled_entry->size() == 2);
         CHECK(std::holds_alternative<CommentNode>((*filled_entry)[0]));
 
-        // Appending brand-new entries (with identifier and bare category) and long localized descriptions (>512 bytes)
+        // Appending brand-new entries (including long localized descriptions >512 bytes)
         const std::string long_desc(1024, 'L');
         doc.set_text("TOOLTIP:LongDescription", long_desc);
         CHECK(doc.get_text("TOOLTIP:LongDescription") == long_desc);
 
-        doc.set_text("CREDITS", "End Credits");
-        CHECK(doc.get_text("CREDITS") == "End Credits");
-        const StrEntry* credits = doc.find_entry("CREDITS");
+        doc.set_text("CREDITS:EndCredits", "End Credits");
+        CHECK(doc.get_text("CREDITS:EndCredits") == "End Credits");
+        const StrEntry* credits = doc.find_entry("CREDITS:EndCredits");
         REQUIRE(credits != nullptr);
-        CHECK(credits->identifier.empty());
+        CHECK(credits->identifier == "EndCredits");
 
-        // Validation guards on category, identifier, text newlines, and 32-bit SAGE bounds
+        // Validation guards on bare keys, category, identifier, text newlines, and 32-bit SAGE bounds
         CHECK_THROWS_AS(doc.set_text("", "Text"), std::invalid_argument);
         CHECK_THROWS_AS(doc.set_text("   ", "Text"), std::invalid_argument);
         CHECK_THROWS_AS(doc.set_text(":NoCategory", "Text"), std::invalid_argument);
+        CHECK_THROWS_AS(doc.set_text("CREDITS", "End Credits"), std::invalid_argument);
+        CHECK_THROWS_AS(doc.set_text("CREDITS:", "End Credits"), std::invalid_argument);
+        CHECK_THROWS_AS(doc.set_text("CREDITS:   ", "End Credits"), std::invalid_argument);
         CHECK_THROWS_AS(doc.set_text("Bad Category:Id", "Text"), std::invalid_argument);
         CHECK_THROWS_AS(doc.set_text("Bad=Category:Id", "Text"), std::invalid_argument);
         CHECK_THROWS_AS(doc.set_text("Bad\nCat:Id", "Text"), std::invalid_argument);

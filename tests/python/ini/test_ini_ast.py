@@ -940,8 +940,8 @@ def test_str_document_and_entry_query_mutation_api() -> None:
         "OBJECT:GondorArcher\n"
         '    "Gondor Archer"\n'
         "End\n"
-        "GUI\n"
-        '    "Bare GUI"\n'
+        "GUI:StartLabel\n"
+        '    "Start Label"\n'
         "End\n"
         "GUI:EmptySlot\n"
         "    ; no text yet\n"
@@ -976,12 +976,14 @@ def test_str_document_and_entry_query_mutation_api() -> None:
     assert doc.get_text("OBJECT:GondorHero") == "Live Ref Updated"
 
     # get_text follows SAGE last-wins override precedence and default fallback
-    assert doc.get_text("GUI") == "Bare GUI"
+    assert doc.get_text("GUI:StartLabel") == "Start Label"
+    assert doc.get_text("GUI") is None
     assert doc.get_text("GUI:EmptySlot", default="DefaultVal") == "DefaultVal"
     assert doc.get_text("OBJECT:Missing") is None
     assert (
         doc.get_text("OBJECT:Missing", default="MissingFallback") == "MissingFallback"
     )
+
     # set_text updates last duplicate in-place, fills empty entries, and creates new entries
     doc.set_text("OBJECT:GondorHero", 'King "Aragorn"')
     assert doc.get_text("OBJECT:GondorHero") == 'King "Aragorn"'
@@ -999,6 +1001,10 @@ def test_str_document_and_entry_query_mutation_api() -> None:
         first_hero.set_text("Line1\nLine2")
     with pytest.raises(ValueError, match="cannot be empty"):
         doc.set_text("   ", "Text")
+    with pytest.raises(ValueError, match="CATEGORY:Identifier"):
+        doc.set_text("GUI", "Text")
+    with pytest.raises(ValueError, match="CATEGORY:Identifier"):
+        doc.set_text("GUI:", "Text")
     with pytest.raises(ValueError, match="invalid whitespace or separator"):
         doc.set_text("Bad Cat:Id", "Text")
     with pytest.raises(ValueError, match="newline"):
@@ -1009,6 +1015,25 @@ def test_str_document_and_entry_query_mutation_api() -> None:
         doc.set_text("C" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1) + ":Id", "Text")
     with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
         doc.set_text("OBJECT:" + "I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1), "Text")
+
+    # Strict and lenient parse_str rejection of bare headers or empty identifiers
+    with pytest.raises(ini.IniParseError, match="missing ':'"):
+        ini.parse_str("bare.str", strict=True, file_content='GUI\n    "Bare"\nEnd\n')
+    with pytest.raises(ini.IniParseError, match="missing ':'"):
+        ini.parse_str(
+            "no_colon.str",
+            strict=True,
+            file_content='OBJECT MissingColon\n    "Text"\nEnd\n',
+        )
+    with pytest.raises(ini.IniParseError, match="missing identifier after ':'"):
+        ini.parse_str(
+            "empty_id.str", strict=True, file_content='OBJECT:\n    "Text"\nEnd\n'
+        )
+    lenient_bare = ini.parse_str(
+        "bare.str", strict=False, file_content='GUI\n    "Bare"\nEnd\n'
+    )
+    assert len(lenient_bare.errors) == 1
+    assert "missing ':'" in lenient_bare.errors[0]
 
     # remove_entry supports single and all_occurrences deletion
     assert doc.remove_entry("OBJECT:GondorHero") is True

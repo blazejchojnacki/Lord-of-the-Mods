@@ -479,6 +479,7 @@ def test_diagnostics_internal_helpers() -> None:
     )
     assert _sage_read_order_key("data/ini/a.ini") == (1, "data/ini/a.ini")
 
+
 def test_analyze_workspace_filter_pattern_scopes_orphans_and_shadows(
     tmp_path: Path,
 ) -> None:
