@@ -15,6 +15,7 @@
 #include <core/string_utils.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,11 +30,26 @@
 #include <utility>
 #include <vector>
 
+ // Windows specific. Change for POSIX
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
 namespace lotm::big {
 
     namespace {
         using lotm::core::to_utf8;
         using lotm::core::to_lower_ascii;
+
+        [[nodiscard]] unsigned long current_process_id() noexcept {
+            // Windows specific. Change for POSIX
+            return static_cast<unsigned long>(GetCurrentProcessId());
+        }
+
+        [[nodiscard]] uint64_t next_temp_seq() noexcept {
+            static std::atomic<uint64_t> counter{ 0 };
+            return ++counter;
+        }
 
         void validate_pack_rel_path(std::string_view rel_path) {
             if (rel_path.empty() ||
@@ -214,9 +230,12 @@ namespace lotm::big {
         }
 
         AtomicArchiveWriter::AtomicArchiveWriter(const std::filesystem::path& output_file)
-            : output_file_(output_file),
-            temp_file_(output_file) {
-            temp_file_ += ".lotm_tmp";
+            : output_file_(output_file) {
+            const std::string base_name = to_utf8(output_file_.filename());
+            const std::string tmp_name = "." + base_name + "." +
+                std::to_string(current_process_id()) + "." +
+                std::to_string(next_temp_seq()) + ".lotm_tmp";
+            temp_file_ = output_file_.parent_path() / lotm::core::utf8_to_path(tmp_name);
             out_.open(temp_file_, std::ios::binary);
             if (!out_.is_open()) {
                 throw BigArchiveError("Cannot create output file: " + to_utf8(output_file_));
@@ -279,9 +298,8 @@ namespace lotm::big {
             }
             out_.close();
 
-            std::error_code rename_ec;
-            std::filesystem::rename(temp_file_, output_file_, rename_ec);
-            if (rename_ec) {
+            // Windows specific. Change for POSIX
+            if (MoveFileExW(temp_file_.c_str(), output_file_.c_str(), MOVEFILE_REPLACE_EXISTING) == 0) {
                 throw BigArchiveError("Cannot commit output file: " + to_utf8(output_file_));
             }
 
