@@ -478,3 +478,67 @@ def test_diagnostics_internal_helpers() -> None:
         "data/ini/default/base.ini",
     )
     assert _sage_read_order_key("data/ini/a.ini") == (1, "data/ini/a.ini")
+
+def test_analyze_workspace_filter_pattern_scopes_orphans_and_shadows(
+    tmp_path: Path,
+) -> None:
+    """Verify filter_pattern scopes orphan_includes and shadowed_entries without breaking #include resolution."""
+    ws_root = tmp_path / "scoped_ws"
+    ini_root = ws_root / "data" / "ini"
+    (ini_root / "includes").mkdir(parents=True)
+    (ini_root / "object").mkdir(parents=True)
+
+    (ini_root / "includes" / "used.inc").write_text(
+        "ArmorSet\n    Conditions = NONE\nEnd\n",
+        encoding="utf-8",
+    )
+    (ini_root / "includes" / "outside_orphan.inc").write_text(
+        "ArmorSet\n    Conditions = NONE\nEnd\n",
+        encoding="utf-8",
+    )
+    (ini_root / "object" / "inside_orphan.inc").write_text(
+        "ArmorSet\n    Conditions = NONE\nEnd\n",
+        encoding="utf-8",
+    )
+    (ini_root / "object" / "hero.ini").write_text(
+        '#include "includes\\used.inc"\nObject ScopedHero\n    Side = Men\nEnd\n',
+        encoding="utf-8",
+    )
+
+    idx = workspace.index_workspace(ws_root, filter_pattern="data/ini/object/*")
+    assert len(idx.entries) == 4
+    assert [e.path for e in idx.scoped_entries] == [
+        "data/ini/object/hero.ini",
+        "data/ini/object/inside_orphan.inc",
+    ]
+
+    report = workspace.analyze_workspace(idx)
+    assert report.unresolved_includes == ()
+    assert [e.path for e in report.orphan_includes] == [
+        "data/ini/object/inside_orphan.inc"
+    ]
+
+    base_big = tmp_path / "01_base.big"
+    mod_big = tmp_path / "02_mod.big"
+    base_big.write_bytes(
+        big.pack_to_memory(
+            {
+                "data/ini/weapon.ini": b"Weapon Sword\n    Damage = 10\nEnd\n",
+                "lang/lotr.str": b'OBJECT:Sword\n    "Base Sword"\nEnd\n',
+            }
+        )
+    )
+    mod_big.write_bytes(
+        big.pack_to_memory(
+            {
+                "data/ini/weapon.ini": b"Weapon Sword\n    Damage = 50\nEnd\n",
+                "lang/lotr.str": b'OBJECT:Sword\n    "Mod Sword"\nEnd\n',
+            }
+        )
+    )
+
+    ov_report = workspace.analyze_workspace(
+        [base_big, mod_big],
+        filter_pattern="data/ini/*",
+    )
+    assert [s.entry.key for s in ov_report.shadowed_entries] == ["data/ini/weapon.ini"]
