@@ -840,6 +840,7 @@ def test_big_archive_resolve_entry(
     with pytest.raises(big.BigArchiveError, match="closed archive"):
         arc.resolve("data/weapon.ini")
 
+
 def test_find_overwrites_api_and_value_semantics(
     standard_mod_directory: Path, tmp_path: Path
 ) -> None:
@@ -876,7 +877,8 @@ def test_find_overwrites_api_and_value_semantics(
     assert "is_directory=True" in repr(dir_ow)
 
     # Value semantics (__eq__, __lt__, __hash__)
-    assert file_ow == file_ow
+    file_ow_copy = big.find_overwrites(archive_path, out_dir, "*.ini")[0]
+    assert file_ow == file_ow_copy
     assert file_ow != dir_ow
     assert (file_ow < dir_ow) or (dir_ow < file_ow)
     assert len({file_ow, dir_ow}) == 2

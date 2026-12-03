@@ -196,6 +196,7 @@ def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     stdout, _ = capsys.readouterr()
     assert "lotm-big" in stdout
 
+
 def test_cli_unpack_safe_mode_and_verbose_overwrites(
     standard_mod_directory: Path,
     tmp_path: Path,
