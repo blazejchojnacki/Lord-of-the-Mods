@@ -412,12 +412,8 @@ def _infer_arity_template(stat: DelimiterStats) -> str | None:
     if stat.source_kind != "INI" or not stat.arity_histogram:
         return None
 
-    eq_count = sum(
-        v.count for k, v in stat.variants.items() if k.endswith("|eq")
-    )
-    no_eq_count = sum(
-        v.count for k, v in stat.variants.items() if k.endswith("|no_eq")
-    )
+    eq_count = sum(v.count for k, v in stat.variants.items() if k.endswith("|eq"))
+    no_eq_count = sum(v.count for k, v in stat.variants.items() if k.endswith("|no_eq"))
 
     is_sv = stat.delimiter.startswith("= ")
     if is_sv:
@@ -437,9 +433,7 @@ def _infer_arity_template(stat: DelimiterStats) -> str | None:
             prefix = stat.delimiter
 
     bucket_ranks = sorted(
-        _ARITY_BUCKET_ORDER[b]
-        for b in stat.arity_histogram
-        if b in _ARITY_BUCKET_ORDER
+        _ARITY_BUCKET_ORDER[b] for b in stat.arity_histogram if b in _ARITY_BUCKET_ORDER
     )
     if not bucket_ranks:
         return prefix
@@ -935,13 +929,10 @@ def _resolve_fallback_location(
     for group in ordered_groups:
         schema_idx = group.schema_index
         grp_idx = schema_idx if schema_idx is not None else 9_998
-        grp_name = (
-            group.name
-            or (
-                catalog.group_names.get(schema_idx, f"Group{schema_idx}")
-                if schema_idx is not None
-                else "Unmapped"
-            )
+        grp_name = group.name or (
+            catalog.group_names.get(schema_idx, f"Group{schema_idx}")
+            if schema_idx is not None
+            else "Unmapped"
         )
         grp_const = (
             catalog.group_consts.get(schema_idx, "") if schema_idx is not None else ""
@@ -1174,7 +1165,14 @@ def _delimiter_sort_key(
         exact_case = (
             0 if stat.delimiter == catalog.ini_declared_casing.get(slot_key) else 1
         )
-        return (grp_idx, lvl_idx, decl_idx, exact_case, stat.delimiter, stat.source_kind)
+        return (
+            grp_idx,
+            lvl_idx,
+            decl_idx,
+            exact_case,
+            stat.delimiter,
+            stat.source_kind,
+        )
 
     return (9_999, 9_999, 9_999_999, 1, stat.delimiter, stat.source_kind)
 
@@ -1498,8 +1496,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
             else:
                 lines.append(f"#### STR ({len(unused_str)} unused)")
                 lines.append(
-                    "- "
-                    + ", ".join(f"`{_escape_inline_code(d)}`" for d in unused_str)
+                    "- " + ", ".join(f"`{_escape_inline_code(d)}`" for d in unused_str)
                 )
                 lines.append("")
         else:
@@ -1522,9 +1519,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         )
         lines.append("|---|---|---|---:|---:|---:|---:|---:|---|")
         for delim_entry in ini_delims_with_arity:
-            grp_label = str(
-                delim_entry.get("schema_group_name") or "Unmapped"
-            )
+            grp_label = str(delim_entry.get("schema_group_name") or "Unmapped")
             lvl_val = delim_entry.get("schema_level")
             lvl_col = f"L{lvl_val}" if lvl_val is not None else "-"
             if delim_entry.get("is_optional_level"):
@@ -1571,9 +1566,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         opt_tag = " [optional]" if delim_entry.get("is_optional_level") else ""
         total = int(delim_entry["total_count"])
         hint = delim_entry.get("template_hint")
-        hint_suffix = (
-            f" | template: `{_escape_inline_code(str(hint))}`" if hint else ""
-        )
+        hint_suffix = f" | template: `{_escape_inline_code(str(hint))}`" if hint else ""
         lines.append(
             f"#### `{_escape_inline_code(name)}` ({kind}, `{_escape_inline_code(cat)}`{opt_tag}) "
             f"— total: {total}{hint_suffix}"
