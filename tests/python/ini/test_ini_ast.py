@@ -1041,3 +1041,65 @@ def test_str_document_and_entry_query_mutation_api() -> None:
     assert doc.remove_entry("OBJECT", all_occurrences=True) is True
     assert doc.find_all("OBJECT") == []
     assert doc.remove_entry("OBJECT:Missing") is False
+
+
+def test_delimiter_group_names() -> None:
+    """Verify PascalCase names on built-in, STR, parsed, and custom DelimiterGroups."""
+    assert ini.DelimiterGroup().name == ""
+    assert ini.DelimiterGroup.from_str_schema().name == "StrSchema"
+    assert "name='StrSchema'" in repr(ini.DelimiterGroup.from_str_schema())
+
+    _, g_single = _find_builtin_group("Armor")
+    _, g_object = _find_builtin_group("Object")
+    _, g_fx_ps = _find_builtin_group("FXParticleSystem")
+    _, g_fx_list = _find_builtin_group("FXList")
+    _, g_army = _find_builtin_group("ArmySummaryDescription")
+
+    assert g_single.name == "SingleLevel"
+    assert g_object.name == "Object"
+    assert g_fx_ps.name == "FXParticleSystem"
+    assert g_fx_list.name == "FXList"
+    assert g_army.name == "ArmySummaryDescription"
+    assert "name='Object'" in repr(g_object)
+
+    all_names = [
+        ini.DelimiterGroup.from_builtin(idx).name
+        for idx in range(ini.DelimiterGroup.builtin_count())
+    ]
+    assert all(bool(n) for n in all_names)
+    assert len(set(all_names)) == len(all_names)
+
+    # Parsed documents expose observed PascalCase schema names
+    multi_doc = ini.parse_ini(
+        "multi_names.ini",
+        strict=True,
+        file_content="Armor A\nEnd\nObject Hero\nEnd\n",
+    )
+    assert [grp.name for grp in multi_doc.delimiters] == ["SingleLevel", "Object"]
+
+    str_doc = ini.parse_ini(
+        "names.str",
+        strict=True,
+        file_content='OBJECT:Hero\n    "Hero"\nEnd\n',
+    )
+    assert [grp.name for grp in str_doc.delimiters] == ["StrSchema"]
+
+    # Custom DelimiterGroup with optional name preserves structural equality and validates bounds
+    named_custom = ini.DelimiterGroup(
+        [["ArmySummaryDescription"], ["UnitCategory"]],
+        name="CustomArmyProfile",
+    )
+    assert named_custom.name == "CustomArmyProfile"
+    assert "name='CustomArmyProfile'" in repr(named_custom)
+    assert named_custom == g_army
+
+    empty_named = ini.DelimiterGroup([], name="EmptyProfile")
+    assert len(empty_named) == 0
+    assert empty_named.name == "EmptyProfile"
+
+    with pytest.raises(ValueError, match="newline"):
+        ini.DelimiterGroup([["Root"]], name="Bad\nName")
+    with pytest.raises(ValueError, match="newline"):
+        ini.DelimiterGroup([["Root"]], name="Bad\rName")
+    with pytest.raises(ValueError, match="maximum allowed length"):
+        ini.DelimiterGroup([["Root"]], name="N" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1))
