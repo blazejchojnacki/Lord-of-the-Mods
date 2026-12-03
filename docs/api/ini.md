@@ -25,11 +25,12 @@ Immutable handle to a pre-compiled schema group of delimiter levels, supporting 
 
 * **Constructors & Factories**:
   * `DelimiterGroup()` — creates an empty group.
-  * `DelimiterGroup(levels: Sequence[Sequence[str]], optional_levels: Sequence[int] = ())` — validates and compiles custom delimiter levels (including leading-`=` structured-value rules such as `"= FCurve"`) and optional wrapper level indices.
+  * `DelimiterGroup(levels: Sequence[Sequence[str]], optional_levels: Sequence[int] = (), name: str = "")` — validates and compiles custom delimiter levels (including leading-`=` structured-value rules such as `"= FCurve"`), optional wrapper level indices, and an optional group name.
   * `DelimiterGroup.from_builtin(group_index: int) -> DelimiterGroup` — zero-copy handle to a built-in INI/INC schema group (`IndexError` if out of range).
   * `DelimiterGroup.from_str_schema() -> DelimiterGroup` — zero-copy handle to the built-in `.str` schema.
   * `DelimiterGroup.builtin_count() -> int` — total number of built-in INI/INC schema groups.
 * **Properties, Depth Mapping & Sequence Protocol**:
+  * `.name` (`str`, canonical PascalCase name such as `"SingleLevel"`, `"Object"`, `"FXList"`, or `"StrSchema"`, or `""` for unnamed custom/empty groups),
   * `.is_static`, `.is_str_schema`, `.schema_index` (`int | None`), `.optional_levels` (`list[int]`).
   * `.is_optional_level(schema_index: int) -> bool` — returns `True` if `schema_index` is an optional wrapper level.
   * `.mandatory_depth_of(schema_index: int) -> int` — counts mandatory (non-optional) levels strictly before `schema_index`.
@@ -132,11 +133,11 @@ def format_ini(
 ```
 Parses and iteratively serializes a `.ini`, `.inc`, or `.str` file. Individual boolean flags are OR-merged onto `options` when both are provided. When `output_path` is specified, writes atomically via a temporary sibling file (`.lotm_tmp`), `os.fsync`, and `os.replace`.
 
-### `scan_ini(target_path, *, strict=False) -> dict[Path, list[str]]`
-Scans a single file or recursively scans a directory tree for `.ini`, `.inc`, and `.str` structural errors, returning `{file_path: [error_messages...]}`. Raises `IniParseError` if `target_path` does not exist or if `strict=True` encounters an error.
+### `scan_ini(target_path, *, strict=False, include_warnings=False, warn_as_error=False) -> dict[Path, list[str]]`
+Scans a single file or recursively scans a directory tree for `.ini`, `.inc`, and `.str` structural errors (and optional style warnings when `include_warnings=True`), returning `{file_path: [diagnostic_messages...]}`. Raises `IniParseError` if `target_path` does not exist, if `strict=True` encounters a structural error, or if `warn_as_error=True` encounters a style warning.
 
-### `inspect_ini(file_path, *, strict=False, file_content=None) -> IniInspectionReport`
-Returns an immutable `IniInspectionReport` dataclass exposing `file_path`, `file_type`, `start_level`, `define_count`, `include_count`, `total_top_level_items`, `block_counts`, and `errors`.
+### `inspect_ini(file_path, *, strict=False, warn_as_error=False, file_content=None) -> IniInspectionReport`
+Returns an immutable `IniInspectionReport` dataclass exposing `file_path`, `file_type`, `start_level`, `define_count`, `include_count`, `total_top_level_items`, `block_counts`, `errors`, `warnings`, and `schemas` (ordered PascalCase `DelimiterGroup.name` values detected in the document). Raises `IniParseError` if `strict=True` detects structural errors or `warn_as_error=True` detects style warnings.
 
 ### `validate_include(node, current_file, virtual_root) -> Path`
 Resolves an `IncludeNode` relative to `current_file.parent` first and then `virtual_root`, verifying canonical containment strictly within `virtual_root` to prevent Local File Inclusion (`../`) escapes.

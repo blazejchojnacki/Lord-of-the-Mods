@@ -18,7 +18,7 @@ When a file is parsed, it is converted into an object-oriented AST. You can inte
 
 ### Standard Configuration (`.ini`, `.inc`)
 *   **`ConstructFile`**: The root document container. It holds the file's primary AST nodes (`items`, including `#define` and `#include` directives in order), observed/active `DelimiterGroup`s (`delimiters` and optional `active_group`), diagnostics (`errors`, `warnings`), and parsing metadata.
-*   **`DelimiterGroup`**: Immutable schema handle referencing either compile-time `.rodata` rule tables (`from_builtin`, `from_str_schema`) or prevalidated, move-safe custom delimiter levels with optional wrapper level indices (`optional_levels`, `is_optional_level`, `mandatory_depth_of`, `first_schema_index_for_depth`).
+*   **`DelimiterGroup`**: Immutable schema handle referencing either compile-time `.rodata` rule tables (`from_builtin`, `from_str_schema`) or prevalidated, move-safe custom delimiter levels with PascalCase schema names (`.name`, e.g., `"SingleLevel"`, `"Object"`, `"StrSchema"`) and optional wrapper level indices (`optional_levels`, `is_optional_level`, `mandatory_depth_of`, `first_schema_index_for_depth`).
 *   **`ConstructLevel`**: Represents a nested block (e.g., `Object`, `Weapon`, `Armor`). It contains a `_class`, `name`, `identifier`, and a list of inner `items`.
 *   **`ScriptNode`**: An opaque container specifically for `BeginScript ... EndScript` blocks. It preserves raw Lua code lines (`content`) safely.
 *   **`IncludeNode`**: Represents a `#include` directive, preserving the raw path string while providing a normalized `.clean_path` property for resolution.
