@@ -173,7 +173,9 @@ namespace lotm::ini {
 
     inline constexpr std::size_t INI_DELIMITER_GROUP_COUNT = 31;
     extern const std::array<SchemaGroup, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUPS;
+    extern const std::array<std::string_view, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUP_NAMES;
     extern const std::array<SchemaLevel, 1> STR_DELIMITER_GROUP;
+    extern const std::string_view STR_DELIMITER_GROUP_NAME;
 
     namespace detail {
 
@@ -577,6 +579,24 @@ namespace lotm::ini {
         }
 
         /**
+         * @brief Validates a user-supplied DelimiterGroup name before storing it.
+         * @throws std::invalid_argument If containing newlines or exceeding MAX_DELIMITER_LEN.
+         */
+        inline void validate_group_name(std::string_view group_name) {
+            for (const char c : group_name) {
+                if (c == '\r' || c == '\n') {
+                    throw std::invalid_argument("DelimiterGroup name cannot contain newline characters.");
+                }
+            }
+            if (group_name.size() > MAX_DELIMITER_LEN) {
+                throw std::invalid_argument(
+                    "DelimiterGroup name length (" + std::to_string(group_name.size()) +
+                    ") exceeds maximum allowed length (" + std::to_string(MAX_DELIMITER_LEN) + ")."
+                );
+            }
+        }
+
+        /**
          * @brief Validates a user-supplied delimiter specification before compiling it into a DelimiterGroup.
          * @throws std::invalid_argument If empty, malformed, containing newlines/comments, or exceeding token/length bounds.
          */
@@ -651,7 +671,8 @@ namespace lotm::ini {
             : levels_(std::exchange(other.levels_, {})),
             owned_(std::move(other.owned_)),
             origin_(std::exchange(other.origin_, SchemaOrigin::Empty)),
-            schema_index_(std::exchange(other.schema_index_, std::nullopt)) {
+            schema_index_(std::exchange(other.schema_index_, std::nullopt)),
+            name_(std::exchange(other.name_, {})) {
         }
 
         DelimiterGroup& operator=(DelimiterGroup&& other) noexcept {
@@ -660,17 +681,27 @@ namespace lotm::ini {
                 owned_ = std::move(other.owned_);
                 origin_ = std::exchange(other.origin_, SchemaOrigin::Empty);
                 schema_index_ = std::exchange(other.schema_index_, std::nullopt);
+                name_ = std::exchange(other.name_, {});
             }
             return *this;
         }
 
         explicit DelimiterGroup(
             std::span<const std::vector<std::string>> raw_levels,
-            std::span<const std::size_t> optional_level_indices = {}
+            std::span<const std::size_t> optional_level_indices = {},
+            std::string_view group_name = {}
         ) {
+            detail::validate_group_name(group_name);
+
             if (raw_levels.empty()) {
                 if (!optional_level_indices.empty()) {
                     throw std::invalid_argument("Cannot specify optional_levels on an empty DelimiterGroup.");
+                }
+                if (!group_name.empty()) {
+                    auto owned = std::make_shared<OwnedGroup>();
+                    owned->name = std::string{ group_name };
+                    name_ = owned->name;
+                    owned_ = std::move(owned);
                 }
                 return;
             }
@@ -701,6 +732,7 @@ namespace lotm::ini {
             }
 
             auto owned = std::make_shared<OwnedGroup>();
+            owned->name = std::string{ group_name };
             owned->text_buffer.reserve(total_chars);
 
             struct SliceRange {
@@ -757,6 +789,7 @@ namespace lotm::ini {
                 );
             }
 
+            name_ = owned->name;
             levels_ = owned->level_spans;
             owned_ = std::move(owned);
             origin_ = SchemaOrigin::Custom;
@@ -764,11 +797,13 @@ namespace lotm::ini {
 
         explicit DelimiterGroup(
             const std::vector<std::vector<std::string>>& raw_levels,
-            const std::vector<std::size_t>& optional_level_indices = {}
+            const std::vector<std::size_t>& optional_level_indices = {},
+            std::string_view group_name = {}
         )
             : DelimiterGroup(
                 std::span<const std::vector<std::string>>{ raw_levels },
-                std::span<const std::size_t>{ optional_level_indices }
+                std::span<const std::size_t>{ optional_level_indices },
+                group_name
             ) {
         }
 
@@ -783,11 +818,21 @@ namespace lotm::ini {
         }
 
         [[nodiscard]] static DelimiterGroup from_builtin_unchecked(std::size_t group_index) noexcept {
-            return DelimiterGroup{ INI_DELIMITER_GROUPS[group_index], SchemaOrigin::BuiltinIni, group_index };
+            return DelimiterGroup{
+                INI_DELIMITER_GROUPS[group_index],
+                SchemaOrigin::BuiltinIni,
+                INI_DELIMITER_GROUP_NAMES[group_index],
+                group_index
+            };
         }
 
         [[nodiscard]] static DelimiterGroup from_str_schema() noexcept {
-            return DelimiterGroup{ STR_DELIMITER_GROUP, SchemaOrigin::BuiltinStr, std::nullopt };
+            return DelimiterGroup{
+                STR_DELIMITER_GROUP,
+                SchemaOrigin::BuiltinStr,
+                STR_DELIMITER_GROUP_NAME,
+                std::nullopt
+            };
         }
 
         [[nodiscard]] static constexpr std::size_t builtin_count() noexcept {
@@ -848,6 +893,7 @@ namespace lotm::ini {
         }
 
         [[nodiscard]] SchemaOrigin origin() const noexcept { return origin_; }
+        [[nodiscard]] std::string_view name() const noexcept { return name_; }
         [[nodiscard]] bool is_static() const noexcept {
             return origin_ == SchemaOrigin::BuiltinIni || origin_ == SchemaOrigin::BuiltinStr;
         }
@@ -899,6 +945,7 @@ namespace lotm::ini {
         };
 
         struct OwnedGroup {
+            std::string name{};
             std::string text_buffer{};
             std::vector<std::vector<DelimiterRule>> compiled_levels{};
             std::vector<OwnedLevelIndex> level_indices{};
@@ -908,17 +955,20 @@ namespace lotm::ini {
         DelimiterGroup(
             SchemaGroup static_levels,
             SchemaOrigin origin,
+            std::string_view static_name,
             std::optional<std::size_t> index = std::nullopt
         ) noexcept
             : levels_(static_levels),
             origin_(origin),
-            schema_index_(index) {
+            schema_index_(index),
+            name_(static_name) {
         }
 
         SchemaGroup levels_{};
         std::shared_ptr<const OwnedGroup> owned_{};
         SchemaOrigin origin_{ SchemaOrigin::Empty };
         std::optional<std::size_t> schema_index_{ std::nullopt };
+        std::string_view name_{};
     };
 
 } // namespace lotm::ini

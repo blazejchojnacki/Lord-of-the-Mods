@@ -50,12 +50,18 @@ class IniInspectionReport:
         Frequency map of top-level ConstructLevel classes or StrEntry categories.
     errors : list[str]
         List of structural or delimiter mismatch diagnostics.
+    warnings : list[str]
+        List of non-fatal style warnings emitted during parsing (e.g. omitted `=`).
+    schemas : list[str]
+        Ordered list of detected `DelimiterGroup.name` values observed in the document.
 
     Examples
     --------
     >>> report = inspect_ini("Armor.ini", file_content="Armor HeroArmor\\nEnd\\n")
     >>> report.file_type
     '.ini'
+    >>> report.schemas
+    ['SingleLevel']
     >>> report.block_counts["Armor"]
     1
     """
@@ -68,58 +74,91 @@ class IniInspectionReport:
     total_top_level_items: int
     block_counts: dict[str, int] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    schemas: list[str] = field(default_factory=list)
+
+
+def _discover_scan_targets(target_path: str | os.PathLike[str]) -> list[Path]:
+    """Resolve a single file or recursively discover supported config files under a directory."""
+    target = Path(target_path)
+    if not target.exists():
+        raise IniParseError(f"Target path does not exist: {target}")
+
+    if target.is_file():
+        return [target]
+
+    return sorted(
+        p
+        for p in target.rglob("*")
+        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+    )
+
+
+def _scan_file_diagnostics(
+    file_path: Path,
+    *,
+    strict: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Parse a single file and return `(errors, warnings)`."""
+    if strict:
+        doc = ConstructFile(str(file_path), True)
+        return list(doc.errors), list(doc.warnings)
+
+    try:
+        doc = ConstructFile(str(file_path), False)
+        return list(doc.errors), list(doc.warnings)
+    except IniParseError as exc:
+        return [f"Fatal error while processing {file_path}: {exc}"], []
 
 
 def scan_ini(
     target_path: str | os.PathLike[str],
     *,
     strict: bool = False,
+    include_warnings: bool = False,
+    warn_as_error: bool = False,
 ) -> dict[Path, list[str]]:
     """
-    Scan a configuration file or directory tree for delimiter and nesting errors.
+    Scan a configuration file or directory tree for delimiter, nesting, and style diagnostics.
 
     Parameters
     ----------
     target_path : str | os.PathLike[str]
         File path or root directory to scan recursively for .ini, .inc, and .str files.
     strict : bool, default=False
-        If True, raises IniParseError on the first file containing errors.
+        If True, raises IniParseError on the first file containing structural errors.
+    include_warnings : bool, default=False
+        If True, appends style warnings (such as missing `=` delimiters) after structural
+        errors in each file's diagnostic list.
+    warn_as_error : bool, default=False
+        If True, raises IniParseError on the first file containing style warnings.
 
     Returns
     -------
     dict[Path, list[str]]
-        Mapping of file paths to their list of diagnostic error strings (empty list if clean).
+        Mapping of file paths to their list of diagnostic strings (empty list if clean).
 
     Raises
     ------
     IniParseError
-        If `target_path` does not exist or if `strict` is True and a scanned file
-        contains structural errors.
+        If `target_path` does not exist, if `strict` is True and a scanned file contains
+        structural errors, or if `warn_as_error` is True and a scanned file contains
+        style warnings.
 
     Examples
     --------
-    >>> results = scan_ini("data/ini")  # doctest: +SKIP
+    >>> results = scan_ini("data/ini", include_warnings=True)  # doctest: +SKIP
     """
-    target = Path(target_path)
-    if not target.exists():
-        raise IniParseError(f"Target path does not exist: {target}")
-
-    if target.is_file():
-        candidates = [target]
-    else:
-        candidates = sorted(
-            p
-            for p in target.rglob("*")
-            if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
-        )
+    candidates = _discover_scan_targets(target_path)
 
     report: dict[Path, list[str]] = {}
     for file_path in candidates:
-        if strict:
-            doc = ConstructFile(str(file_path), True)
-            report[file_path] = list(doc.errors)
-        else:
-            report[file_path] = list(_ini.scan_file_for_errors(str(file_path)))
+        errors, warnings = _scan_file_diagnostics(file_path, strict=strict)
+        if warn_as_error and warnings:
+            raise IniParseError(
+                f"Style warning(s) treated as error in {file_path}: {warnings[0]}"
+            )
+        report[file_path] = [*errors, *warnings] if include_warnings else errors
 
     return report
 
@@ -146,6 +185,7 @@ def inspect_ini(
     file_path: str | os.PathLike[str],
     *,
     strict: bool = False,
+    warn_as_error: bool = False,
     file_content: str | Buffer | None = None,
 ) -> IniInspectionReport:
     """
@@ -157,28 +197,40 @@ def inspect_ini(
         Path to the .ini, .inc, or .str file.
     strict : bool, default=False
         If True, raises IniParseError if structural errors are present.
+    warn_as_error : bool, default=False
+        If True, raises IniParseError if style warnings are present.
     file_content : str | Buffer | None, default=None
         Optional in-memory string or binary buffer protocol object.
 
     Returns
     -------
     IniInspectionReport
-        Structural breakdown of blocks, directives, and diagnostics.
+        Structural breakdown of schemas, blocks, directives, warnings, and errors.
 
     Raises
     ------
     IniParseError
-        If the file cannot be parsed or if `strict` is True and structural errors exist.
+        If the file cannot be parsed, if `strict` is True and structural errors exist,
+        or if `warn_as_error` is True and style warnings exist.
 
     Examples
     --------
     >>> report = inspect_ini("Weapon.ini", file_content="Weapon Bow\\nEnd\\n")
+    >>> report.schemas
+    ['Weapon']
     >>> report.block_counts["Weapon"]
     1
     """
     path_obj = Path(file_path)
     doc = ConstructFile(os.fspath(path_obj), strict, file_content)
+    warnings = list(doc.warnings)
+    if warn_as_error and warnings:
+        raise IniParseError(
+            f"Style warning(s) treated as error in {path_obj}: {warnings[0]}"
+        )
+
     top_items = doc.items
+    schemas = [group.name for group in doc.delimiters if group.name]
 
     block_counts: dict[str, int] = {}
     for item in top_items:
@@ -200,4 +252,6 @@ def inspect_ini(
         total_top_level_items=len(top_items),
         block_counts=block_counts,
         errors=list(doc.errors),
+        warnings=warnings,
+        schemas=schemas,
     )

@@ -813,6 +813,11 @@ namespace lotm::ini {
             }
         }
         const std::string_view ident = query->identifier.value_or(std::string_view{});
+        if (ident.empty()) {
+            throw std::invalid_argument(
+                "Localization key must use 'CATEGORY:Identifier' format with a non-empty identifier."
+            );
+        }
         for (const char c : ident) {
             if (c == '\r' || c == '\n') {
                 throw std::invalid_argument("Localization key identifier cannot contain newline characters.");

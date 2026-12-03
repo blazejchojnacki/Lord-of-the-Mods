@@ -86,7 +86,9 @@ def render_candidate_report(
     lines.append("### Within-Group Static Conflicts")
     lines.append("")
     if not groups_with_issues:
-        lines.append("No within-group duplicates, `=` mismatches, or cross-level shadows.")
+        lines.append(
+            "No within-group duplicates, `=` mismatches, or cross-level shadows."
+        )
         lines.append("")
     else:
         for grp_rep in groups_with_issues:

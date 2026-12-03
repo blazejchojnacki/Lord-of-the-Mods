@@ -30,7 +30,12 @@ from .preprocessor import (
     PreprocessorIndex,
     _format_block_label,
 )
-from .sources import WorkspaceEntry, WorkspaceInput, WorkspaceSource
+from .sources import (
+    WorkspaceEntry,
+    WorkspaceInput,
+    WorkspaceSource,
+    _normalize_virtual_key,
+)
 
 
 @dataclass(frozen=True)
@@ -123,6 +128,7 @@ class WorkspaceIndex:
         self,
         *,
         entries: list[WorkspaceEntry],
+        scoped_entries: list[WorkspaceEntry] | None = None,
         preprocessor: PreprocessorIndex,
         str_documents: dict[str, StrDocument],
         constructs: list[ConstructDefinition],
@@ -130,6 +136,9 @@ class WorkspaceIndex:
         parse_errors: list[FileIndexError],
     ) -> None:
         self._entries = tuple(entries)
+        self._scoped_entries = (
+            tuple(entries) if scoped_entries is None else tuple(scoped_entries)
+        )
         self._entries_by_key = {entry.key: entry for entry in entries}
         self._preprocessor = preprocessor
         self._str_documents = str_documents
@@ -209,6 +218,7 @@ class WorkspaceIndex:
         filter_pattern: str,
     ) -> WorkspaceIndex:
         """Index INI/INC constructs and STR entries in a single pass over `ws`."""
+        scoped_entries = ws.list_entries(filter_pattern=filter_pattern)
         preprocessor = PreprocessorIndex.from_source(
             ws, strict=strict, filter_pattern=filter_pattern
         )
@@ -277,6 +287,7 @@ class WorkspaceIndex:
 
         return cls(
             entries=list(ws.entries),
+            scoped_entries=scoped_entries,
             preprocessor=preprocessor,
             str_documents=str_documents,
             constructs=constructs,
@@ -288,6 +299,11 @@ class WorkspaceIndex:
     def entries(self) -> tuple[WorkspaceEntry, ...]:
         """Return all discovered workspace entries in deterministic sorted order."""
         return self._entries
+
+    @property
+    def scoped_entries(self) -> tuple[WorkspaceEntry, ...]:
+        """Return workspace entries matching the active ``filter_pattern`` in deterministic order."""
+        return self._scoped_entries
 
     @property
     def preprocessor(self) -> PreprocessorIndex:
@@ -326,7 +342,7 @@ class WorkspaceIndex:
 
     def get_entry(self, key: str) -> WorkspaceEntry | None:
         """Return the ``WorkspaceEntry`` for normalized `key`, or ``None`` if absent."""
-        return self._entries_by_key.get(key.replace("\\", "/").lstrip("/").lower())
+        return self._entries_by_key.get(_normalize_virtual_key(key))
 
     def find_construct_definitions(
         self,

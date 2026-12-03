@@ -10,13 +10,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import importlib
 
 
-def test_native_core_import():
+def test_native_core_import() -> None:
     """Verify that the private native C++ extension core loads cleanly."""
     core = importlib.import_module("lotm._core")
     assert hasattr(core, "big"), "Native extension missing 'big' submodule"
 
 
-def test_big_subpackage_exports():
+def test_big_subpackage_exports() -> None:
     """Verify that lotm.big exposes the unified C++ and Python public interface."""
     from lotm import big
 
@@ -24,6 +24,7 @@ def test_big_subpackage_exports():
     assert hasattr(big, "BigArchive")
     assert hasattr(big, "BigPacker")
     assert hasattr(big, "BigEntry")
+    assert hasattr(big, "BigOverwriteEntry")
     assert hasattr(big, "ProgressReport")
     assert hasattr(big, "BigDiff")
     assert hasattr(big, "BigDiffResult")
@@ -41,6 +42,7 @@ def test_big_subpackage_exports():
     assert hasattr(big, "create_patch")
     assert hasattr(big, "create_patch_to_memory")
     assert hasattr(big, "diff")
+    assert hasattr(big, "find_overwrites")
     assert hasattr(big, "load_overlay")
     assert hasattr(big, "pack")
     assert hasattr(big, "pack_to_memory")
@@ -48,13 +50,14 @@ def test_big_subpackage_exports():
     assert callable(big.create_patch)
     assert callable(big.create_patch_to_memory)
     assert callable(big.diff)
+    assert callable(big.find_overwrites)
     assert callable(big.load_overlay)
     assert callable(big.pack)
     assert callable(big.pack_to_memory)
     assert callable(big.unpack)
 
 
-def test_cli_modules_import():
+def test_cli_modules_import() -> None:
     """Verify that CLI entry point handlers and __main__ module are discoverable."""
     from lotm.big import cli
 

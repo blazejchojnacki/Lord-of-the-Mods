@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Literal, Self, TypeAlias
 
 from lotm._core import big as _big
+from lotm.big._paths import _normalize_entry_path
 from lotm.ini import (
     SUPPORTED_EXTENSIONS,
     ConstructFile,
@@ -70,7 +71,7 @@ class WorkspaceEntry:
 
 def _normalize_virtual_key(path_str: str) -> str:
     """Normalize a virtual path to lowercase POSIX separators without leading slashes."""
-    return path_str.replace("\\", "/").lstrip("/").lower()
+    return _normalize_entry_path(path_str).lstrip("/")
 
 
 def _matches_glob(path_str: str, pattern: str | None) -> bool:

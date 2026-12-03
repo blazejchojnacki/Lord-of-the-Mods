@@ -1,0 +1,268 @@
+# Lord-of-the-Mods
+# `lotm.big` — EA BIG4 Archive API
+
+[← Back to Python API Reference](../python-api.md) | [BIG4 Format Specification](../big4-format.md)
+
+The `lotm.big` package provides native C++20 packing, extraction, in-memory asset access, byte-level diffing, delta patch generation, and SAGE load-order overlay emulation for `.big` archives.
+
+## Public Exports & Exceptions
+
+* **Functions:** `pack`, `pack_to_memory`, `unpack`, `find_overwrites`, `diff`, `create_patch`, `create_patch_to_memory`, `load_overlay`
+* **Native Classes:** `BigArchive`, `BigEntry`, `BigOverwriteEntry`, `BigPacker`, `BigDiff`, `BigDiffResult`, `BigOverlay`, `BigOverlayEntry`, `ProgressReport`
+* **Exceptions:** `BigArchiveError` (`RuntimeError`), `BigFormatError(BigArchiveError)`, `BigSecurityError(BigArchiveError)`
+
+---
+
+## Progress Telemetry & Cancellation
+
+### `ProgressReport`
+Immutable telemetry object delivered to `progress_callback` during packing, extraction, and delta patch generation:
+* **`entry_name: str`** — Internal archive path of the active entry.
+* **`bytes_transferred: int`** — Bytes processed for the active entry so far.
+* **`file_size: int`** — Total uncompressed byte size of the active entry.
+* **`total_bytes_transferred: int`** — Cumulative payload bytes processed across the operation.
+* **`total_archive_size: int`** — Total payload bytes scheduled for the operation.
+
+Returning `False` from `progress_callback` cooperatively cancels the operation, raises `BigArchiveError`, and triggers RAII cleanup of partial or temporary files. Returning `True` or `None` continues execution.
+
+---
+
+## Packing Archives
+
+### `pack(source_dir, output_file, progress_callback=None) -> None`
+```python
+def pack(
+    source_dir: str | os.PathLike[str],
+    output_file: str | os.PathLike[str],
+    progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+) -> None
+```
+Packs a directory tree into a SAGE-compliant EA BIG4 archive atomically via a temporary sibling file (`.lotm_tmp`), normalizing separators to `\`, sorting the index table in case-sensitive ASCII order, and writing the EA `L219` padding block.
+
+* **`source_dir`**: Directory containing files to pack.
+* **`output_file`**: Destination `.big` file path.
+* **`progress_callback`**: Optional telemetry/cancellation callback.
+* **Raises**:
+  * `NotADirectoryError`: `source_dir` does not exist or is not a directory.
+  * `FileNotFoundError`: Parent directory of `output_file` does not exist.
+  * `ValueError`: `output_file` resides inside `source_dir` (self-inclusion) or duplicate case-insensitive entry paths exist.
+  * `BigFormatError`: Single file or total archive size exceeds the 4 GiB (32-bit) BIG4 limit.
+  * `BigArchiveError`: Disk I/O failure or cancellation via `progress_callback`.
+
+```python
+from pathlib import Path
+from lotm.big import pack, BigFormatError, BigArchiveError
+
+try:
+    pack(Path("mod_workspace/data"), Path("build/my_mod.big"))
+except ValueError as err:
+    print(f"Configuration error: {err}")
+except (BigFormatError, BigArchiveError) as err:
+    print(f"Native packing failed: {err}")
+```
+
+### `pack_to_memory(source, progress_callback=None) -> bytes`
+```python
+def pack_to_memory(
+    source: str | os.PathLike[str] | Mapping[str, Buffer] | Iterable[tuple[str, Buffer]],
+    progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+) -> bytes
+```
+Packs either a directory on disk or an in-memory mapping/iterable of `(archive_path, payload_buffer)` records directly into a contiguous BIG4 `bytes` object using zero-copy Buffer Protocol pinning (`bytes`, `bytearray`, `memoryview`).
+
+* **Raises**: `NotADirectoryError` (missing directory path), `ValueError` (empty, unsafe, or case-insensitively duplicate paths), `BigFormatError` (4 GiB limit), `BigArchiveError` (I/O failure or cancellation).
+
+```python
+from lotm.big import pack_to_memory
+
+virtual_mod = {
+    "data/weapon.ini": b"Damage=50",
+    "readme.txt": b"Mod v1.0",
+}
+archive_bytes = pack_to_memory(virtual_mod)
+```
+
+---
+
+## Unpacking Archives
+
+### `unpack(big_path, output_dir, filter_pattern=None, progress_callback=None, create_directories=True, safe_mode=False) -> list[BigEntry]`
+```python
+def unpack(
+    big_path: str | os.PathLike[str],
+    output_dir: str | os.PathLike[str],
+    filter_pattern: str | None = None,
+    progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+    create_directories: bool = True,
+    safe_mode: bool = False,
+) -> list[BigEntry]
+```
+Extracts entries from a BIG4 archive into `output_dir` after pre-flight bounds, Zip-Slip, symlink, NTFS device/ADS, and 20x Zip-Bomb amplification validation.
+
+* **`big_path`**: Source `.big` archive file path.
+* **`output_dir`**: Target extraction directory.
+* **`filter_pattern`**: Optional case-insensitive glob pattern (e.g., `"data/ini/*.ini"`) supporting `*` and `?`.
+* **`progress_callback`**: Optional telemetry/cancellation callback.
+* **`create_directories`**: Automatically creates `output_dir` when `True`; raises `FileNotFoundError` when `False` and `output_dir` is missing.
+* **`safe_mode`**: When `True`, stages all extracted files into a hidden same-volume temporary directory (`.lotm_stg_*`) and commits them transactionally with backup-and-rollback on cancellation or mid-commit I/O errors. Leaves `output_dir` untouched on failure (requires temporary free disk space on the target volume equal to the extracted batch size).
+* **Returns**: `list[BigEntry]` metadata records for the extracted entries.
+* **Raises**: `FileNotFoundError`, `ValueError`, `BigFormatError`, `BigSecurityError`, `BigArchiveError`.
+
+```python
+from pathlib import Path
+from lotm.big import unpack, BigSecurityError, BigFormatError
+
+try:
+    entries = unpack(Path("downloaded_mod.big"), Path("extracted/"), filter_pattern="*.ini")
+    print(f"Extracted {len(entries)} INI files.")
+except BigSecurityError as err:
+    print(f"Security violation aborted extraction: {err}")
+except BigFormatError as err:
+    print(f"Corrupted BIG4 archive: {err}")
+```
+
+### `find_overwrites(big_archive, output_dir, filter_pattern=None) -> list[BigOverwriteEntry]`
+```python
+def find_overwrites(
+    big_archive: str | os.PathLike[str] | BigArchive,
+    output_dir: str | os.PathLike[str],
+    filter_pattern: str | None = None,
+) -> list[BigOverwriteEntry]
+```
+Scans `output_dir` for existing files or directories that would collide with incoming archive entries, running the same glob filtering and path-security validation as `unpack()`. Returns `[]` if `output_dir` does not yet exist.
+
+```python
+from lotm.big import find_overwrites, unpack
+
+collisions = find_overwrites("downloaded_mod.big", "extracted/", filter_pattern="*.ini")
+for ow in collisions:
+    print(f"{ow.name}: {ow.existing_size} B -> {ow.size} B (dir={ow.is_directory})")
+
+unpack("downloaded_mod.big", "extracted/", filter_pattern="*.ini", safe_mode=True)
+```
+
+---
+
+## `BigArchive`, `BigEntry`, `BigPacker`, `BigOverwriteEntry`
+
+### `BigEntry`
+Immutable value-semantic metadata record (`__eq__`, `__lt__`, `__hash__`) exposing:
+* **`name: str`** — Internal archive entry path.
+* **`offset: int`** — Absolute byte offset of the payload in the archive.
+* **`size: int`** — Uncompressed payload size in bytes.
+
+### `BigArchive`
+Object-oriented reader and extractor supporting the context manager protocol (`with BigArchive(path) as arc:`).
+
+* **`BigArchive(file_path: str | os.PathLike[str])`**: Opens and parses the archive header and index table.
+* **Properties & Lifecycle**:
+  * `.file_path -> Path`: Bound archive file path on disk.
+  * `.closed -> bool`: `True` once closed.
+  * `.close() -> None`: Releases the in-memory index and marks the handle closed.
+* **Methods**:
+  * `get_entries(filter_pattern: str = "") -> list[BigEntry]`: Returns indexed entries, optionally filtered by glob pattern.
+  * `resolve(entry_name: str) -> BigEntry`: $O(1)$ case-insensitive metadata lookup with slash normalization.
+  * `read_entry(entry: str | BigEntry) -> bytes`: Reads a single entry directly into memory as `bytes` (Buffer Protocol compatible) while releasing the GIL.
+  * `stream_entry(entry: str | BigEntry, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams an entry payload in up to 1 MiB zero-copy `memoryview` chunks without materializing the entire asset in RAM; returning `False` stops streaming.
+  * `find_overwrites(output_dir, filter_pattern="") -> list[BigOverwriteEntry]`: Scans `output_dir` for existing file or directory collisions while releasing the GIL.
+  * `extract_all(output_dir, progress_callback=None, filter_pattern="", create_directories=True, safe_mode=False) -> None`: Low-level native extraction routine used by `unpack()`.
+
+```python
+from lotm.big import BigArchive, BigArchiveError
+
+try:
+    with BigArchive("downloaded_mod.big") as arc:
+        meta = arc.resolve("data/ini/weapon.ini")
+        raw_ini = arc.read_entry(meta)
+
+        def _consume_chunk(chunk: memoryview) -> bool:
+            return True
+
+        arc.stream_entry("data/movies/intro.vp6", _consume_chunk)
+except BigArchiveError as err:
+    print(f"Archive operation failed: {err}")
+```
+
+### `BigPacker`
+Low-level native packing class exposing static methods `BigPacker.pack_from_directory(source_dir, output_file, progress_callback=None)` and `BigPacker.pack_to_memory(source, progress_callback=None)` (accepting a directory path or `Sequence[tuple[str, Buffer]]`).
+
+### `BigOverwriteEntry`
+Immutable value-semantic collision record (`__eq__`, `__lt__`, `__hash__`) returned by `find_overwrites()`:
+* **`entry: BigEntry`** — Incoming archive entry metadata record.
+* **`target_path: Path`** — Canonical destination path on disk.
+* **`existing_size: int`** — Size in bytes of the existing on-disk file (`0` when `is_directory` is `True`).
+* **`is_directory: bool`** — `True` if an existing directory occupies `target_path`.
+* **Convenience Properties**: `.name`, `.size`, `.offset` (forwarded from `.entry`).
+
+---
+
+## Archive Comparison & Delta Patching
+
+### `diff(base_archive, target_archive, filter_pattern=None) -> BigDiffResult`
+```python
+def diff(
+    base_archive: str | os.PathLike[str] | BigArchive,
+    target_archive: str | os.PathLike[str] | BigArchive,
+    filter_pattern: str | None = None,
+) -> BigDiffResult
+```
+Compares two archives structurally and byte-by-byte (accepting file paths or open `BigArchive` instances). Returns a `BigDiffResult` exposing `.added`, `.removed`, `.modified`, `.unchanged` (`list[BigEntry]`), and `.has_differences` (`bool`).
+
+### `create_patch(base_archive, target_archive, output_file, filter_pattern=None, progress_callback=None) -> None`
+```python
+def create_patch(
+    base_archive: str | os.PathLike[str] | BigArchive,
+    target_archive: str | os.PathLike[str] | BigArchive,
+    output_file: str | os.PathLike[str],
+    filter_pattern: str | None = None,
+    progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+) -> None
+```
+Writes a minimal standalone delta patch `.big` archive containing only entries that were added or modified in `target_archive`. Rejects overwriting either input archive (`ValueError`).
+
+### `create_patch_to_memory(base_archive, target_archive, filter_pattern=None, progress_callback=None) -> bytes`
+```python
+def create_patch_to_memory(
+    base_archive: str | os.PathLike[str] | BigArchive,
+    target_archive: str | os.PathLike[str] | BigArchive,
+    filter_pattern: str | None = None,
+    progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+) -> bytes
+```
+In-memory counterpart to `create_patch()`, returning the serialized delta patch as `bytes`.
+
+### `BigDiff`
+Low-level native comparison class exposing static overloads `BigDiff.compare(...)`, `BigDiff.create_patch(...)`, and `BigDiff.create_patch_to_memory(...)` for both `BigArchive` pairs and filesystem path pairs.
+
+---
+
+## Load-Order Overlay Emulation
+
+### `load_overlay(source) -> BigOverlay`
+```python
+def load_overlay(
+    source: str | os.PathLike[str] | Iterable[str | os.PathLike[str]],
+) -> BigOverlay
+```
+Constructs a SAGE engine "last-wins" virtual file tree from either a directory (mounting all `.big` files in alphabetical order) or an explicit iterable of `.big` file paths. Raises `NotADirectoryError` for an invalid directory path and `FileNotFoundError` for any missing archive file.
+
+### `BigOverlay` & `BigOverlayEntry`
+`BigOverlay` supports context management (`with load_overlay(...) as overlay:`), incremental mounting, and asset reading:
+* **Factories & Mounting**: `BigOverlay()`, `BigOverlay.from_directory(dir_path)`, `BigOverlay.from_archives(archive_paths)`, `.mount(archive_path)`.
+* **Properties & Lifecycle**: `.mounted_archives -> list[Path]`, `.closed -> bool`, `.close() -> None`.
+* **Lookup & I/O**:
+  * `get_entries(filter_pattern: str = "") -> list[BigOverlayEntry]`: Returns deduplicated effective entries sorted alphabetically.
+  * `resolve(entry_name: str) -> BigOverlayEntry`: Resolves the winning entry record.
+  * `read_entry(entry_name: str) -> bytes`: Reads the winning payload into memory.
+  * `stream_entry(entry_name: str, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams the winning payload in chunks.
+
+Each `BigOverlayEntry` supports value semantics (`__eq__`, `__lt__`, `__hash__`) and exposes `.entry` (`BigEntry`), `.source_archive` (`Path`), `.override_count` (`int`), `.name`, `.size`, and `.offset`.
+
+```python
+from lotm.big import load_overlay
+
+with load_overlay(["01_base.big", "02_patch.big", "03_mod.big"]) as overlay:
+    resolved = overlay.resolve("data/ini/weapon.ini")
+    print(f"Winning archive: {resolved.source_archive.name} (overrides={resolved.override_count})")
+    weapon_bytes = overlay.read_entry("data/ini/weapon.ini")
+```

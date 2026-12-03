@@ -61,6 +61,46 @@ def test_ini_cli_scan_with_errors_non_strict_and_strict(
     assert "Command 'ini scan' failed: Strict scan failed:" in stderr_strict
 
 
+def test_ini_cli_scan_warnings_and_warn_as_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify `lotm ini scan` with --show-warnings and --warn-as-error flags."""
+    warn_dir = tmp_path / "warn_scan"
+    warn_dir.mkdir()
+    (warn_dir / "clean.ini").write_text("Armor A\nEnd\n", encoding="utf-8")
+    (warn_dir / "missing_eq.ini").write_text(
+        "Object GondorGuard\n    Draw W3DScriptedModelDraw ModuleTag_01\n    End\nEnd\n",
+        encoding="utf-8",
+    )
+
+    # Without --show-warnings, warning-only file scans cleanly on stdout
+    rc_default = umbrella_cli.main(["ini", "scan", str(warn_dir)])
+    assert rc_default == umbrella_cli.EXIT_SUCCESS
+    stdout_def, stderr_def = capsys.readouterr()
+    assert "Scanned 2 file(s): 2 clean, 0 with errors." in stdout_def
+    assert stderr_def == ""
+
+    # With --show-warnings, prints warning count and [warning] lines to stderr and exits 0
+    rc_show = umbrella_cli.main(["ini", "scan", str(warn_dir), "--show-warnings"])
+    assert rc_show == umbrella_cli.EXIT_SUCCESS
+    stdout_show, stderr_show = capsys.readouterr()
+    assert stdout_show == ""
+    assert "2 clean, 0 with errors, 1 with warnings." in stderr_show
+    assert "(1 warning(s)):" in stderr_show
+    assert "[warning] Style warning: missing '='" in stderr_show
+
+    # With --warn-as-error, prints warnings and exits EXIT_ERROR
+    rc_fail = umbrella_cli.main(["ini", "scan", str(warn_dir), "--warn-as-error"])
+    assert rc_fail == umbrella_cli.EXIT_ERROR
+    _, stderr_fail = capsys.readouterr()
+    assert "[warning] Style warning: missing '='" in stderr_fail
+    assert (
+        "Command 'ini scan' failed: Scan failed: 1 file(s) contain style warnings."
+        in stderr_fail
+    )
+
+
 def test_ini_cli_format_to_output_in_place_and_canonical_flags(
     tmp_path: Path,
     malformed_ini_file: Path,
@@ -128,25 +168,52 @@ def test_ini_cli_inspect_clean_empty_and_malformed_files(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Verify `lotm ini inspect` output across clean, blockless, and malformed files."""
-    # Clean file with blocks
+    """Verify `lotm ini inspect` output across clean, blockless, warning, and malformed files."""
+    # Clean file with blocks and detected schema name
     rc_clean = umbrella_cli.main(["ini", "inspect", str(sample_ini_file), "--strict"])
     assert rc_clean == umbrella_cli.EXIT_SUCCESS
     stdout_clean, stderr_clean = capsys.readouterr()
+    assert "Schemas:         Object" in stdout_clean
     assert "Defines:         1" in stdout_clean
     assert "Includes:        2" in stdout_clean
     assert "Block Breakdown:" in stdout_clean
     assert "Object: 1" in stdout_clean
     assert stderr_clean == ""
 
-    # File without blocks (only defines/comments)
+    # File without blocks (only defines/comments) reports Schemas: None
     only_defines = tmp_path / "macros.inc"
     only_defines.write_text("#define MACRO_A 10\n; just a comment\n", encoding="utf-8")
     rc_noblocks = umbrella_cli.main(["ini", "inspect", str(only_defines)])
     assert rc_noblocks == umbrella_cli.EXIT_SUCCESS
     stdout_noblocks, _ = capsys.readouterr()
+    assert "Schemas:         None" in stdout_noblocks
     assert "Defines:         1" in stdout_noblocks
     assert "Block Breakdown:" not in stdout_noblocks
+
+    # File with style warnings under --show-warnings and --warn-as-error
+    warn_ini = tmp_path / "warn_inspect.ini"
+    warn_ini.write_text(
+        "Object GondorGuard\n    Draw W3DScriptedModelDraw ModuleTag_01\n    End\nEnd\n",
+        encoding="utf-8",
+    )
+    rc_warn_show = umbrella_cli.main(
+        ["ini", "inspect", str(warn_ini), "--show-warnings"]
+    )
+    assert rc_warn_show == umbrella_cli.EXIT_SUCCESS
+    stdout_ws, stderr_ws = capsys.readouterr()
+    assert "Schemas:         Object" in stdout_ws
+    assert "Warnings (1):" in stderr_ws
+    assert "missing '='" in stderr_ws
+
+    rc_warn_err = umbrella_cli.main(
+        ["ini", "inspect", str(warn_ini), "--warn-as-error"]
+    )
+    assert rc_warn_err == umbrella_cli.EXIT_ERROR
+    _, stderr_we = capsys.readouterr()
+    assert "Warnings (1):" in stderr_we
+    assert (
+        "Command 'ini inspect' failed: Inspect failed: 1 style warning(s)" in stderr_we
+    )
 
     # Malformed file in non-strict mode prints errors to stderr
     rc_malformed = umbrella_cli.main(["ini", "inspect", str(malformed_ini_file)])

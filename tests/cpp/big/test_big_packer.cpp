@@ -590,3 +590,31 @@ TEST_CASE("BigPacker In-Memory Serialization", "[big_pack][memory]") {
         );
     }
 }
+
+TEST_CASE("BigPacker Atomic Overwrite Commit", "[big_pack][atomic]") {
+    ScopedPackEnv env;
+
+    SECTION("Positive scenario: Overwriting an existing .big archive replaces it atomically with no temp artifacts") {
+        {
+            std::ofstream pre(env.out_file, std::ios::binary);
+            pre << "STALE_ARCHIVE_BYTES";
+        }
+        env.create_dummy_file("unit.ini", "Health=250");
+
+        REQUIRE_NOTHROW(BigPacker::pack_from_directory(env.src_dir, env.out_file));
+        REQUIRE(std::filesystem::exists(env.out_file));
+
+        std::ifstream in(env.out_file, std::ios::binary);
+        char magic[5] = { 0 };
+        in.read(magic, 4);
+        REQUIRE(std::string_view(magic) == "BIG4");
+
+        std::size_t temp_count = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(env.root_dir)) {
+            if (entry.path().filename().string().ends_with(".lotm_tmp")) {
+                ++temp_count;
+            }
+        }
+        REQUIRE(temp_count == 0);
+    }
+}

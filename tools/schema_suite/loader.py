@@ -29,18 +29,14 @@ _GROUP_LEVEL_ARRAY_RE = re.compile(
     r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
     re.DOTALL,
 )
-_OPTIONAL_LEVEL_RE = re.compile(
-    r"\{\s*(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*,\s*true\s*\}"
-)
+_OPTIONAL_LEVEL_RE = re.compile(r"\{\s*(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*,\s*true\s*\}")
 _BUILTIN_GROUPS_ARRAY_RE = re.compile(
     r"inline\s+constexpr\s+auto\s+BUILTIN_INI_DELIMITER_GROUPS\s*=\s*"
     r"std::to_array<SchemaGroup>\s*\(\s*\{(.*?)\}\s*\)\s*;",
     re.DOTALL,
 )
 _BUILTIN_GROUP_REF_RE = re.compile(r"schema_tables::(G_[A-Z0-9_]+|G\d+)")
-_LINE_QUOTED_DELIM_RE = re.compile(
-    r'^\s*"((?:\\.|[^"\\])*)"\s*,?\s*(?://\s*(.*))?$'
-)
+_LINE_QUOTED_DELIM_RE = re.compile(r'^\s*"((?:\\.|[^"\\])*)"\s*,?\s*(?://\s*(.*))?$')
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9]+")
 
 
@@ -350,9 +346,7 @@ def export_schema_python(
     lines.append("OPTIONAL_LEVELS: dict[str, list[int]] = {")
     for grp in groups:
         if grp.optional_levels:
-            lines.append(
-                f"    {json.dumps(grp.name)}: {list(grp.optional_levels)},"
-            )
+            lines.append(f"    {json.dumps(grp.name)}: {list(grp.optional_levels)},")
     lines.append("}")
     lines.append("")
 
@@ -398,10 +392,15 @@ def load_candidate_schema(schema_path: str | os.PathLike[str]) -> CandidateSchem
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    raw_mapping = getattr(module, "SCHEMA_GROUPS", None)
-    if not isinstance(raw_mapping, Mapping):
+    missing = object()
+    raw_mapping = getattr(module, "SCHEMA_GROUPS", missing)
+    if raw_mapping is missing:
         raise ValueError(
             f"Candidate schema '{path}' must define a mapping named SCHEMA_GROUPS."
+        )
+    if not isinstance(raw_mapping, Mapping):
+        raise TypeError(
+            f"SCHEMA_GROUPS in '{path}' must be a mapping, got {type(raw_mapping).__name__}."
         )
     if not raw_mapping:
         raise ValueError(f"SCHEMA_GROUPS in '{path}' cannot be empty.")
@@ -451,7 +450,9 @@ def load_candidate_schema(schema_path: str | os.PathLike[str]) -> CandidateSchem
 
         materialized_levels: list[list[str]] = []
         for lvl_idx, level_seq in enumerate(raw_levels):
-            if not isinstance(level_seq, Sequence) or isinstance(level_seq, (str, bytes)):
+            if not isinstance(level_seq, Sequence) or isinstance(
+                level_seq, (str, bytes)
+            ):
                 raise TypeError(
                     f"Group '{group_name}' level L{lvl_idx} must be a sequence of strings."
                 )

@@ -94,7 +94,7 @@ def _create_rich_workspace(root: Path) -> Path:
         'OBJECT:GondorAragorn\n    "Aragorn"\nEnd\n'
         'TOOLTIP:AragornDesc\n    "Ranger of the North"\nEnd\n'
         'GUI:HeroBanner\n    "Hero Ready"\nEnd\n'
-        'GUI\n    "Bare GUI"\nEnd\n'
+        'GUI:MenuTitle\n    "Main Menu"\nEnd\n'
         "CREDITS:EmptyEntry\n    ; comment only\nEnd\n",
         encoding="utf-8",
     )
@@ -149,7 +149,7 @@ def test_workspace_index_constructs_and_str_definitions(tmp_path: Path) -> None:
     assert len(idx.find_constructs_by_class("Draw =", top_level_only=False)) == 1
     assert idx.find_constructs_by_class("   ") == []
 
-    # STR definitions: combined key, split args, bare category, case sensitivity
+    # STR definitions: combined key, split args, category query, case sensitivity
     aragorn_str = idx.find_str_definitions("object:gondoraragorn")
     assert len(aragorn_str) == 1
     assert aragorn_str[0].text == "Aragorn"
@@ -171,14 +171,11 @@ def test_workspace_index_constructs_and_str_definitions(tmp_path: Path) -> None:
     assert idx.find_str_definitions("", "GondorAragorn") == []
     assert idx.find_str_definitions("   ") == []
     assert idx.find_str_definitions(":NoCategory") == []
-
-    bare_gui = idx.find_str_definitions("GUI", "")
-    assert len(bare_gui) == 1
-    assert bare_gui[0].key == "GUI"
-    assert idx.find_str_definitions("GUI:") == bare_gui
+    assert idx.find_str_definitions("GUI", "") == []
+    assert idx.find_str_definitions("GUI:") == []
 
     all_gui = idx.find_str_definitions("gui")
-    assert {d.key for d in all_gui} == {"GUI:HeroBanner", "GUI"}
+    assert {d.key for d in all_gui} == {"GUI:HeroBanner", "GUI:MenuTitle"}
     assert idx.find_str_definitions("gui", case_sensitive=True) == []
     assert len(idx.find_str_definitions("GUI", case_sensitive=True)) == 2
 
@@ -391,11 +388,15 @@ def test_workspace_index_overlays_and_str_parse_errors(tmp_path: Path) -> None:
     assert hero_str.definitions[0].source_entry.override_count == 1
     assert len(hero_str.references) == 1
 
-    # Lenient vs strict .str errors (orphan statement + SAGE identifier bounds violation)
+    # Lenient vs strict .str errors (orphan statement, bare category header, and SAGE identifier bounds violation)
     err_ws = tmp_path / "str_err_ws"
     (err_ws / "lang").mkdir(parents=True)
     (err_ws / "lang" / "orphan.str").write_text(
         'OrphanedLine\nOBJECT:Ok\n    "Ok"\nEnd\n',
+        encoding="utf-8",
+    )
+    (err_ws / "lang" / "bare_header.str").write_text(
+        'GUI\n    "Bare Header"\nEnd\n',
         encoding="utf-8",
     )
     overlong_ident = "I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 5)
@@ -406,7 +407,11 @@ def test_workspace_index_overlays_and_str_parse_errors(tmp_path: Path) -> None:
 
     lenient = workspace.index_workspace(err_ws, strict=False)
     err_paths = {e.entry.path for e in lenient.parse_errors}
-    assert err_paths == {"lang/orphan.str", "lang/fatal_bounds.str"}
+    assert err_paths == {
+        "lang/orphan.str",
+        "lang/bare_header.str",
+        "lang/fatal_bounds.str",
+    }
 
     with pytest.raises(ini.IniParseError):
         workspace.index_workspace(err_ws, strict=True)

@@ -179,10 +179,11 @@ namespace lotm::python {
             sub, "DelimiterGroup", "Immutable handle to a pre-compiled schema group of delimiter levels"
         )
             .def(nb::init<>(), "Creates an empty DelimiterGroup")
-            .def(nb::init<const std::vector<std::vector<std::string>>&, const std::vector<std::size_t>&>(),
+            .def(nb::init<const std::vector<std::vector<std::string>>&, const std::vector<std::size_t>&, std::string_view>(),
                 nb::arg("levels"),
                 nb::arg("optional_levels") = std::vector<std::size_t>{},
-                "Prevalidates and compiles a sequence of delimiter string levels and optional level indices into an immutable DelimiterGroup")
+                nb::arg("name") = "",
+                "Prevalidates and compiles a sequence of delimiter string levels, optional level indices, and optional name into an immutable DelimiterGroup")
             .def_static("from_builtin", &lotm::ini::DelimiterGroup::from_builtin,
                 nb::arg("group_index"),
                 "Returns a zero-copy handle to a built-in INI/INC schema group by index")
@@ -190,6 +191,8 @@ namespace lotm::python {
                 "Returns a zero-copy handle to the built-in .str localization schema group")
             .def_static("builtin_count", &lotm::ini::DelimiterGroup::builtin_count,
                 "Returns the total number of built-in INI/INC delimiter groups")
+            .def_prop_ro("name", &lotm::ini::DelimiterGroup::name,
+                "Canonical PascalCase schema name, or empty string for unnamed custom or empty groups")
             .def_prop_ro("is_static", &lotm::ini::DelimiterGroup::is_static,
                 "True if backed directly by compile-time .rodata schema tables")
             .def_prop_ro("is_str_schema", &lotm::ini::DelimiterGroup::is_str_schema,
@@ -227,7 +230,11 @@ namespace lotm::python {
             return self == other;
                 })
             .def("__repr__", [](const lotm::ini::DelimiterGroup& self) {
-            std::string out = "<DelimiterGroup origin='";
+            std::string out = "<DelimiterGroup";
+            if (!self.name().empty()) {
+                out += " name='" + std::string{ self.name() } + "'";
+            }
+            out += " origin='";
             switch (self.origin()) {
             case lotm::ini::SchemaOrigin::Empty:
                 out += "empty";

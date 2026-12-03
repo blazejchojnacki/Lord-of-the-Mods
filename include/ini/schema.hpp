@@ -692,6 +692,57 @@ namespace lotm::ini {
         BUILTIN_INI_DELIMITER_GROUPS;
 
     /**
+     * @brief Canonical PascalCase names corresponding 1-to-1 with BUILTIN_INI_DELIMITER_GROUPS.
+     */
+    inline constexpr std::array<std::string_view, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUP_NAMES = {
+        "SingleLevel",
+        "Object",
+        "FXParticleSystem",
+        "FXList",
+        "AwardSystem",
+        "ControlBarScheme",
+        "CreateAHeroSystem",
+        "CrowdResponse",
+        "EVA",
+        "ExperienceLevels",
+        "FireLogicSystem",
+        "FormationAssistant",
+        "InGameNotificationBox",
+        "InGameUI",
+        "LargeGroupAudio",
+        "ObjectCreationList",
+        "Stances",
+        "StrategicHUD",
+        "Weapon",
+        "WindowTransition",
+        "AIData",
+        "SkirmishAIData",
+        "ArmySummaryDescription",
+        "LivingWorld",
+        "AutoResolveLeadership",
+        "LivingWorldAutoResolveBonus",
+        "LivingWorldBuilding",
+        "LivingWorldRegionEffects",
+        "LivingWorldCampaign",
+        "RegionCampaign",
+        "LinearCampaign"
+    };
+
+    static_assert([]() constexpr noexcept {
+        for (std::size_t i = 0; i < INI_DELIMITER_GROUP_NAMES.size(); ++i) {
+            if (INI_DELIMITER_GROUP_NAMES[i].empty()) {
+                return false;
+            }
+            for (std::size_t j = i + 1; j < INI_DELIMITER_GROUP_NAMES.size(); ++j) {
+                if (INI_DELIMITER_GROUP_NAMES[i] == INI_DELIMITER_GROUP_NAMES[j]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }(), "All built-in INI schema group names must be non-empty and unique.");
+
+    /**
      * @brief Resolves the built-in index of a compile-time schema group table without hardcoding numeric offsets.
      */
     [[nodiscard]] constexpr std::optional<std::size_t> find_builtin_group_index(SchemaGroup target) noexcept {
@@ -779,6 +830,8 @@ namespace lotm::ini {
      */
     inline constexpr auto BUILTIN_STR_DELIMITER_GROUP = std::to_array<SchemaLevel>({ STR_DELIMITER_LEVEL });
     inline constexpr std::array<SchemaLevel, 1> STR_DELIMITER_GROUP = BUILTIN_STR_DELIMITER_GROUP;
+    inline constexpr std::string_view STR_DELIMITER_GROUP_NAME = "StrSchema";
+    static_assert(!STR_DELIMITER_GROUP_NAME.empty(), "Built-in STR schema name must be non-empty.");
 
     namespace detail {
 

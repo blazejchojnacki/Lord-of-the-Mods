@@ -121,6 +121,25 @@ namespace lotm::ini {
 
                 std::string cat{ matched_rule->raw };
                 std::string ident = detail::join_views(remaining);
+                const bool has_colon =
+                    lexed.line_tokens.size() > matched_rule->token_count &&
+                    lexed.line_tokens[matched_rule->token_count] == ":";
+
+                if (!has_colon || ident.empty()) {
+                    const std::string header_display = detail::join_views(lexed.words_signs);
+                    const std::string err_msg = !has_colon
+                        ? ("Invalid .str entry header '" + header_display +
+                            "': expected 'CATEGORY:Identifier' (missing ':') at " +
+                            std::string{ file_path } + ":" + std::to_string(line_num))
+                        : ("Invalid .str entry header '" + header_display +
+                            "': missing identifier after ':' at " +
+                            std::string{ file_path } + ":" + std::to_string(line_num));
+                    doc.errors.push_back(err_msg);
+                    if (strict) {
+                        throw IniParseError(err_msg);
+                    }
+                }
+
                 validate_sage_bounds(cat, ident);
 
                 active_entry = StrEntry{

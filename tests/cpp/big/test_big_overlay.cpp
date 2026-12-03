@@ -207,3 +207,66 @@ TEST_CASE("BigOverlay Load-Order Resolution and Override Semantics", "[big_overl
         REQUIRE_THROWS_AS(overlay.mount(arc2), BigArchiveError);
     }
 }
+
+TEST_CASE("BigOverlay Chunk Streaming", "[big_overlay][stream]") {
+    ScopedOverlayEnv env;
+
+    const std::string base_payload(1500000, 'A');
+    const std::string winning_payload(1500000, 'B');
+
+    auto arc1 = env.create_archive("01_base.big", {
+        { "data/large.bin", base_payload },
+        { "data/empty.bin", "" }
+        });
+
+    auto arc2 = env.create_archive("02_override.big", {
+        { "data/large.bin", winning_payload }
+        });
+
+    auto overlay = BigOverlay::from_archives({ arc1, arc2 });
+
+    SECTION("Positive scenario: Streams winning overridden payload across multiple chunks and handles empty entries") {
+        std::string collected;
+        std::size_t chunk_count = 0;
+
+        overlay.stream_entry("DATA\\LARGE.BIN", [&](std::span<const uint8_t> chunk) -> bool {
+            collected.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+            ++chunk_count;
+            return true;
+            });
+
+        REQUIRE(chunk_count >= 2);
+        REQUIRE(collected == winning_payload);
+
+        std::size_t empty_calls = 0;
+        overlay.stream_entry("data/empty.bin", [&](std::span<const uint8_t> chunk) -> bool {
+            REQUIRE(chunk.empty());
+            ++empty_calls;
+            return true;
+            });
+        REQUIRE(empty_calls == 1);
+    }
+
+    SECTION("Positive scenario: Returning false from chunk callback stops streaming early") {
+        std::size_t chunk_count = 0;
+        overlay.stream_entry("data/large.bin", [&](std::span<const uint8_t>) -> bool {
+            ++chunk_count;
+            return false;
+            });
+
+        REQUIRE(chunk_count == 1);
+    }
+
+    SECTION("Negative scenarios: Missing entry or closed overlay throws BigArchiveError") {
+        REQUIRE_THROWS_AS(
+            overlay.stream_entry("data/missing.bin", [](std::span<const uint8_t>) { return true; }),
+            BigArchiveError
+        );
+
+        overlay.close();
+        REQUIRE_THROWS_AS(
+            overlay.stream_entry("data/large.bin", [](std::span<const uint8_t>) { return true; }),
+            BigArchiveError
+        );
+    }
+}

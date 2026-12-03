@@ -233,9 +233,12 @@ def test_format_ini_atomic_file_output_and_cleanup_on_failure(
 
     # format_ini atomic write cleanup when os.replace fails
     fail_dest = tmp_path / "formatted_out" / "atomic_fail.ini"
-    tmp_sibling = fail_dest.with_name(f".{fail_dest.name}.lotm_tmp")
+    created_tmp: list[Path] = []
 
     def _mock_replace_fail(src: os.PathLike[str], dst: os.PathLike[str]) -> None:
+        src_path = Path(src)
+        assert src_path.is_file()
+        created_tmp.append(src_path)
         raise OSError("Simulated atomic rename failure")
 
     with monkeypatch.context() as m:
@@ -243,9 +246,10 @@ def test_format_ini_atomic_file_output_and_cleanup_on_failure(
         with pytest.raises(OSError, match="Simulated atomic rename failure"):
             ini.format_ini(sample_ini_file, output_path=fail_dest, strict=True)
 
-    assert not tmp_sibling.exists()
+    assert len(created_tmp) == 1
+    assert not created_tmp[0].exists()
     assert not fail_dest.exists()
 
-    # Ensure no leftover .lotm_tmp artifacts remain after a successful atomic write
+    # Ensure no leftover .lotm_tmp artifacts remain after atomic write operations
     leftovers = list((tmp_path / "formatted_out").glob("*.lotm_tmp"))
     assert leftovers == []

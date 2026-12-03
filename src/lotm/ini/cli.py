@@ -13,7 +13,11 @@ import argparse
 import sys
 from pathlib import Path
 
-from lotm.ini.diagnostics import inspect_ini, scan_ini
+from lotm.ini.diagnostics import (
+    _discover_scan_targets,
+    _scan_file_diagnostics,
+    inspect_ini,
+)
 from lotm.ini.formatter import format_ini
 from lotm.ini.parser import IniParseError
 
@@ -23,22 +27,46 @@ EXIT_ERROR = 1
 
 def _handle_scan(args: argparse.Namespace) -> int:
     """Execute `lotm ini scan` across a target file or directory."""
-    target = Path(args.target)
-    results = scan_ini(target, strict=False)
+    candidates = _discover_scan_targets(args.target)
+    results: dict[Path, tuple[list[str], list[str]]] = {
+        file_path: _scan_file_diagnostics(file_path, strict=False)
+        for file_path in candidates
+    }
 
+    show_warnings = bool(args.show_warnings or args.warn_as_error)
     total_files = len(results)
-    files_with_errors = {path: errs for path, errs in results.items() if errs}
+    files_with_errors = {p: errs for p, (errs, _) in results.items() if errs}
+    files_with_warnings = {p: warns for p, (_, warns) in results.items() if warns}
     clean_files = total_files - len(files_with_errors)
 
-    lines: list[str] = [
-        f"Scanned {total_files} file(s): {clean_files} clean, {len(files_with_errors)} with errors."
-    ]
-    for file_path, errs in files_with_errors.items():
-        lines.append(f"\n[{file_path}] ({len(errs)} error(s)):")
+    summary = (
+        f"Scanned {total_files} file(s): {clean_files} clean, "
+        f"{len(files_with_errors)} with errors"
+    )
+    if show_warnings:
+        summary += f", {len(files_with_warnings)} with warnings"
+    summary += "."
+
+    lines: list[str] = [summary]
+    for file_path, (errs, warns) in results.items():
+        active_warns = warns if show_warnings else []
+        if not errs and not active_warns:
+            continue
+        header_parts: list[str] = []
+        if errs:
+            header_parts.append(f"{len(errs)} error(s)")
+        if active_warns:
+            header_parts.append(f"{len(active_warns)} warning(s)")
+        lines.append(f"\n[{file_path}] ({', '.join(header_parts)}):")
         for err in errs:
             lines.append(f"  - {err}")
+        for warn in active_warns:
+            lines.append(f"  - [warning] {warn}")
 
     report_text = "\n".join(lines) + "\n"
+    has_findings = bool(files_with_errors) or (
+        show_warnings and bool(files_with_warnings)
+    )
 
     if args.output:
         out_path = Path(args.output)
@@ -46,12 +74,16 @@ def _handle_scan(args: argparse.Namespace) -> int:
         out_path.write_text(report_text, encoding="utf-8")
         print(f"Scan report written to '{out_path}'.")
     else:
-        stream = sys.stderr if files_with_errors else sys.stdout
+        stream = sys.stderr if has_findings else sys.stdout
         print(report_text, end="", file=stream)
 
     if args.strict and files_with_errors:
         raise IniParseError(
             f"Strict scan failed: {len(files_with_errors)} file(s) contain structural errors."
+        )
+    if args.warn_as_error and files_with_warnings:
+        raise IniParseError(
+            f"Scan failed: {len(files_with_warnings)} file(s) contain style warnings."
         )
 
     return EXIT_SUCCESS
@@ -89,6 +121,7 @@ def _handle_inspect(args: argparse.Namespace) -> int:
     print(f"File:            {report.file_path}")
     print(f"Type:            {report.file_type}")
     print(f"Start Level:     {report.start_level}")
+    print(f"Schemas:         {', '.join(report.schemas) if report.schemas else 'None'}")
     print(f"Defines:         {report.define_count}")
     print(f"Includes:        {report.include_count}")
     print(f"Top-Level Items: {report.total_top_level_items}")
@@ -98,10 +131,20 @@ def _handle_inspect(args: argparse.Namespace) -> int:
         for block_cls, count in sorted(report.block_counts.items()):
             print(f"  {block_cls}: {count}")
 
+    if report.warnings and (args.show_warnings or args.warn_as_error):
+        print(f"Warnings ({len(report.warnings)}):", file=sys.stderr)
+        for warn in report.warnings:
+            print(f"  - {warn}", file=sys.stderr)
+
     if report.errors:
         print(f"Errors ({len(report.errors)}):", file=sys.stderr)
         for err in report.errors:
             print(f"  - {err}", file=sys.stderr)
+
+    if args.warn_as_error and report.warnings:
+        raise IniParseError(
+            f"Inspect failed: {len(report.warnings)} style warning(s) in '{report.file_path}'."
+        )
 
     return EXIT_SUCCESS
 
@@ -155,6 +198,16 @@ def register_subparser(
         "--strict",
         action="store_true",
         help="Exit with a non-zero error code if any structural errors are found.",
+    )
+    scan_parser.add_argument(
+        "--show-warnings",
+        action="store_true",
+        help="Include style warnings (such as missing '=' delimiters) in the scan report.",
+    )
+    scan_parser.add_argument(
+        "--warn-as-error",
+        action="store_true",
+        help="Display style warnings and exit with a non-zero error code if any are found.",
     )
     scan_parser.set_defaults(handler=_handle_scan)
 
@@ -226,6 +279,16 @@ def register_subparser(
         "--strict",
         action="store_true",
         help="Fail with an error if the inspected file contains structural issues.",
+    )
+    inspect_parser.add_argument(
+        "--show-warnings",
+        action="store_true",
+        help="Display style warnings detected while parsing the file.",
+    )
+    inspect_parser.add_argument(
+        "--warn-as-error",
+        action="store_true",
+        help="Display style warnings and fail with an error if any are present.",
     )
     inspect_parser.set_defaults(handler=_handle_inspect)
 

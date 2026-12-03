@@ -671,3 +671,78 @@ TEST_CASE("First-character rule bucketing and indexed SchemaLevel matching", "[i
         verify_level_parity(DelimiterGroup::from_str_schema()[0]);
     }
 }
+
+TEST_CASE("DelimiterGroup canonical PascalCase names, custom names, and validation", "[ini][schema][name]") {
+    constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
+    constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
+    constexpr auto fx_ps_idx = find_builtin_group_index(schema_tables::G_FX_PARTICLE_SYSTEM).value();
+    constexpr auto fx_list_idx = find_builtin_group_index(schema_tables::G_FX_LIST).value();
+    constexpr auto army_idx = find_builtin_group_index(schema_tables::G_ARMY_SUMMARY_DESCRIPTION).value();
+    constexpr auto linear_idx = find_builtin_group_index(schema_tables::G_LINEAR_CAMPAIGN).value();
+
+    SECTION("Built-in INI and STR schemas expose non-empty unique PascalCase names") {
+        CHECK(DelimiterGroup{}.name().empty());
+        CHECK(DelimiterGroup::from_builtin(single_idx).name() == "SingleLevel");
+        CHECK(DelimiterGroup::from_builtin(object_idx).name() == "Object");
+        CHECK(DelimiterGroup::from_builtin(fx_ps_idx).name() == "FXParticleSystem");
+        CHECK(DelimiterGroup::from_builtin(fx_list_idx).name() == "FXList");
+        CHECK(DelimiterGroup::from_builtin(army_idx).name() == "ArmySummaryDescription");
+        CHECK(DelimiterGroup::from_builtin(linear_idx).name() == "LinearCampaign");
+        CHECK(DelimiterGroup::from_str_schema().name() == "StrSchema");
+
+        std::vector<std::string_view> seen;
+        seen.reserve(DelimiterGroup::builtin_count());
+        for (std::size_t i = 0; i < DelimiterGroup::builtin_count(); ++i) {
+            const auto grp = DelimiterGroup::from_builtin_unchecked(i);
+            CHECK_FALSE(grp.name().empty());
+            CHECK(std::ranges::find(seen, grp.name()) == seen.end());
+            seen.push_back(grp.name());
+        }
+    }
+
+    SECTION("Custom DelimiterGroup stores short and long names safely across copies and moves") {
+        const std::vector<std::vector<std::string>> levels = {
+            { "ArmySummaryDescription" },
+            { "UnitCategory" }
+        };
+
+        std::string short_name = "Mod";
+        DelimiterGroup short_named{ levels,{}, short_name };
+        short_name = "MUTATED";
+        CHECK(short_named.name() == "Mod");
+
+        const std::string long_name(64, 'S');
+        DelimiterGroup long_named{ levels,{}, long_name };
+        CHECK(long_named.name() == long_name);
+
+        // Copy and move preserve valid string_view backing
+        DelimiterGroup copied{ short_named };
+        CHECK(copied.name() == "Mod");
+        DelimiterGroup moved{ std::move(copied) };
+        CHECK(copied.name().empty());
+        CHECK(moved.name() == "Mod");
+
+        DelimiterGroup move_assigned;
+        move_assigned = std::move(long_named);
+        CHECK(long_named.name().empty());
+        CHECK(move_assigned.name() == long_name);
+
+        // Empty custom group with explicit name retains its name
+        DelimiterGroup empty_named{ std::vector<std::vector<std::string>>{},{}, "EmptyProfile" };
+        CHECK(empty_named.empty());
+        CHECK(empty_named.origin() == SchemaOrigin::Empty);
+        CHECK(empty_named.name() == "EmptyProfile");
+
+        // Structural equality ignores name differences
+        CHECK(short_named == DelimiterGroup::from_builtin(army_idx));
+        CHECK(short_named == move_assigned);
+    }
+
+    SECTION("Custom DelimiterGroup rejects invalid names with newlines or overlong lengths") {
+        const std::vector<std::vector<std::string>> levels = { { "CustomRoot" } };
+        CHECK_NOTHROW(DelimiterGroup(levels, {}, std::string(MAX_DELIMITER_LEN, 'N')));
+        CHECK_THROWS_AS(DelimiterGroup(levels, {}, "Bad\nName"), std::invalid_argument);
+        CHECK_THROWS_AS(DelimiterGroup(levels, {}, "Bad\rName"), std::invalid_argument);
+        CHECK_THROWS_AS(DelimiterGroup(levels, {}, std::string(MAX_DELIMITER_LEN + 1, 'N')), std::invalid_argument);
+    }
+}

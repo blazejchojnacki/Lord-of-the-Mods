@@ -6,8 +6,10 @@ Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
+
 from pathlib import Path
-import lotm.big as big
+
+from lotm import big
 
 
 def main() -> None:
@@ -23,10 +25,10 @@ def main() -> None:
     }
 
     modded_files = {
-        "data/ini/weapon.ini": b"Damage=75\nRange=250",      # Modified (same file length, content differs)
-        "data/ini/armor.ini": b"Armor=Standard",             # Unchanged
-        "data/ini/new_spell.ini": b"Mana=30",                # Added
-        "art/textures/hero.dds": b"DDS_TEXTURE_V2_EXTENDED", # Modified (size differs)
+        "data/ini/weapon.ini": b"Damage=75\nRange=250",  # Modified (same file length, content differs)
+        "data/ini/armor.ini": b"Armor=Standard",  # Unchanged
+        "data/ini/new_spell.ini": b"Mana=30",  # Added
+        "art/textures/hero.dds": b"DDS_TEXTURE_V2_EXTENDED",  # Modified (size differs)
     }
 
     base_path.write_bytes(big.pack_to_memory(base_files))
@@ -65,7 +67,9 @@ def main() -> None:
     # Compare open BigArchive instances directly and inspect modified bytes
     print("\n=== In-Memory Inspection of Differences ===")
     with big.BigArchive(base_path) as base_arc, big.BigArchive(modded_path) as mod_arc:
-        direct_diff = big.BigDiff.compare(base_arc, mod_arc, filter_pattern="data/ini/weapon.ini")
+        direct_diff = big.BigDiff.compare(
+            base_arc, mod_arc, filter_pattern="data/ini/weapon.ini"
+        )
 
         for entry in direct_diff.modified:
             base_payload = base_arc.read_entry(entry.name)

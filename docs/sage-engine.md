@@ -88,7 +88,7 @@ For cross-reference and orphan diagnostics, top-level (`L0`) INI classes fall in
 
 ## 4. `.str` Localization Dictionaries
 
-* **Flat Structure:** `.str` files contain top-level `CATEGORY:Identifier` (or bare `CATEGORY`) entries closed with `End`, holding double-quoted localized text strings (`\"` for embedded quotes and literal `\n` escape sequences for in-game line breaks).
+* **Flat Structure:** `.str` files contain top-level `CATEGORY:Identifier` entries closed with `End`, holding double-quoted localized text strings (`\"` for embedded quotes and literal `\n` escape sequences for in-game line breaks). Every entry header must include `:` and a non-empty identifier.
 * **Last-Wins Override Semantics:** When the same localization key appears multiple times within a file or across overlay layers, the **last** definition wins.
 
 ---

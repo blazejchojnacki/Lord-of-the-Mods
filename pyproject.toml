@@ -75,6 +75,7 @@ sdist.exclude = [".github", "_prototype", "tools", "docs/lua-support.md"]
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "src"
+explicit_package_bases = true
 strict = true
 
 [tool.pytest.ini_options]
@@ -82,5 +83,5 @@ addopts = "--doctest-modules"
 testpaths = ["tests/python"]
 
 [tool.ruff.lint]
-# Keep explicit TypeAlias annotations for consistent typing across runtime modules and _core.pyi stubs.
+# Keep explicit TypeAlias annotations for consistent typing across runtime modules and _core/*.pyi stubs.
 ignore = ["UP040"]
