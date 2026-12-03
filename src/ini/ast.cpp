@@ -1,6 +1,6 @@
 /**
  * @file src/ini/ast.cpp
- * @brief Implementation of ConstructLevel and ConstructFile AST query, search, and mutation methods.
+ * @brief Implementation of ConstructLevel, ConstructFile, StrEntry, and StrDocument AST query, search, and mutation methods.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -9,10 +9,10 @@
 
 #include "ini/parser.hpp"
 #include "ini/lexer.hpp"
-#include "parser_utils.hpp"
 
-#include <algorithm>
+#include <cstddef>
 #include <stdexcept>
+#include <type_traits>
 
 namespace lotm::ini {
 
@@ -34,57 +34,87 @@ namespace lotm::ini {
             return std::get_if<AstNode>(&item);
         }
 
-        [[nodiscard]] std::vector<std::string_view> tokenize_class_spec(std::string_view spec) {
-            std::vector<std::string_view> tokens;
-            std::size_t pos = 0;
-            const std::size_t len = spec.size();
-
-            while (pos < len) {
-                while (pos < len && detail::is_lex_space(spec[pos])) {
-                    ++pos;
-                }
-                if (pos >= len) {
-                    break;
-                }
-                if (spec[pos] == '=') {
-                    tokens.push_back("=");
-                    ++pos;
-                }
-                else {
-                    const std::size_t start = pos;
-                    while (pos < len && !detail::is_lex_space(spec[pos]) && spec[pos] != '=') {
-                        ++pos;
-                    }
-                    tokens.push_back(spec.substr(start, pos - start));
-                }
+        [[nodiscard]] constexpr std::string_view strip_trailing_equals(std::string_view spec) noexcept {
+            spec = detail::rstrip_view(spec);
+            if (!spec.empty() && spec.back() == '=') {
+                spec.remove_suffix(1);
             }
-
-            if (!tokens.empty() && tokens.back() == "=") {
-                tokens.pop_back();
-            }
-            return tokens;
+            return spec;
         }
 
-        [[nodiscard]] bool matches_class_spec(std::string_view node_class, std::string_view query_class) {
-            const auto node_tokens = tokenize_class_spec(node_class);
-            const auto query_tokens = tokenize_class_spec(query_class);
-            if (node_tokens.size() != query_tokens.size()) {
-                return false;
+        [[nodiscard]] constexpr std::string_view next_class_token(std::string_view spec, std::size_t& pos) noexcept {
+            const std::size_t len = spec.size();
+            while (pos < len && detail::is_lex_space(spec[pos])) {
+                ++pos;
             }
-            for (std::size_t i = 0; i < node_tokens.size(); ++i) {
-                if (!detail::iequals_ascii(node_tokens[i], query_tokens[i])) {
+            if (pos >= len) {
+                return {};
+            }
+            if (spec[pos] == '=') {
+                ++pos;
+                return "=";
+            }
+            const std::size_t start = pos;
+            while (pos < len && !detail::is_lex_space(spec[pos]) && spec[pos] != '=') {
+                ++pos;
+            }
+            return spec.substr(start, pos - start);
+        }
+
+        [[nodiscard]] constexpr bool matches_class_spec(std::string_view node_class, std::string_view query_class) noexcept {
+            const std::string_view norm_node = strip_trailing_equals(node_class);
+            const std::string_view norm_query = strip_trailing_equals(query_class);
+
+            std::size_t node_pos = 0;
+            std::size_t query_pos = 0;
+            while (true) {
+                const std::string_view node_tok = next_class_token(norm_node, node_pos);
+                const std::string_view query_tok = next_class_token(norm_query, query_pos);
+                if (node_tok.empty() || query_tok.empty()) {
+                    return node_tok.empty() && query_tok.empty();
+                }
+                if (!detail::iequals_ascii(node_tok, query_tok)) {
                     return false;
                 }
             }
-            return true;
         }
 
-        [[nodiscard]] bool matches_block_criteria(
+        [[nodiscard]] constexpr std::string_view next_word_token(std::string_view sv, std::size_t& pos) noexcept {
+            const std::size_t len = sv.size();
+            while (pos < len && detail::is_lex_space(sv[pos])) {
+                ++pos;
+            }
+            if (pos >= len) {
+                return {};
+            }
+            const std::size_t start = pos;
+            while (pos < len && !detail::is_lex_space(sv[pos])) {
+                ++pos;
+            }
+            return sv.substr(start, pos - start);
+        }
+
+        [[nodiscard]] constexpr bool iequals_collapsed_whitespace(std::string_view a, std::string_view b) noexcept {
+            std::size_t pos_a = 0;
+            std::size_t pos_b = 0;
+            while (true) {
+                const std::string_view tok_a = next_word_token(a, pos_a);
+                const std::string_view tok_b = next_word_token(b, pos_b);
+                if (tok_a.empty() || tok_b.empty()) {
+                    return tok_a.empty() && tok_b.empty();
+                }
+                if (!detail::iequals_ascii(tok_a, tok_b)) {
+                    return false;
+                }
+            }
+        }
+
+        [[nodiscard]] constexpr bool matches_block_criteria(
             const ConstructLevel& lvl,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier
-        ) {
+        ) noexcept {
             if (!matches_class_spec(lvl._class, block_class)) {
                 return false;
             }
@@ -93,10 +123,7 @@ namespace lotm::ini {
                 return false;
             }
             if (block_identifier.has_value() &&
-                !detail::iequals_ascii(
-                    detail::collapse_whitespace(lvl.identifier),
-                    detail::collapse_whitespace(*block_identifier)
-                )) {
+                !iequals_collapsed_whitespace(lvl.identifier, *block_identifier)) {
                 return false;
             }
             return true;
@@ -195,15 +222,17 @@ namespace lotm::ini {
             }
         }
 
-        template <typename ItemT, typename OnMatchFn>
+        template <typename VecT, typename OnMatchFn>
         void traverse_matching_blocks(
-            StableVector<ItemT>& items,
+            VecT& items,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier,
             bool recursive,
             OnMatchFn&& on_match
         ) {
+            using LevelPtr = std::conditional_t<std::is_const_v<VecT>, const ConstructLevel*, ConstructLevel*>;
+
             if (!recursive) {
                 for (auto& item : items) {
                     if (auto* ast = as_ast_node(item)) {
@@ -219,7 +248,7 @@ namespace lotm::ini {
                 return;
             }
 
-            std::vector<ConstructLevel*> stack;
+            std::vector<LevelPtr> stack;
             for (auto it = items.rbegin(); it != items.rend(); ++it) {
                 if (auto* ast = as_ast_node(*it)) {
                     if (auto* lvl = std::get_if<ConstructLevel>(ast)) {
@@ -229,7 +258,7 @@ namespace lotm::ini {
             }
 
             while (!stack.empty()) {
-                ConstructLevel* current = stack.back();
+                LevelPtr current = stack.back();
                 stack.pop_back();
 
                 if (matches_block_criteria(*current, block_class, block_name, block_identifier)) {
@@ -246,34 +275,36 @@ namespace lotm::ini {
             }
         }
 
-        template <typename ItemT>
-        [[nodiscard]] ConstructLevel* find_block_impl(
-            StableVector<ItemT>& items,
+        template <typename VecT>
+        [[nodiscard]] auto find_block_impl(
+            VecT& items,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier,
             bool recursive
         ) {
-            ConstructLevel* found = nullptr;
+            using LevelPtr = std::conditional_t<std::is_const_v<VecT>, const ConstructLevel*, ConstructLevel*>;
+            LevelPtr found = nullptr;
             traverse_matching_blocks(items, block_class, block_name, block_identifier, recursive,
-                [&](ConstructLevel* match) noexcept {
+                [&](LevelPtr match) noexcept {
                     found = match;
                     return false;
                 });
             return found;
         }
 
-        template <typename ItemT>
-        [[nodiscard]] std::vector<ConstructLevel*> find_all_impl(
-            StableVector<ItemT>& items,
+        template <typename VecT>
+        [[nodiscard]] auto find_all_impl(
+            VecT& items,
             std::string_view block_class,
             std::optional<std::string_view> block_name,
             std::optional<std::string_view> block_identifier,
             bool recursive
         ) {
-            std::vector<ConstructLevel*> matches;
+            using LevelPtr = std::conditional_t<std::is_const_v<VecT>, const ConstructLevel*, ConstructLevel*>;
+            std::vector<LevelPtr> matches;
             traverse_matching_blocks(items, block_class, block_name, block_identifier, recursive,
-                [&](ConstructLevel* match) {
+                [&](LevelPtr match) {
                     matches.push_back(match);
                     return true;
                 });
@@ -435,6 +466,147 @@ namespace lotm::ini {
             return false;
         }
 
+        struct ParsedStrQuery {
+            std::string_view category{};
+            std::optional<std::string_view> identifier{};
+        };
+
+        [[nodiscard]] constexpr std::optional<ParsedStrQuery> parse_str_query(
+            std::string_view category_or_key,
+            std::optional<std::string_view> identifier,
+            bool require_exact_key
+        ) noexcept {
+            if (identifier.has_value()) {
+                const std::string_view cat = detail::trim_view(category_or_key);
+                if (cat.empty()) {
+                    return std::nullopt;
+                }
+                return ParsedStrQuery{ cat, detail::trim_view(*identifier) };
+            }
+
+            const std::string_view trimmed = detail::trim_view(category_or_key);
+            if (trimmed.empty()) {
+                return std::nullopt;
+            }
+
+            const std::size_t colon_pos = trimmed.find(':');
+            if (colon_pos != std::string_view::npos) {
+                const std::string_view cat = detail::trim_view(trimmed.substr(0, colon_pos));
+                if (cat.empty()) {
+                    return std::nullopt;
+                }
+                const std::string_view ident = detail::trim_view(trimmed.substr(colon_pos + 1));
+                return ParsedStrQuery{ cat, ident };
+            }
+
+            if (require_exact_key) {
+                return ParsedStrQuery{ trimmed, std::string_view{} };
+            }
+            return ParsedStrQuery{ trimmed, std::nullopt };
+        }
+
+        [[nodiscard]] constexpr bool matches_str_entry(
+            const StrEntry& entry,
+            const ParsedStrQuery& query
+        ) noexcept {
+            if (!detail::iequals_ascii(detail::trim_view(entry.category), query.category)) {
+                return false;
+            }
+            if (query.identifier.has_value() &&
+                !iequals_collapsed_whitespace(entry.identifier, *query.identifier)) {
+                return false;
+            }
+            return true;
+        }
+
+        [[nodiscard]] std::string unquote_str_text(std::string_view raw) {
+            const std::string_view trimmed = detail::trim_view(raw);
+            if (trimmed.size() < 2 || trimmed.front() != '"' || trimmed.back() != '"') {
+                return std::string{ trimmed };
+            }
+
+            const std::string_view inner = trimmed.substr(1, trimmed.size() - 2);
+            std::string out;
+            out.reserve(inner.size());
+            for (std::size_t i = 0; i < inner.size(); ++i) {
+                if (inner[i] == '\\' && (i + 1) < inner.size() && inner[i + 1] == '"') {
+                    out.push_back('"');
+                    ++i;
+                }
+                else {
+                    out.push_back(inner[i]);
+                }
+            }
+            return out;
+        }
+
+        [[nodiscard]] std::string quote_str_text(std::string_view text) {
+            for (const char c : text) {
+                if (c == '\r' || c == '\n') {
+                    throw std::invalid_argument("Localized text cannot contain newline characters.");
+                }
+            }
+
+            std::string out;
+            out.reserve(text.size() + 2);
+            out.push_back('"');
+            for (const char c : text) {
+                if (c == '"') {
+                    out.append("\\\"");
+                }
+                else {
+                    out.push_back(c);
+                }
+            }
+            out.push_back('"');
+            return out;
+        }
+
+        template <typename VecT>
+        [[nodiscard]] auto find_str_entry_impl(
+            VecT& entries,
+            std::string_view category_or_key,
+            std::optional<std::string_view> identifier
+        ) {
+            using EntryPtr = std::conditional_t<std::is_const_v<VecT>, const StrEntry*, StrEntry*>;
+            const auto query = parse_str_query(category_or_key, identifier, false);
+            if (!query.has_value()) {
+                return static_cast<EntryPtr>(nullptr);
+            }
+
+            for (auto& item : entries) {
+                if (auto* entry = std::get_if<StrEntry>(&item)) {
+                    if (matches_str_entry(*entry, *query)) {
+                        return entry;
+                    }
+                }
+            }
+            return static_cast<EntryPtr>(nullptr);
+        }
+
+        template <typename VecT>
+        [[nodiscard]] auto find_all_str_entries_impl(
+            VecT& entries,
+            std::string_view category,
+            std::optional<std::string_view> identifier
+        ) {
+            using EntryPtr = std::conditional_t<std::is_const_v<VecT>, const StrEntry*, StrEntry*>;
+            std::vector<EntryPtr> matches;
+            const auto query = parse_str_query(category, identifier, false);
+            if (!query.has_value()) {
+                return matches;
+            }
+
+            for (auto& item : entries) {
+                if (auto* entry = std::get_if<StrEntry>(&item)) {
+                    if (matches_str_entry(*entry, *query)) {
+                        matches.push_back(entry);
+                    }
+                }
+            }
+            return matches;
+        }
+
     } // namespace
 
     ConstructLevel* ConstructLevel::find_block(
@@ -452,7 +624,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        return const_cast<ConstructLevel*>(this)->find_block(block_class, block_name, block_identifier, recursive);
+        return find_block_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::vector<ConstructLevel*> ConstructLevel::find_all(
@@ -470,10 +642,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        auto mutable_matches = const_cast<ConstructLevel*>(this)->find_all(
-            block_class, block_name, block_identifier, recursive
-        );
-        return std::vector<const ConstructLevel*>(mutable_matches.begin(), mutable_matches.end());
+        return find_all_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::optional<std::string> ConstructLevel::get_value(std::string_view key) const {
@@ -515,7 +684,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        return const_cast<ConstructFile*>(this)->find_block(block_class, block_name, block_identifier, recursive);
+        return find_block_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::vector<ConstructLevel*> ConstructFile::find_all(
@@ -533,10 +702,7 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier,
         bool recursive
     ) const {
-        auto mutable_matches = const_cast<ConstructFile*>(this)->find_all(
-            block_class, block_name, block_identifier, recursive
-        );
-        return std::vector<const ConstructLevel*>(mutable_matches.begin(), mutable_matches.end());
+        return find_all_impl(items, block_class, block_name, block_identifier, recursive);
     }
 
     std::optional<std::string> ConstructFile::get_value(std::string_view key) const {
@@ -561,6 +727,168 @@ namespace lotm::ini {
         std::optional<std::string_view> block_identifier
     ) {
         return remove_block_impl(items, block_class, block_name, block_identifier);
+    }
+
+    std::optional<std::string> StrEntry::get_text() const {
+        std::optional<std::string> last_text;
+        for (const auto& item : items) {
+            if (const auto* stmt = std::get_if<StatementNode>(&item)) {
+                last_text = unquote_str_text(stmt->text);
+            }
+        }
+        return last_text;
+    }
+
+    void StrEntry::set_text(std::string_view text) {
+        std::string quoted = quote_str_text(text);
+        StatementNode* target_stmt = nullptr;
+        for (auto& item : items) {
+            if (auto* stmt = std::get_if<StatementNode>(&item)) {
+                target_stmt = stmt;
+            }
+        }
+        if (target_stmt != nullptr) {
+            target_stmt->text = std::move(quoted);
+            return;
+        }
+        items.emplace_back(StatementNode{ std::move(quoted), "" });
+    }
+
+    StrEntry* StrDocument::find_entry(
+        std::string_view category_or_key,
+        std::optional<std::string_view> identifier
+    ) {
+        return find_str_entry_impl(entries, category_or_key, identifier);
+    }
+
+    const StrEntry* StrDocument::find_entry(
+        std::string_view category_or_key,
+        std::optional<std::string_view> identifier
+    ) const {
+        return find_str_entry_impl(entries, category_or_key, identifier);
+    }
+
+    std::vector<StrEntry*> StrDocument::find_all(
+        std::string_view category,
+        std::optional<std::string_view> identifier
+    ) {
+        return find_all_str_entries_impl(entries, category, identifier);
+    }
+
+    std::vector<const StrEntry*> StrDocument::find_all(
+        std::string_view category,
+        std::optional<std::string_view> identifier
+    ) const {
+        return find_all_str_entries_impl(entries, category, identifier);
+    }
+
+    std::optional<std::string> StrDocument::get_text(std::string_view key) const {
+        const auto query = parse_str_query(key, std::nullopt, true);
+        if (!query.has_value()) {
+            return std::nullopt;
+        }
+
+        const StrEntry* last_match = nullptr;
+        for (const auto& item : entries) {
+            if (const auto* entry = std::get_if<StrEntry>(&item)) {
+                if (matches_str_entry(*entry, *query)) {
+                    last_match = entry;
+                }
+            }
+        }
+        if (last_match == nullptr) {
+            return std::nullopt;
+        }
+        return last_match->get_text();
+    }
+
+    void StrDocument::set_text(std::string_view key, std::string_view text) {
+        const auto query = parse_str_query(key, std::nullopt, true);
+        if (!query.has_value()) {
+            throw std::invalid_argument("Localization key category cannot be empty.");
+        }
+        for (const char c : query->category) {
+            if (detail::is_lex_space(c) || c == '=' || c == ':' || c == '\r' || c == '\n') {
+                throw std::invalid_argument("Localization key category contains invalid whitespace or separator characters.");
+            }
+        }
+        const std::string_view ident = query->identifier.value_or(std::string_view{});
+        if (ident.empty()) {
+            throw std::invalid_argument(
+                "Localization key must use 'CATEGORY:Identifier' format with a non-empty identifier."
+            );
+        }
+        for (const char c : ident) {
+            if (c == '\r' || c == '\n') {
+                throw std::invalid_argument("Localization key identifier cannot contain newline characters.");
+            }
+        }
+        validate_sage_bounds(query->category, ident);
+        std::string quoted = quote_str_text(text);
+
+        StrEntry* target_entry = nullptr;
+        for (auto& item : entries) {
+            if (auto* entry = std::get_if<StrEntry>(&item)) {
+                if (matches_str_entry(*entry, *query)) {
+                    target_entry = entry;
+                }
+            }
+        }
+
+        if (target_entry != nullptr) {
+            StatementNode* target_stmt = nullptr;
+            for (auto& child : target_entry->items) {
+                if (auto* stmt = std::get_if<StatementNode>(&child)) {
+                    target_stmt = stmt;
+                }
+            }
+            if (target_stmt != nullptr) {
+                target_stmt->text = std::move(quoted);
+            }
+            else {
+                target_entry->items.emplace_back(StatementNode{ std::move(quoted), "" });
+            }
+            return;
+        }
+
+        StrEntry new_entry{ std::string{ query->category }, std::string{ ident } };
+        new_entry.append(StatementNode{ std::move(quoted), "" });
+        entries.emplace_back(std::move(new_entry));
+    }
+
+    bool StrDocument::remove_entry(
+        std::string_view category_or_key,
+        std::optional<std::string_view> identifier,
+        bool all_occurrences
+    ) {
+        const auto query = parse_str_query(category_or_key, identifier, false);
+        if (!query.has_value()) {
+            return false;
+        }
+
+        if (!all_occurrences) {
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                if (const auto* entry = std::get_if<StrEntry>(&entries[i])) {
+                    if (matches_str_entry(*entry, *query)) {
+                        entries.erase_at(i);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        bool removed_any = false;
+        for (std::size_t i = entries.size(); i > 0; --i) {
+            const std::size_t idx = i - 1;
+            if (const auto* entry = std::get_if<StrEntry>(&entries[idx])) {
+                if (matches_str_entry(*entry, *query)) {
+                    entries.erase_at(idx);
+                    removed_any = true;
+                }
+            }
+        }
+        return removed_any;
     }
 
 } // namespace lotm::ini

@@ -12,7 +12,7 @@ import shutil
 import sys
 from pathlib import Path
 
-import lotm.ini as ini
+from lotm import ini
 
 
 def setup_dummy_file(path: Path) -> str:
@@ -46,7 +46,7 @@ def setup_dummy_file(path: Path) -> str:
         "End\n"
         "AnimationState= MOVING\n"
         "BeginScript\n"
-        "CurDrawableSetTransitionAnimState(\"TRANS_Move\")\n"
+        'CurDrawableSetTransitionAnimState("TRANS_Move")\n'
         "EndScript\n"
         "End\n"
         "End\n"
@@ -74,12 +74,14 @@ def main() -> int:
     original_path = workspace / "original.ini"
     formatted_path = workspace / "formatted.ini"
 
-    print(f"--- lotm.ini Roundtrip Demo ---")
+    print("--- lotm.ini Roundtrip Demo ---")
 
     try:
         # Prepare
         original_text = setup_dummy_file(original_path)
-        print(f"Created messy input file: {original_path.relative_to(workspace.parent)}")
+        print(
+            f"Created messy input file: {original_path.relative_to(workspace.parent)}"
+        )
 
         # Deconstruct (Parse to AST)
         print("Parsing AST...")
@@ -102,25 +104,27 @@ def main() -> int:
         original_lines = original_text.splitlines(keepends=True)
         formatted_lines = formatted_text.splitlines(keepends=True)
 
-        diff = list(difflib.unified_diff(
-            original_lines,
-            formatted_lines,
-            fromfile="Original (Messy)",
-            tofile="Formatted (lotm AST)",
-            n=1  # Number of context lines to show around changes
-        ))
+        diff = list(
+            difflib.unified_diff(
+                original_lines,
+                formatted_lines,
+                fromfile="Original (Messy)",
+                tofile="Formatted (lotm AST)",
+                n=1,  # Number of context lines to show around changes
+            )
+        )
 
         if not diff:
             print("No changes detected. The file was already perfectly formatted.")
         else:
             for line in diff:
                 # Colorize output slightly for PyCharm console readability
-                clean_line = line.rstrip('\n')
-                if clean_line.startswith('+') and not clean_line.startswith('+++'):
+                clean_line = line.rstrip("\n")
+                if clean_line.startswith("+") and not clean_line.startswith("+++"):
                     print(f"\033[92m{clean_line}\033[0m")  # Green for additions
-                elif clean_line.startswith('-') and not clean_line.startswith('---'):
+                elif clean_line.startswith("-") and not clean_line.startswith("---"):
                     print(f"\033[91m{clean_line}\033[0m")  # Red for removals
-                elif clean_line.startswith('@'):
+                elif clean_line.startswith("@"):
                     print(f"\033[96m{clean_line}\033[0m")  # Cyan for chunks
                 else:
                     print(clean_line)

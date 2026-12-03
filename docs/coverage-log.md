@@ -1,6 +1,77 @@
 # Lord-of-the-Mods
 # coverage-log
 
+## 0.7.0 - 2026-12-03
+
+```text
+================================= tests coverage ==================================
+_________________ coverage: platform win32, python 3.12.3-final-0 _________________
+
+Name                                 Stmts   Miss  Cover   Missing
+------------------------------------------------------------------
+src\lotm\__init__.py                     6      0   100%
+src\lotm\__main__.py                     1      0   100%
+src\lotm\big\__init__.py                18      0   100%
+src\lotm\big\__main__.py                 1      0   100%
+src\lotm\big\_paths.py                   5      0   100%
+src\lotm\big\cli.py                    111      0   100%
+src\lotm\big\differ.py                  41      0   100%
+src\lotm\big\overlay.py                 23      0   100%
+src\lotm\big\packer.py                  37      0   100%
+src\lotm\big\unpacker.py                36      0   100%
+src\lotm\cli.py                         30      0   100%
+src\lotm\ini\__init__.py                27      0   100%
+src\lotm\ini\cli.py                    112      0   100%
+src\lotm\ini\diagnostics.py             82      0   100%
+src\lotm\ini\formatter.py               28      0   100%
+src\lotm\ini\parser.py                  30      0   100%
+src\lotm\pipeline\__init__.py            3      0   100%
+src\lotm\pipeline\editor.py            271      0   100%
+src\lotm\pipeline\stages.py             49      0   100%
+src\lotm\workspace\__init__.py           6      0   100%
+src\lotm\workspace\diagnostics.py      320      0   100%
+src\lotm\workspace\index.py            191      0   100%
+src\lotm\workspace\preprocessor.py     311      0   100%
+src\lotm\workspace\sources.py          245      0   100%
+src\lotm\workspace\tracer.py           250      0   100%
+------------------------------------------------------------------
+TOTAL                                 2234      0   100%
+```
+
+```text
+Cpp coverage at 96%.
+Name                              Total lines    Coverage    Missing
+---------------------------------------------------------------------
+build\tests\lotm_big_tests.exe           1379         93%
+build\tests\lotm_ini_tests.exe           2551         97%
+src\ini\file_io.cpp                       173         82%    59, 99, 109, 123, 183, 214-215, 218-219, 233-234, 246-248, 261-265, 267-268, 270-272, 274-277, 279-280, 319
+src\big\big_diff.cpp                      246         88%    149, 197-199, 223, 225-231, 246, 256, 267, 283, 288, 290-294, 296-297, 299, 355, 366, 376, 394
+src\big\big_archive.cpp                   537         90%    58, 67, 159, 169, 198, 210, 215, 242, 284-286, 292-294, 348, 360-365, 390, 412, 432, 547, 552, 561, 570, 577, 598, 613, 842-844, 846-847, 849, 854, 863-864, 876-878, 882, 894-895, 910-911, 930-932, 934-935
+src\ini\include_resolver.cpp               38         95%    66, 92
+include\core\string_utils.hpp              50         98%    95
+include\ini\ast.hpp                       233         98%    148-149, 151, 225, 229
+src\big\big_packer.cpp                    307         98%    241, 290, 297, 303, 377, 435, 490
+src\ini\serializer.cpp                    286         98%    61, 72, 126-127, 130-131, 173
+include\core\path_utils.hpp                94         99%    158
+src\ini\ast.cpp                           535         99%    145-146, 148
+src\ini\ini_parser.cpp                    384         99%    50, 699
+src\ini\str_parser.cpp                    123         99%    163
+include\big\big_archive.hpp                17        100%
+include\big\big_diff.hpp                    3        100%
+include\big\big_overlay.hpp                 2        100%
+include\big\big_packer.hpp                  1        100%
+include\core\endian.hpp                    21        100%
+include\ini\lexer.hpp                     120        100%
+include\ini\parser.hpp                     18        100%
+include\ini\schema.hpp                      7        100%
+include\ini\schema_rules.hpp              480        100%    74, 549
+src\big\big_overlay.cpp                   101        100%
+src\ini\parser_utils.hpp                   10        100%
+---------------------------------------------------------------------
+TOTAL                                    3786         96%
+
+```
+
 ## 0.6.0 - 2026-11-21
 
 ```text

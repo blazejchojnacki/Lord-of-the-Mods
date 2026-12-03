@@ -148,6 +148,26 @@ namespace lotm::python {
                 " offset=" + std::to_string(entry.offset) + ">";
                 });
 
+        nb::class_<lotm::big::BigOverwriteEntry>(sub, "BigOverwriteEntry", "Collision record for an existing destination path that would be overwritten by extraction")
+            .def_ro("entry", &lotm::big::BigOverwriteEntry::entry, "Incoming BigEntry metadata record")
+            .def_ro("target_path", &lotm::big::BigOverwriteEntry::target_path, "Canonical destination path on disk")
+            .def_ro("existing_size", &lotm::big::BigOverwriteEntry::existing_size, "Size in bytes of the existing file on disk (0 if directory)")
+            .def_ro("is_directory", &lotm::big::BigOverwriteEntry::is_directory, "True if target_path is an existing directory collision")
+            .def_prop_ro("name", [](const lotm::big::BigOverwriteEntry& self) { return self.entry.name; }, "Internal path of the incoming entry")
+            .def_prop_ro("size", [](const lotm::big::BigOverwriteEntry& self) { return self.entry.size; }, "Size of the incoming entry in bytes")
+            .def_prop_ro("offset", [](const lotm::big::BigOverwriteEntry& self) { return self.entry.offset; }, "Byte offset of the incoming entry within the archive")
+            .def("__eq__", [](const lotm::big::BigOverwriteEntry& self, const lotm::big::BigOverwriteEntry& other) { return self == other; })
+            .def("__lt__", [](const lotm::big::BigOverwriteEntry& self, const lotm::big::BigOverwriteEntry& other) { return self < other; })
+            .def("__hash__", [](const lotm::big::BigOverwriteEntry& self) { return std::hash<lotm::big::BigOverwriteEntry>{}(self); })
+            .def("__repr__", [](const lotm::big::BigOverwriteEntry& self) {
+            if (self.is_directory) {
+                return "<BigOverwriteEntry name='" + self.entry.name + "' is_directory=True>";
+            }
+            return "<BigOverwriteEntry name='" + self.entry.name +
+                "' existing_size=" + std::to_string(self.existing_size) +
+                " incoming_size=" + std::to_string(self.entry.size) + ">";
+                });
+
         nb::class_<lotm::big::ProgressReport>(sub, "ProgressReport", "Granular byte and file telemetry report for BIG4 operations")
             .def_ro("entry_name", &lotm::big::ProgressReport::entry_name, "Internal path of the active entry")
             .def_ro("bytes_transferred", &lotm::big::ProgressReport::bytes_transferred, "Bytes processed for the current entry")
@@ -187,6 +207,10 @@ namespace lotm::python {
             .def("get_entries", &lotm::big::BigArchive::get_entries,
                 nb::arg("filter_pattern") = "",
                 "Returns list of indexed file entries")
+            .def("find_overwrites", &lotm::big::BigArchive::find_overwrites,
+                nb::arg("output_dir"), nb::arg("filter_pattern") = "",
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Scans output_dir for existing files or directories that would be overwritten by extraction")
             .def("resolve", &lotm::big::BigArchive::resolve,
                 nb::arg("entry_name"),
                 nb::call_guard<nb::gil_scoped_release>(),
@@ -222,14 +246,14 @@ namespace lotm::python {
                 },
                 nb::arg("entry"), nb::arg("chunk_callback"),
                 "Streams a BigEntry payload in chunks to the provided callback.")
-            .def("extract_all", [](const lotm::big::BigArchive& self, const std::filesystem::path& out_dir, nb::object cb, std::string_view filter_pattern, bool create_directories) {
+            .def("extract_all", [](const lotm::big::BigArchive& self, const std::filesystem::path& out_dir, nb::object cb, std::string_view filter_pattern, bool create_directories, bool safe_mode) {
             auto safe_cb = make_safe_progress_cb(cb);
 
             // Release GIL for the duration of the C++ disk I/O
             nb::gil_scoped_release release;
-            self.extract_all(out_dir, safe_cb, filter_pattern, create_directories);
+            self.extract_all(out_dir, safe_cb, filter_pattern, create_directories, safe_mode);
                 },
-                nb::arg("output_dir"), nb::arg("progress_callback") = nb::none(), nb::arg("filter_pattern") = "", nb::arg("create_directories") = true,
+                nb::arg("output_dir"), nb::arg("progress_callback") = nb::none(), nb::arg("filter_pattern") = "", nb::arg("create_directories") = true, nb::arg("safe_mode") = false,
                 "Extracts all contained files into the specified directory");
 
         nb::class_<lotm::big::BigPacker>(sub, "BigPacker", "Packing engine for BIG4 archives")

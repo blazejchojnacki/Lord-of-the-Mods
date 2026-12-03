@@ -10,10 +10,159 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from lotm import _core, ini
+
+
+def _find_builtin_group(l0_keyword: str) -> tuple[int, ini.DelimiterGroup]:
+    """Locate a built-in DelimiterGroup and its runtime index by an L0 delimiter keyword."""
+    for idx in range(ini.DelimiterGroup.builtin_count()):
+        grp = ini.DelimiterGroup.from_builtin(idx)
+        if len(grp) > 0 and l0_keyword in grp[0]:
+            return idx, grp
+    raise AssertionError(
+        f"No built-in DelimiterGroup contains L0 keyword {l0_keyword!r}."
+    )
+
+
+def test_delimiter_group_bindings_and_validation() -> None:
+    """Verify DelimiterGroup factories, optional levels, properties, sequence protocol, equality, repr, and prevalidation."""
+    empty_group = ini.DelimiterGroup()
+    assert len(empty_group) == 0
+    assert not empty_group.is_static
+    assert not empty_group.is_str_schema
+    assert empty_group.schema_index is None
+    assert empty_group.optional_levels == []
+    assert not empty_group.is_optional_level(0)
+    assert empty_group.mandatory_depth_of(0) == 0
+    assert empty_group.first_schema_index_for_depth(0) == 0
+    assert empty_group.to_list() == []
+    assert list(empty_group) == []
+    assert empty_group == ini.DelimiterGroup([])
+    assert "origin='empty'" in repr(empty_group)
+
+    assert ini.DelimiterGroup.builtin_count() > 0
+
+    single_idx, g_single = _find_builtin_group("Armor")
+    object_idx, g_object = _find_builtin_group("Object")
+    _, g_army = _find_builtin_group("ArmySummaryDescription")
+
+    assert len(g_object) > 0
+    assert g_object.is_static
+    assert not g_object.is_str_schema
+    assert g_object.schema_index == object_idx
+    assert g_object.optional_levels == [1]
+    assert not g_object.is_optional_level(0)
+    assert g_object.is_optional_level(1)
+    assert not g_object.is_optional_level(len(g_object))
+    assert g_object.mandatory_depth_of(0) == 0
+    assert g_object.mandatory_depth_of(1) == 1
+    assert g_object.mandatory_depth_of(2) == 1
+    assert g_object.first_schema_index_for_depth(0) == 0
+    assert g_object.first_schema_index_for_depth(1) == 1
+    assert g_object.first_schema_index_for_depth(-1) == len(g_object)
+
+    l2_idx = g_object.first_schema_index_for_depth(2)
+    assert g_object.mandatory_depth_of(l2_idx) == 2
+    assert "Object" in g_object[0]
+    assert "ReplaceModule" in g_object[1]
+    assert "= FCurve" in g_object[l2_idx]
+    assert "= OVERRIDE" in g_object[l2_idx]
+    assert list(g_object) == g_object.to_list()
+    assert g_object == ini.DelimiterGroup.from_builtin(object_idx)
+    assert g_object != g_single
+    assert "origin='builtin'" in repr(g_object)
+    assert f"index={object_idx}" in repr(g_object)
+    assert "optional=[1]" in repr(g_object)
+
+    # Verify structural invariants across all built-in groups dynamically
+    for idx in range(ini.DelimiterGroup.builtin_count()):
+        grp = ini.DelimiterGroup.from_builtin(idx)
+        assert len(grp) > 0
+        assert grp.schema_index == idx
+        assert not grp.is_optional_level(0)
+        assert not grp.is_optional_level(len(grp) - 1)
+        if not grp.optional_levels:
+            for lvl in range(len(grp)):
+                assert grp.mandatory_depth_of(lvl) == lvl
+                assert grp.first_schema_index_for_depth(lvl) == lvl
+
+    with pytest.raises(IndexError):
+        _ = g_object[len(g_object) + 5]
+    with pytest.raises(IndexError):
+        _ = g_object[-(len(g_object) + 5)]
+    with pytest.raises(IndexError):
+        ini.DelimiterGroup.from_builtin(ini.DelimiterGroup.builtin_count())
+
+    str_group = ini.DelimiterGroup.from_str_schema()
+    assert len(str_group) == 1
+    assert str_group.is_static
+    assert str_group.is_str_schema
+    assert str_group.schema_index is None
+    assert str_group.optional_levels == []
+    assert "OBJECT" in str_group[0]
+    assert str_group == ini.DelimiterGroup.from_str_schema()
+    assert str_group != g_object
+    assert "origin='str'" in repr(str_group)
+
+    custom_group = ini.DelimiterGroup(
+        [["CustomRoot"], ["= Curve", "Single", "Two Words"]]
+    )
+    assert len(custom_group) == 2
+    assert not custom_group.is_static
+    assert not custom_group.is_str_schema
+    assert custom_group.schema_index is None
+    assert custom_group.optional_levels == []
+    assert custom_group[0] == ["CustomRoot"]
+    assert custom_group[1] == ["Two Words", "Single", "= Curve"]
+    assert "origin='custom'" in repr(custom_group)
+
+    # Custom DelimiterGroup with optional_levels
+    opt_levels = [["Root"], ["WrapA", "WrapB"], ["Mod"], ["Leaf"]]
+    custom_opt = ini.DelimiterGroup(opt_levels, optional_levels=[1])
+    assert custom_opt.optional_levels == [1]
+    assert custom_opt.is_optional_level(1)
+    assert custom_opt.mandatory_depth_of(1) == 1
+    assert custom_opt.mandatory_depth_of(2) == 1
+    assert custom_opt.mandatory_depth_of(3) == 2
+    assert custom_opt.first_schema_index_for_depth(1) == 1
+    assert custom_opt.first_schema_index_for_depth(2) == 3
+    assert "optional=[1]" in repr(custom_opt)
+    assert custom_opt != ini.DelimiterGroup(opt_levels)
+
+    # Structural equality against built-in G_ARMY_SUMMARY_DESCRIPTION
+    custom_army = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
+    assert custom_army == g_army
+    assert single_idx != object_idx
+
+    # Prevalidation rejects malformed delimiter specs
+    for bad_spec in (
+        "",
+        "   \t  ",
+        "=",
+        " : ",
+        "Bad\nLine",
+        "Bad\rLine",
+        "Object ; comment",
+        "Object // comment",
+        "T1 T2 T3 T4 T5 T6 T7 T8 T9",
+        "X" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1),
+    ):
+        with pytest.raises(ValueError):
+            ini.DelimiterGroup([[bad_spec]])
+
+    # Prevalidation rejects invalid optional_levels indices
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([], optional_levels=[0])
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([["L0"], ["L1"], ["L2"]], optional_levels=[0])
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([["L0"], ["L1"], ["L2"]], optional_levels=[2])
+    with pytest.raises(ValueError):
+        ini.DelimiterGroup([["L0"], ["L1"], ["L2"]], optional_levels=[5])
 
 
 def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
@@ -261,27 +410,33 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
     empty_cf = ini.ConstructFile()
     assert len(empty_cf) == 0
     assert empty_cf.name == ""
+    assert empty_cf.delimiters == []
+    assert empty_cf.active_group is None
 
-    # 5-argument metadata constructor with empty name (does not auto-construct)
+    # Metadata constructor with empty name (does not auto-construct)
+    weapon_group = ini.DelimiterGroup([["Weapon"]])
     meta_empty = ini.ConstructFile(
         name="",
-        delimiters=[["Weapon"], []],
+        delimiters=[weapon_group],
         start_level=0,
         strict=False,
         file_content=None,
     )
     assert len(meta_empty) == 0
+    assert meta_empty.delimiters == [weapon_group]
 
-    # 5-argument metadata constructor with non-empty name and content (preserves metadata and auto-constructs)
+    # Metadata constructor with non-empty name and content (preserves metadata and auto-constructs)
+    custom_group = ini.DelimiterGroup([["CustomRoot"], ["CustomWeapon"]])
     meta_parsed = ini.ConstructFile(
         name="inline.inc",
-        delimiters=[["CustomRoot"], ["CustomWeapon"], []],
+        delimiters=[custom_group],
         start_level=1,
         strict=True,
         file_content="CustomWeapon GondorBow\n    AttackRange = 300\nEnd\n",
     )
     assert len(meta_parsed) == 1
     assert meta_parsed.start_level == 1
+    assert meta_parsed.active_group == 0
     assert "ConstructFile" in repr(meta_parsed)
 
     # Verify in-place reference semantics on ConstructFile indexing and iteration
@@ -296,7 +451,8 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
 
     # Property read/write accessors
     meta_parsed.name = "inline.ini"
-    meta_parsed.delimiters = [["Weapon"], []]
+    meta_parsed.delimiters = [weapon_group]
+    meta_parsed.active_group = 0
     meta_parsed.start_level = 0
     meta_parsed.strict = False
     meta_parsed.file_content = "Weapon GondorBow\nEnd\n"
@@ -306,9 +462,10 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
 
     meta_parsed.construct()
     assert meta_parsed.errors == []
+    assert meta_parsed.active_group == 0
     expected_cf = ini.ConstructFile(
         name="inline.ini",
-        delimiters=[["Weapon"], []],
+        delimiters=[weapon_group],
         start_level=0,
         strict=False,
         file_content="Weapon GondorBow\nEnd\n",
@@ -343,14 +500,249 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
     assert reparsed.print() == reconstructed
 
 
+def test_construct_file_multi_group_tracking_and_metadata_isolation() -> None:
+    """Verify multi-group deduplication, split FX switching, delimiterless files, user-group isolation, and strict typing."""
+    single_idx, g_single = _find_builtin_group("Armor")
+    object_idx, _ = _find_builtin_group("Object")
+    fx_ps_idx, _ = _find_builtin_group("FXParticleSystem")
+    fx_list_idx, _ = _find_builtin_group("FXList")
+
+    # Multi-group switching G_SINGLE_LEVEL -> G_OBJECT -> G_SINGLE_LEVEL deduplicates groups and tracks active_group
+    multi_doc = ini.parse_ini(
+        "multi.ini",
+        strict=True,
+        file_content=(
+            "Armor FirstArmor\n"
+            "    Armor = DEFAULT 50%\n"
+            "End\n"
+            "Object GondorHero\n"
+            "    Side = Men\n"
+            "End\n"
+            "Armor SecondArmor\n"
+            "    Armor = DEFAULT 25%\n"
+            "End\n"
+        ),
+    )
+    assert len(multi_doc.delimiters) == 2
+    assert multi_doc.delimiters[0].is_static
+    assert multi_doc.delimiters[0].schema_index == single_idx
+    assert multi_doc.delimiters[1].is_static
+    assert multi_doc.delimiters[1].schema_index == object_idx
+    assert multi_doc.active_group == 0
+
+    # Split FXParticleSystem and FXList groups switch cleanly in a mixed .ini file
+    fx_doc = ini.parse_ini(
+        "cinematic_fx.ini",
+        strict=True,
+        file_content=(
+            "FXParticleSystem SmokeEmitter\n"
+            "    Alpha = Default\n"
+            "        Alpha1 = 1.0 1.0 0\n"
+            "    End\n"
+            "    Draw = Default\n"
+            "    End\n"
+            "End\n"
+            "FXList FX_Explosion\n"
+            "    DynamicDecal\n"
+            "        DecalName = EXScorch01\n"
+            "    End\n"
+            "End\n"
+        ),
+    )
+    assert fx_doc.errors == []
+    assert len(fx_doc) == 2
+    assert len(fx_doc.delimiters) == 2
+    assert fx_doc.delimiters[0].schema_index == fx_ps_idx
+    assert fx_doc.delimiters[1].schema_index == fx_list_idx
+    assert fx_doc.find_block("Alpha", "Default", recursive=True) is not None
+    assert fx_doc.find_block("DynamicDecal", recursive=True) is not None
+
+    # Delimiterless valid file leaves delimiters empty and active_group None
+    macro_doc = ini.parse_ini(
+        "macros.inc",
+        strict=True,
+        file_content="#define HERO_DAMAGE 100\nStandaloneProp = 42\n",
+    )
+    assert macro_doc.delimiters == []
+    assert macro_doc.active_group is None
+    assert len(macro_doc) == 2
+
+    # User-supplied DelimiterGroups switch among themselves without falling back to built-in groups
+    group_a = ini.DelimiterGroup([["RootA"], ["InnerA"]])
+    group_b = ini.DelimiterGroup([["RootB"], ["InnerB"]])
+    isolated = ini.ConstructFile(
+        name="isolated.inc",
+        delimiters=[group_a, group_b],
+        start_level=1,
+        strict=True,
+        file_content=(
+            "InnerA One\n"
+            "End\n"
+            "InnerB Two\n"
+            "End\n"
+            "Draw = W3DScriptedModelDraw ShouldRemainStatement\n"
+        ),
+        active_group=0,
+    )
+    assert len(isolated.delimiters) == 2
+    assert isolated.active_group == 1
+    assert len(isolated) == 3
+    assert isinstance(isolated[0], ini.ConstructLevel)
+    assert isinstance(isolated[1], ini.ConstructLevel)
+    assert isinstance(isolated[2], ini.StatementNode)
+
+    # Out-of-range active_group raises IniParseError
+    with pytest.raises(ini.IniParseError):
+        ini.ConstructFile(
+            name="bad_active.ini",
+            delimiters=[g_single],
+            start_level=0,
+            strict=True,
+            file_content="Armor A\nEnd\n",
+            active_group=3,
+        )
+
+    # Strict typing: raw nested string lists are rejected instead of silently accepted
+    raw_lists: Any = [[["Weapon"]]]
+    with pytest.raises(TypeError):
+        ini.ConstructFile(
+            name="strict_type.ini",
+            delimiters=raw_lists,
+            start_level=0,
+            strict=True,
+            file_content="Weapon Sword\nEnd\n",
+        )
+
+
+def test_optional_module_wrappers_and_non_stackability() -> None:
+    """Verify AddModule/ReplaceModule/InheritableModule optional wrapping, non-stackability, and custom optional groups."""
+    wrapped_ini = (
+        "Object GondorUnit\n"
+        "    AddModule\n"
+        "        Behavior = EmotionTrackerUpdate ModuleTag_Add\n"
+        "            AddEmotion = OVERRIDE\n"
+        "                Duration = 3000\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "    ReplaceModule ModuleTag_OldBody\n"
+        "        Body = ActiveBody ModuleTag_NewBody\n"
+        "            MaxHealth = 2000\n"
+        "        End\n"
+        "    End\n"
+        "    InheritableModule\n"
+        "        Draw = W3DScriptedModelDraw ModuleTag_WrapDraw\n"
+        "            DefaultModelConditionState\n"
+        "                Model = GUUnit_SKN\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "    Draw = W3DScriptedModelDraw ModuleTag_DirectDraw\n"
+        "        DefaultModelConditionState\n"
+        "            Model = GUDirect_SKN\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("wrappers.ini", strict=True, file_content=wrapped_ini)
+    assert doc.errors == []
+    assert doc.warnings == []
+    assert doc.print() == wrapped_ini + "\n"
+
+    # Duplicate "Behavior =" was removed from G_OBJECT_L3; nesting Behavior inside Behavior fails in strict mode
+    nested_behavior = (
+        "Object BadNestedBehavior\n"
+        "    Behavior = OuterMod ModTag_01\n"
+        "        Behavior = InnerMod ModTag_02\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    with pytest.raises(ini.IniParseError):
+        ini.parse_ini("nested_behavior.ini", strict=True, file_content=nested_behavior)
+
+    # Stacked module wrappers must not open a nested block
+    stacked_ini = (
+        "Object BadStack\n"
+        "    ReplaceModule ModTag_01\n"
+        "        AddModule\n"
+        "            Body = ActiveBody ModTag_02\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    with pytest.raises(ini.IniParseError):
+        ini.parse_ini("stacked.ini", strict=True, file_content=stacked_ini)
+
+    lenient_stacked = ini.parse_ini(
+        "stacked.ini", strict=False, file_content=stacked_ini
+    )
+    assert len(lenient_stacked.errors) == 1
+
+    # Custom DelimiterGroup with optional_levels supports wrapped + unwrapped siblings and rejects stacking
+    custom_opt_group = ini.DelimiterGroup(
+        [["CustomRoot"], ["CustomWrap"], ["CustomMod"], ["CustomLeaf"]],
+        optional_levels=[1],
+    )
+    custom_payload = (
+        "CustomRoot Alpha\n"
+        "    CustomWrap Tag1\n"
+        "        CustomMod ModA\n"
+        "            CustomLeaf LeafA\n"
+        "                Val = 1\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "    CustomMod ModB\n"
+        "        CustomLeaf LeafB\n"
+        "            Val = 2\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    custom_doc = ini.ConstructFile(
+        name="custom_opt.ini",
+        delimiters=[custom_opt_group],
+        start_level=0,
+        strict=True,
+        file_content=custom_payload,
+    )
+    assert custom_doc.errors == []
+    assert custom_doc.print() == custom_payload + "\n"
+
+    custom_stacked = (
+        "CustomRoot Alpha\n"
+        "    CustomWrap Tag1\n"
+        "        CustomWrap Tag2\n"
+        "            CustomMod ModA\n"
+        "            End\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    with pytest.raises(ini.IniParseError):
+        ini.ConstructFile(
+            name="custom_stacked.ini",
+            delimiters=[custom_opt_group],
+            start_level=0,
+            strict=True,
+            file_content=custom_stacked,
+        )
+
+
 def test_module_level_functions_and_security_guards(
     ini_mod_directory: Path,
     sample_ini_file: Path,
     malformed_ini_file: Path,
 ) -> None:
     """Verify recognize_structure, recognize_structure_buffer, validate_include, load_file, and scan_file_for_errors."""
+    object_idx, g_object = _find_builtin_group("Object")
+
     delims, start_lvl = ini.recognize_structure(sample_ini_file)
     assert start_lvl == 0
+    assert delims is not None
+    assert delims.is_static
     assert len(delims) > 0
 
     buf_delims, buf_start = _core.ini.recognize_structure_buffer(
@@ -358,7 +750,8 @@ def test_module_level_functions_and_security_guards(
         b"Object GondorFighter\n  Side = Men\nEnd\n",
     )
     assert buf_start == 0
-    assert len(buf_delims) > 0
+    assert buf_delims is not None
+    assert buf_delims == g_object
 
     # validate_include inside virtual root vs missing relative file vs path traversal escape
     vroot = ini_mod_directory / "data" / "ini"
@@ -379,7 +772,9 @@ def test_module_level_functions_and_security_guards(
     # load_file on .ini and .txt
     ini_text, loaded_delims = ini.load_file(sample_ini_file)
     assert "Object GondorAragorn" in ini_text
-    assert len(loaded_delims) > 0
+    assert len(loaded_delims) == 1
+    assert isinstance(loaded_delims[0], ini.DelimiterGroup)
+    assert loaded_delims[0].schema_index == object_idx
 
     txt_path = ini_mod_directory / "notes.txt"
     txt_text, txt_delims = ini.load_file(txt_path)
@@ -476,3 +871,235 @@ def test_ast_query_mutation_and_set_value_validation(sample_ini_file: Path) -> N
     assert obj.find_block("Draw") is None
     assert doc.remove_block("Object", "GondorAragorn")
     assert doc.find_block("Object") is None
+
+
+def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -> None:
+    """Verify ConstructLevel fields, queries, and custom rules for StructuredValue delimiters."""
+    doc = ini.parse_ini(sample_ini_file, strict=True)
+    assert doc.errors == []
+    assert doc.warnings == []
+
+    override_blk = doc.find_block("AddEmotion", "OVERRIDE", recursive=True)
+    assert override_blk is not None
+    assert override_blk._class == "AddEmotion ="
+    assert override_blk.canonical_class == "AddEmotion ="
+    assert override_blk.name == "OVERRIDE"
+    assert override_blk.identifier == ""
+    assert not override_blk.missing_equals
+    assert override_blk.get_value("Duration") == "5000"
+    assert doc.find_block("AddEmotion =", "OVERRIDE", recursive=True) == override_blk
+
+    curve_blk = doc.find_block("Size", "FCurve", "TopCurve", recursive=True)
+    assert curve_blk is not None
+    assert curve_blk._class == "Size ="
+    assert curve_blk.canonical_class == "Size ="
+    assert curve_blk.name == "FCurve"
+    assert curve_blk.identifier == "TopCurve"
+    assert not curve_blk.missing_equals
+    assert curve_blk.get_value("ControlPoint") == "0.0 1.0"
+    assert doc.find_block("Size =", "FCurve", "TopCurve", recursive=True) == curve_blk
+
+    behavior = doc.find_block(
+        "Behavior", "EmotionTrackerUpdate", "ModuleTag_Emotion", recursive=True
+    )
+    assert behavior is not None
+    assert behavior.remove_block("AddEmotion", "OVERRIDE")
+    assert behavior.find_block("AddEmotion", "OVERRIDE") is None
+
+    # Custom StructuredValue delimiter supplied through explicit ConstructFile metadata
+    custom_cf = ini.ConstructFile(
+        name="custom_sv.inc",
+        delimiters=[ini.DelimiterGroup([["CustomRoot"], ["= CustomCurve"]])],
+        start_level=1,
+        strict=True,
+        file_content="Height = CustomCurve CurveTag\n    Point = 1\nEnd\n",
+    )
+    assert custom_cf.errors == []
+    assert custom_cf.warnings == []
+    assert len(custom_cf) == 1
+    custom_blk = custom_cf[0]
+    assert isinstance(custom_blk, ini.ConstructLevel)
+    assert custom_blk._class == "Height ="
+    assert custom_blk.canonical_class == "Height ="
+    assert custom_blk.name == "CustomCurve"
+    assert custom_blk.identifier == "CurveTag"
+    assert not custom_blk.missing_equals
+
+
+def test_str_document_and_entry_query_mutation_api() -> None:
+    """Verify fluent query/mutation methods on StrEntry and StrDocument with reference semantics and validation."""
+    raw_str = (
+        "; File comment\n"
+        "\n"
+        "OBJECT:GondorHero ; hdr\n"
+        '    "First \\"Hero\\"\\nSubtitle" ; cmt1\n'
+        "End\n"
+        "OBJECT:GondorHero\n"
+        '    "Second Hero" ; cmt2\n'
+        "End\n"
+        "OBJECT:GondorArcher\n"
+        '    "Gondor Archer"\n'
+        "End\n"
+        "GUI:StartLabel\n"
+        '    "Start Label"\n'
+        "End\n"
+        "GUI:EmptySlot\n"
+        "    ; no text yet\n"
+        "End\n"
+    )
+    doc = ini.parse_str("lotr.str", strict=True, file_content=raw_str)
+
+    # find_entry returns an internal reference that mutates the document in-place
+    first_hero = doc.find_entry("object:gondorhero")
+    assert first_hero is not None
+    assert first_hero.get_text() == 'First "Hero"\\nSubtitle'
+    first_hero.set_text('Renamed "Hero"')
+    assert '"Renamed \\"Hero\\"" ; cmt1' in doc.print()
+
+    # find_entry with split arguments and missing keys
+    archer = doc.find_entry("OBJECT", "GondorArcher")
+    assert archer is not None
+    assert archer.get_text() == "Gondor Archer"
+    assert doc.find_entry("OBJECT:DoesNotExist") is None
+
+    # Empty entry get_text respects default parameter
+    empty_slot = doc.find_entry("GUI:EmptySlot")
+    assert empty_slot is not None
+    assert empty_slot.get_text() is None
+    assert empty_slot.get_text(default="Fallback") == "Fallback"
+
+    # find_all returns live internal references
+    all_heroes = doc.find_all("OBJECT:GondorHero")
+    assert len(all_heroes) == 2
+    assert len(doc.find_all("OBJECT")) == 3
+    all_heroes[1].set_text("Live Ref Updated")
+    assert doc.get_text("OBJECT:GondorHero") == "Live Ref Updated"
+
+    # get_text follows SAGE last-wins override precedence and default fallback
+    assert doc.get_text("GUI:StartLabel") == "Start Label"
+    assert doc.get_text("GUI") is None
+    assert doc.get_text("GUI:EmptySlot", default="DefaultVal") == "DefaultVal"
+    assert doc.get_text("OBJECT:Missing") is None
+    assert (
+        doc.get_text("OBJECT:Missing", default="MissingFallback") == "MissingFallback"
+    )
+
+    # set_text updates last duplicate in-place, fills empty entries, and creates new entries
+    doc.set_text("OBJECT:GondorHero", 'King "Aragorn"')
+    assert doc.get_text("OBJECT:GondorHero") == 'King "Aragorn"'
+    assert '"King \\"Aragorn\\"" ; cmt2' in doc.print()
+
+    doc.set_text("GUI:EmptySlot", "Filled Slot")
+    assert doc.get_text("GUI:EmptySlot") == "Filled Slot"
+
+    long_tooltip = "T" * 1024
+    doc.set_text("TOOLTIP:LongHelp", long_tooltip)
+    assert doc.get_text("TOOLTIP:LongHelp") == long_tooltip
+
+    # Validation checks on StrEntry.set_text and StrDocument.set_text
+    with pytest.raises(ValueError, match="newline"):
+        first_hero.set_text("Line1\nLine2")
+    with pytest.raises(ValueError, match="cannot be empty"):
+        doc.set_text("   ", "Text")
+    with pytest.raises(ValueError, match="CATEGORY:Identifier"):
+        doc.set_text("GUI", "Text")
+    with pytest.raises(ValueError, match="CATEGORY:Identifier"):
+        doc.set_text("GUI:", "Text")
+    with pytest.raises(ValueError, match="invalid whitespace or separator"):
+        doc.set_text("Bad Cat:Id", "Text")
+    with pytest.raises(ValueError, match="newline"):
+        doc.set_text("OBJECT:Bad\nId", "Text")
+    with pytest.raises(ValueError, match="newline"):
+        doc.set_text("OBJECT:GoodId", "Line1\rLine2")
+    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
+        doc.set_text("C" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1) + ":Id", "Text")
+    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
+        doc.set_text("OBJECT:" + "I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1), "Text")
+
+    # Strict and lenient parse_str rejection of bare headers or empty identifiers
+    with pytest.raises(ini.IniParseError, match="missing ':'"):
+        ini.parse_str("bare.str", strict=True, file_content='GUI\n    "Bare"\nEnd\n')
+    with pytest.raises(ini.IniParseError, match="missing ':'"):
+        ini.parse_str(
+            "no_colon.str",
+            strict=True,
+            file_content='OBJECT MissingColon\n    "Text"\nEnd\n',
+        )
+    with pytest.raises(ini.IniParseError, match="missing identifier after ':'"):
+        ini.parse_str(
+            "empty_id.str", strict=True, file_content='OBJECT:\n    "Text"\nEnd\n'
+        )
+    lenient_bare = ini.parse_str(
+        "bare.str", strict=False, file_content='GUI\n    "Bare"\nEnd\n'
+    )
+    assert len(lenient_bare.errors) == 1
+    assert "missing ':'" in lenient_bare.errors[0]
+
+    # remove_entry supports single and all_occurrences deletion
+    assert doc.remove_entry("OBJECT:GondorHero") is True
+    assert len(doc.find_all("OBJECT:GondorHero")) == 1
+    assert doc.remove_entry("OBJECT", all_occurrences=True) is True
+    assert doc.find_all("OBJECT") == []
+    assert doc.remove_entry("OBJECT:Missing") is False
+
+
+def test_delimiter_group_names() -> None:
+    """Verify PascalCase names on built-in, STR, parsed, and custom DelimiterGroups."""
+    assert ini.DelimiterGroup().name == ""
+    assert ini.DelimiterGroup.from_str_schema().name == "StrSchema"
+    assert "name='StrSchema'" in repr(ini.DelimiterGroup.from_str_schema())
+
+    _, g_single = _find_builtin_group("Armor")
+    _, g_object = _find_builtin_group("Object")
+    _, g_fx_ps = _find_builtin_group("FXParticleSystem")
+    _, g_fx_list = _find_builtin_group("FXList")
+    _, g_army = _find_builtin_group("ArmySummaryDescription")
+
+    assert g_single.name == "SingleLevel"
+    assert g_object.name == "Object"
+    assert g_fx_ps.name == "FXParticleSystem"
+    assert g_fx_list.name == "FXList"
+    assert g_army.name == "ArmySummaryDescription"
+    assert "name='Object'" in repr(g_object)
+
+    all_names = [
+        ini.DelimiterGroup.from_builtin(idx).name
+        for idx in range(ini.DelimiterGroup.builtin_count())
+    ]
+    assert all(bool(n) for n in all_names)
+    assert len(set(all_names)) == len(all_names)
+
+    # Parsed documents expose observed PascalCase schema names
+    multi_doc = ini.parse_ini(
+        "multi_names.ini",
+        strict=True,
+        file_content="Armor A\nEnd\nObject Hero\nEnd\n",
+    )
+    assert [grp.name for grp in multi_doc.delimiters] == ["SingleLevel", "Object"]
+
+    str_doc = ini.parse_ini(
+        "names.str",
+        strict=True,
+        file_content='OBJECT:Hero\n    "Hero"\nEnd\n',
+    )
+    assert [grp.name for grp in str_doc.delimiters] == ["StrSchema"]
+
+    # Custom DelimiterGroup with optional name preserves structural equality and validates bounds
+    named_custom = ini.DelimiterGroup(
+        [["ArmySummaryDescription"], ["UnitCategory"]],
+        name="CustomArmyProfile",
+    )
+    assert named_custom.name == "CustomArmyProfile"
+    assert "name='CustomArmyProfile'" in repr(named_custom)
+    assert named_custom == g_army
+
+    empty_named = ini.DelimiterGroup([], name="EmptyProfile")
+    assert len(empty_named) == 0
+    assert empty_named.name == "EmptyProfile"
+
+    with pytest.raises(ValueError, match="newline"):
+        ini.DelimiterGroup([["Root"]], name="Bad\nName")
+    with pytest.raises(ValueError, match="newline"):
+        ini.DelimiterGroup([["Root"]], name="Bad\rName")
+    with pytest.raises(ValueError, match="maximum allowed length"):
+        ini.DelimiterGroup([["Root"]], name="N" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1))

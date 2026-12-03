@@ -15,6 +15,7 @@ from typing import TypeAlias
 
 from lotm._core import ini as _ini
 
+DelimiterGroup = _ini.DelimiterGroup
 CommentNode = _ini.CommentNode
 StatementNode = _ini.StatementNode
 IncludeNode = _ini.IncludeNode
@@ -38,9 +39,9 @@ SUPPORTED_EXTENSIONS = (".ini", ".inc", ".str")
 def recognize_structure(
     file_path: str | os.PathLike[str],
     file_content: str | Buffer | None = None,
-) -> tuple[list[list[str]], int]:
+) -> tuple[DelimiterGroup | None, int]:
     """
-    Recognize the delimiter hierarchy and starting nesting depth of a SAGE .ini, .inc, or .str file.
+    Recognize the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file.
 
     Parameters
     ----------
@@ -53,9 +54,9 @@ def recognize_structure(
 
     Returns
     -------
-    tuple[list[list[str]], int]
-        A tuple of `(delimiters, start_level)` where `delimiters` is the active schema
-        hierarchy by nesting level and `start_level` is the detected starting depth.
+    tuple[DelimiterGroup | None, int]
+        A tuple of `(group, start_level)` where `group` is the recognized `DelimiterGroup`
+        (or `None` if no schema matched) and `start_level` is the detected starting depth.
 
     Raises
     ------
@@ -65,10 +66,10 @@ def recognize_structure(
 
     Examples
     --------
-    >>> delims, start_lvl = recognize_structure("Weapon.ini", b"Weapon Sword\\nEnd\\n")
+    >>> group, start_lvl = recognize_structure("Weapon.ini", b"Weapon Sword\\nEnd\\n")
     >>> start_lvl
     0
-    >>> "Weapon" in delims[0]
+    >>> group is not None and "Weapon" in group[0]
     True
     """
     if isinstance(file_content, Buffer):

@@ -6,6 +6,37 @@ All notable changes to the Lord of the Mods (`lotm`) project will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-03
+
+### Added
+- **Archive Overwrite Detection & Transactional Safe Mode (`lotm.big`)**:
+  - Added `BigOverwriteEntry`, `BigArchive.find_overwrites()`, and `lotm.big.find_overwrites()` to inspect destination directories for existing file and directory collisions prior to extraction.
+  - Added transactional `safe_mode` extraction (`safe_mode=True`) across `BigArchive.extract_all()`, `lotm.big.unpack()`, and `lotm big unpack --safe`, staging entries in a hidden same-volume `.lotm_stg_*` directory and committing atomically with backup-and-rollback on cancellation, directory collisions, or mid-commit I/O errors.
+  - Added overwrite collision reporting to `lotm big unpack -v`.
+- **Compile-Time `.rodata` Schemas, Optional Wrappers & `StructuredValue` Blocks (`lotm.ini`)**:
+  - Added compile-time `constexpr` `.rodata` rule compilation (`include/ini/schema_rules.hpp`, `include/ini/schema.hpp`) with 27-bucket case-insensitive first-character indexing (`CompiledRuleLevel<N>`, `SchemaLevel`), splitting `FXParticleSystem` and `FXList` and consolidating `SkirmishAIData`.
+  - Introduced immutable `DelimiterGroup` handles (`from_builtin`, `from_str_schema`, `builtin_count`, PascalCase `.name`, `optional_levels`, `is_optional_level`, `mandatory_depth_of`, `first_schema_index_for_depth`) supporting zero-copy `.rodata` views and move-safe custom schemas.
+  - Modeled non-stackable optional module-wrapper levels (`AddModule`, `ReplaceModule`, `InheritableModule`) with automatic fallthrough and logical depth mapping for `.inc` files.
+  - Added `StructuredValue` delimiter rules (`= OVERRIDE`, `= FCurve`) opening `ConstructLevel` blocks for arbitrary left-hand keys, optional `=` style warnings (`ConstructFile.warnings`, `ConstructLevel.canonical_class`, `ConstructLevel.missing_equals`), and `FormatOptions.enforce_equals` (`--enforce-equals` / `--canonical` in `lotm ini format`).
+  - Added multi-group schema switching and deduplication in `ConstructFile` (`delimiters: list[DelimiterGroup]`, `active_group: int | None`), caller-supplied metadata isolation, and `start_level` underflow detection in `.inc` fragments.
+- **Fluent `.str` Query/Mutation & Extended Diagnostics (`lotm.ini`)**:
+  - Added `find_entry`, `find_all`, `get_text`, `set_text`, and `remove_entry` on `StrDocument` and `StrEntry` with quote escaping, SAGE last-wins override precedence, and strict `CATEGORY:Identifier` validation.
+  - Added `schemas` and `warnings` to `IniInspectionReport`, `include_warnings` / `warn_as_error` options to `scan_ini()` and `inspect_ini()`, and `--show-warnings` / `--warn-as-error` flags to `lotm ini scan` and `lotm ini inspect`.
+- **Cross-File Workspace Indexing, Tracing & Diagnostics (`lotm.workspace`)**:
+  - Added `WorkspaceSource` and `WorkspaceEntry` providing a unified read-only interface across disk mod directories, `.big` archives, `BigArchive`, `BigOverlay`, and archive sequences with virtual-root `#include` chroot confinement.
+  - Added `PreprocessorIndex` (`index_preprocessor`, `find_include_references`, `find_define_references`) with direct/transitive cycle-safe `#include` graph traversal, unresolved/security-violation classification, and whole-token `#define` macro reference scanning.
+  - Added `WorkspaceIndex` (`index_workspace`), `trace_construct_usage()`, `trace_str_usage()`, and `collect_all_str_references()` across statements, block headers, `#define` values, and `BeginScript` blocks.
+  - Added `analyze_workspace()` (`WorkspaceDiagnosticReport`) with operational construct role classification (`classify_construct_role`, `REFERENCEABLE_CONSTRUCT_CLASSES`, `EXTERNAL_ENTRYPOINT_CLASSES`, `ENGINE_ROOT_CLASSES`), orphan and missing-reference checks, SAGE incremental merge-on-redeclaration duplicate construct diagnostics (`DuplicateConstructDiagnostic`), last-wins `#define`/`.str` duplicate diagnostics, and `BigOverlay` shadowing diagnostics.
+- **Developer Schema & Corpus Tooling (`tools/`)**:
+  - Added `tools/test_schema_candidate.py` and `tools/schema_suite/` for exporting C++ schemas to editable Python modules, running static conflict/overlap analysis, and evaluating candidate schemas against real corpora.
+  - Extended `tools/delimiter_usage_report.py` with per-`(group, level, delimiter)` tracking in `schema.hpp` order, `0`/`1`/`2`/`3+` block-header arity histograms, sample headers, and inferred arity template hints.
+- **Documentation**:
+  - Added dedicated domain API references (`docs/api/big.md`, `docs/api/ini.md`, `docs/api/pipeline.md`, `docs/api/workspace.md`) and `docs/sage-engine.md`.
+
+### Security & Hardening
+- **Reserved Staging Prefix Defense**: Blocked archive entries starting with `.lotm_stg_` with `BigSecurityError` during `safe_mode` extraction so malicious archives cannot collide with staging directories.
+- **Strict `.str` Header Validation**: Rejected bare `.str` category headers missing `:` or an identifier across `StrParser` and `StrDocument.set_text()`.
+
 ## [0.6.0] - 2026-11-21
 
 ### Added

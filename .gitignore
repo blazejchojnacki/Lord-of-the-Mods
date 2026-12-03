@@ -13,6 +13,7 @@
 /CoverageReport-*
 coverage_cpp
 LastCoverageResults.log
+cpp_tests.cov
 
 # binary
 *.pyd

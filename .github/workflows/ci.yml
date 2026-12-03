@@ -43,13 +43,13 @@ jobs:
       - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install nanobind ninja ruff
+          pip install nanobind ninja
           pip install -e ".[test]"
 
       - name: Run Ruff Checks
         run: |
-          ruff check src tests
-          ruff format --check src tests
+          ruff check src tests examples tools
+          ruff format --check src tests examples tools
 
       - name: Install OpenCppCoverage
         run: |
@@ -90,7 +90,7 @@ jobs:
           path: coverage_cpp/
 
       - name: Validate Type Stubs and Scripts (Mypy)
-        run: python -m mypy src/lotm
+        run: python -m mypy src/lotm tests examples tools
 
       - name: Run Python Doctests (Pytest)
         run: python -m pytest --doctest-modules src/lotm
@@ -140,7 +140,7 @@ jobs:
             & $venvLotm --help | Out-Null
             & $venvLotmBig --help | Out-Null
             & $venvPython -m lotm --help | Out-Null
-            & $venvPython -c "import lotm, lotm.big, lotm.ini, lotm.pipeline; assert lotm.__version__"
+            & $venvPython -c "import lotm, lotm.big, lotm.ini, lotm.pipeline, lotm.workspace; assert lotm.__version__"
             & $venvPython -m pip install mypy pytest
             & $venvPython -m mypy (Join-Path "${{ github.workspace }}" "src\lotm")
             & $venvPython -m pytest --doctest-modules --pyargs lotm
@@ -169,6 +169,7 @@ jobs:
           python -m lotm --help
           python -m lotm.big --help
           python -c "import lotm.pipeline; assert hasattr(lotm.pipeline, 'ArchiveEditor')"
+          python -c "import lotm.workspace; assert hasattr(lotm.workspace, 'analyze_workspace')"
 
   stable-abi-smoke-test:
     name: Stable ABI Smoke Test (Windows, Python ${{ matrix.python-version }})
@@ -200,4 +201,4 @@ jobs:
           lotm --version
           lotm --help | Out-Null
           lotm-big --help | Out-Null
-          python -c "import lotm, lotm.big, lotm.ini, lotm.pipeline; assert lotm.__version__"
+          python -c "import lotm, lotm.big, lotm.ini, lotm.pipeline, lotm.workspace; assert lotm.__version__"

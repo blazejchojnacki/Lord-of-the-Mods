@@ -11,7 +11,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "lord-of-the-mods"
-version = "0.6.0"
+version = "0.7.0"
 description = "Modular Python library and modding toolkit for The Battle for Middle-earth game"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -48,7 +48,8 @@ classifiers = [
 test = [
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
-    "mypy>=1.8.0"
+    "mypy>=1.8.0",
+    "ruff>=0.6.0"
 ]
 
 [project.scripts]
@@ -68,12 +69,13 @@ cmake.build-type = "Release"
 cmake.define = { BUILD_TESTING = "OFF" }
 wheel.packages = ["src/lotm"]
 wheel.py-api = "cp312"
-sdist.exclude = [".github", "_prototype", "tools"]
+sdist.exclude = [".github", "_prototype", "tools", "docs/lua-support.md"]
 # "docs", "examples", "tests" are meant to be in tar.gz, while they are excluded from the wheel by `wheel.packages = ["src/lotm"]`
 
 [tool.mypy]
 python_version = "3.12"
 mypy_path = "src"
+explicit_package_bases = true
 strict = true
 
 [tool.pytest.ini_options]
@@ -81,5 +83,5 @@ addopts = "--doctest-modules"
 testpaths = ["tests/python"]
 
 [tool.ruff.lint]
-# Keep explicit TypeAlias annotations for consistent typing across runtime modules and _core.pyi stubs.
+# Keep explicit TypeAlias annotations for consistent typing across runtime modules and _core/*.pyi stubs.
 ignore = ["UP040"]

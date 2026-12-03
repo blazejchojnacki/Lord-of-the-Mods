@@ -39,7 +39,7 @@ Install build dependencies:
 pip install --upgrade pip
 ```
 ```cmd
-pip install nanobind scikit-build-core mypy build
+pip install nanobind scikit-build-core mypy ruff build
 ```
 
 ## 2. Development Workflow
@@ -68,9 +68,16 @@ pip install -e ".[test]"
 
 ## 3. Testing & Coverage
 
-Pull requests modifying core logic must maintain >90% test coverage. Always run both test suites locally before committing.
+Pull requests modifying core logic must maintain >90% test coverage. Always run both test suites and linter checks locally before committing.
 
-### Python (Pytest & Doctests)
+### Python (Ruff, Pytest & Doctests)
+Run lint and formatting checks with Ruff:
+```cmd
+ruff check src tests examples tools
+```
+```cmd
+ruff format --check src tests examples tools
+```
 Run the integration test suite and generate a terminal coverage report:
 ```cmd
 python -m pytest tests/python -v --cov=lotm --cov-report=term-missing
@@ -102,12 +109,12 @@ OpenCppCoverage.exe --sources "%CD%\src" --sources "%CD%\include" --excluded_sou
 start .\coverage_cpp\index.html
 ```
 
-## 4. Validating Type Stubs (.pyi)
+## 4. Validating Type Stubs & Strict Typing (Mypy)
 
-Type stubs for the native C++ extension (`src/lotm/_core.pyi`) are maintained directly in the repository to provide precise IDE autocomplete and strict typing. Validate them using Mypy:
+Type stubs for the native C++ extension (`src/lotm/_core/__init__.pyi`, `big.pyi`, `ini.pyi`) are maintained directly in the repository to provide precise IDE autocomplete and strict typing. Validate the package, stubs, test suite, example scripts, and developer tools with Mypy (matching CI):
 
 ```cmd
-python -m mypy src/lotm
+python -m mypy src/lotm tests examples tools
 ```
 Ensure the marker file exists so Python recognizes the package as typed:
 ```cmd

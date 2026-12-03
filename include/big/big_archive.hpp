@@ -10,6 +10,7 @@
 #pragma once
 
 #include <big/types.hpp>
+#include <compare>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -19,6 +20,16 @@
 #include <cstdint>
 
 namespace lotm::big {
+
+    struct BigOverwriteEntry {
+        BigEntry entry;
+        std::filesystem::path target_path;
+        uint64_t existing_size{ 0 };
+        bool is_directory{ false };
+
+        bool operator==(const BigOverwriteEntry&) const = default;
+        auto operator<=>(const BigOverwriteEntry&) const = default;
+    };
 
     class BigArchive {
     public:
@@ -30,7 +41,14 @@ namespace lotm::big {
             const std::filesystem::path& output_dir,
             ProgressCallback progress_callback = {},
             std::string_view filter_pattern = {},
-            bool create_directories = true
+            bool create_directories = true,
+            bool safe_mode = false
+        ) const;
+
+        // Scans output_dir for existing files or directories that would be overwritten by extraction
+        [[nodiscard]] std::vector<BigOverwriteEntry> find_overwrites(
+            const std::filesystem::path& output_dir,
+            std::string_view filter_pattern = {}
         ) const;
 
         // Resolves the metadata record for a single archive entry by its internal path in O(1)
@@ -80,5 +98,16 @@ struct std::hash<lotm::big::BigEntry> {
         std::size_t h2 = std::hash<uint32_t>{}(e.size);
         std::size_t h3 = std::hash<std::string>{}(e.name);
         return h1 ^ (h2 << 1) ^ (h3 << 2);
+    }
+};
+
+template <>
+struct std::hash<lotm::big::BigOverwriteEntry> {
+    std::size_t operator()(const lotm::big::BigOverwriteEntry& e) const noexcept {
+        std::size_t h1 = std::hash<lotm::big::BigEntry>{}(e.entry);
+        std::size_t h2 = std::filesystem::hash_value(e.target_path);
+        std::size_t h3 = std::hash<uint64_t>{}(e.existing_size);
+        std::size_t h4 = std::hash<bool>{}(e.is_directory);
+        return h1 ^ (h2 << 1) ^ (h3 << 2) ^ (h4 << 3);
     }
 };

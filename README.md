@@ -1,7 +1,7 @@
 # Lord-of-the-Mods (lotm)
 
 [![PyPI version](https://img.shields.io/pypi/v/lord-of-the-mods.svg?color=blue)](https://pypi.org/project/lord-of-the-mods/)
-[![Python](https://img.shields.io/badge/Python-3.12-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows_x64-0078D6.svg?logo=windows&logoColor=white)](https://www.microsoft.com/windows/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Code Style](https://img.shields.io/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/20)
@@ -17,6 +17,7 @@ A high-performance C++20 and Python toolkit designed for modding EA *The Battle 
 - **Load-Order Emulation:** Emulate SAGE engine virtual file trees to resolve the effective "last-wins" entries across an entire load-order sequence of multiple archives.
 - **Lossless INI/INC/STR Parsing & Formatting:** Parse, validate, inspect, and format SAGE `.ini`, `.inc`, and `.str` configuration and localization files with 100% roundtrip fidelity, fluent AST query/mutation APIs, zero-copy memory-mapped ingestion, automatic UTF-8 BOM/Windows-1252 legacy encoding fallbacks, and virtual chroot `#include` security.
 - **Zero-Copy Archive-to-AST Pipeline (`lotm.pipeline`):** Edit `.ini`, `.inc`, and `.str` ASTs or run pluggable `EntryStage` transformations directly over `BigArchive` or `BigOverlay` payloads and pack to memory, disk, or standalone delta patches.
+- **Cross-File Workspace Indexing & Diagnostics (`lotm.workspace`):** Index disk workspaces, `.big` archives, and `BigOverlay` stacks to resolve `#include`/`#define` graphs, trace construct and `.str` localization usage, detect orphans and missing references, and analyze SAGE incremental-patching duplicates and overlay shadowing.
 - **Python 3.12+ Bindings:** C++ performance accessible directly in Python via `nanobind` with Python `3.13`/`3.14` `abi3` forward-compatibility support.
 
 ## Requirements
@@ -25,8 +26,9 @@ A high-performance C++20 and Python toolkit designed for modding EA *The Battle 
 
 ## Documentation
 The `lotm` project provides comprehensive documentation for contributors and users:
-* **[Python API Reference](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/python-api.md)**: Programmatic archive extraction, packing, diffing, overlay emulation, INI/INC/STR AST parsing/mutation, and pipeline APIs.
+* **[Python API Reference](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/python-api.md)**: Programmatic archive extraction, packing, diffing, overlay emulation, INI/INC/STR AST parsing/mutation, pipeline, and workspace indexing/diagnostics APIs.
 * **[Command-Line Tools](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/cli.md)**: Standalone terminal instructions for BIG archive operations and INI configuration scanning, formatting, and inspection.
+* **[SAGE Engine Behavior & Invariants](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/sage-engine.md)**: Runtime load-order rules, incremental INI object patching semantics, construct namespaces, preprocessor behavior, and legacy 32-bit engine limits.
 * **[BIG4 Format Specs](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/big4-format.md)**: Deep technical details regarding the BIG4 binary layout and SAGE engine alignment quirks.
 * **[INI Parser & AST Specs](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/ini-parser.md)**: Architectural overview of the zero-copy SAGE `.ini`, `.inc`, and `.str` lexer, compile-time schema tables, `StableVector` AST, and iterative serializer.
 * **[Contributing Guide](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/CONTRIBUTING.md)**: Development, compilation, and testing workflows for C++ and Python.

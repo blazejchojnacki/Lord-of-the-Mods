@@ -20,7 +20,7 @@ from lotm import __version__
 from lotm.big.differ import create_patch, diff
 from lotm.big.overlay import load_overlay
 from lotm.big.packer import pack
-from lotm.big.unpacker import unpack
+from lotm.big.unpacker import find_overwrites, unpack
 
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
@@ -87,10 +87,15 @@ def _configure_subparsers(
         help="Optional glob pattern to filter extracted files",
     )
     unpack_parser.add_argument(
+        "--safe",
+        action="store_true",
+        help="Stage extracted files and commit transactionally with rollback on cancellation or error",
+    )
+    unpack_parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
-        help="Enable verbose output logging individual files",
+        help="Enable verbose output logging individual files and overwrite collisions",
     )
     unpack_parser.set_defaults(handler=_handle_unpack)
 
@@ -229,7 +234,22 @@ def _handle_pack(args: argparse.Namespace) -> int:
 def _handle_unpack(args: argparse.Namespace) -> int:
     """Execute `unpack` subcommand."""
     _setup_logging(args.verbose)
-    entries = unpack(args.archive, args.output, filter_pattern=args.filter)
+    if args.verbose:
+        overwrites = find_overwrites(
+            args.archive, args.output, filter_pattern=args.filter
+        )
+        for ow in overwrites:
+            if ow.is_directory:
+                print(f"Overwrite: {ow.name} (directory conflict)")
+            else:
+                print(f"Overwrite: {ow.name} ({ow.existing_size} B -> {ow.size} B)")
+
+    entries = unpack(
+        args.archive,
+        args.output,
+        filter_pattern=args.filter,
+        safe_mode=args.safe,
+    )
     print(f"Extracted {len(entries)} entries into: {args.output}")
     return EXIT_SUCCESS
 
@@ -270,16 +290,16 @@ def _handle_overlay(args: argparse.Namespace) -> int:
         if len(args.sources) == 1 and args.sources[0].is_dir()
         else args.sources
     )
-    overlay = load_overlay(target_source)
-    entries = overlay.get_entries(args.filter or "")
-    print(
-        f"Resolved {len(entries)} effective entries across {len(overlay.mounted_archives)} archives"
-    )
-    if args.verbose:
-        for item in entries:
-            print(
-                f"{item.name} -> {item.source_archive.name} (overrides={item.override_count})"
-            )
+    with load_overlay(target_source) as overlay:
+        entries = overlay.get_entries(args.filter or "")
+        print(
+            f"Resolved {len(entries)} effective entries across {len(overlay.mounted_archives)} archives"
+        )
+        if args.verbose:
+            for item in entries:
+                print(
+                    f"{item.name} -> {item.source_archive.name} (overrides={item.override_count})"
+                )
     return EXIT_SUCCESS
 
 
