@@ -22,7 +22,7 @@ def test_scan_ini_across_files_and_directories(
     malformed_ini_file: Path,
     ini_mod_directory: Path,
 ) -> None:
-    """Verify scan_ini across missing paths, single files, and directory trees."""
+    """Verify scan_ini across missing paths, single files, warnings, fatal parse errors, and directory trees."""
     # scan_ini on missing path
     with pytest.raises(ini.IniParseError, match="Target path does not exist"):
         ini.scan_ini(tmp_path / "nonexistent_dir")
@@ -37,6 +37,28 @@ def test_scan_ini_across_files_and_directories(
     with pytest.raises(ini.IniParseError):
         ini.scan_ini(malformed_ini_file, strict=True)
 
+    # Non-strict scan captures fatal IniParseError (e.g. unsupported extension) without aborting
+    bad_ext = tmp_path / "notes.txt"
+    bad_ext.write_text("plain text", encoding="utf-8")
+    fatal_scan = ini.scan_ini(bad_ext, strict=False)
+    assert len(fatal_scan[bad_ext]) == 1
+    assert "Fatal error while processing" in fatal_scan[bad_ext][0]
+
+    # Warnings are omitted by default, included when include_warnings=True, and raise under warn_as_error=True
+    warn_file = tmp_path / "missing_equals.ini"
+    warn_file.write_text(
+        "Object GondorGuard\n    Draw W3DScriptedModelDraw ModuleTag_01\n    End\nEnd\n",
+        encoding="utf-8",
+    )
+    assert ini.scan_ini(warn_file) == {warn_file: []}
+
+    with_warnings = ini.scan_ini(warn_file, include_warnings=True)
+    assert len(with_warnings[warn_file]) == 1
+    assert "missing '='" in with_warnings[warn_file][0]
+
+    with pytest.raises(ini.IniParseError, match="treated as error"):
+        ini.scan_ini(warn_file, warn_as_error=True)
+
     # scan_ini on directory
     dir_scan = ini.scan_ini(ini_mod_directory, strict=True)
     assert len(dir_scan) == 3
@@ -47,7 +69,7 @@ def test_inspect_ini_across_ini_str_and_buffers(
     sample_ini_file: Path,
     sample_str_file: Path,
 ) -> None:
-    """Verify inspect_ini report fields across .ini, .str, and binary Buffer inputs."""
+    """Verify inspect_ini report fields including schemas and warnings across .ini, .str, and Buffer inputs."""
     # inspect_ini on .ini (contains CommentNode, IncludeNode, ScriptNode, ConstructLevel)
     ini_report = ini.inspect_ini(sample_ini_file, strict=True)
     assert ini_report.file_type == ".ini"
@@ -56,24 +78,46 @@ def test_inspect_ini_across_ini_str_and_buffers(
     assert ini_report.include_count == 2
     assert ini_report.block_counts == {"BeginScript": 1, "Object": 1}
     assert ini_report.errors == []
+    assert ini_report.warnings == []
+    assert ini_report.schemas == ["Object"]
 
-    # inspect_ini on binary Buffer
+    # inspect_ini on multi-schema binary Buffer
     buf_report = ini.inspect_ini(
-        "weapon.ini",
+        "mixed.ini",
         strict=True,
-        file_content=b"Weapon GondorSword\n    Damage = 40\nEnd\n",
+        file_content=(
+            b"Armor HeroArmor\nEnd\nWeapon GondorSword\n    Damage = 40\nEnd\n"
+        ),
     )
-    assert buf_report.block_counts == {"Weapon": 1}
+    assert buf_report.block_counts == {"Armor": 1, "Weapon": 1}
+    assert buf_report.schemas == ["SingleLevel", "Weapon"]
 
     # inspect_ini on .str (contains CommentNode and StrEntry)
     str_report = ini.inspect_ini(sample_str_file, strict=True)
     assert str_report.file_type == ".str"
     assert str_report.block_counts == {"OBJECT": 1, "GUI": 1}
+    assert str_report.schemas == ["StrSchema"]
+    assert str_report.warnings == []
 
-    # inspect_ini on file with standalone statement
+    # inspect_ini on file with standalone statement (no recognized schema)
     no_block_report = ini.inspect_ini(
         "extensionless.ini",
         file_content="StandaloneStmt = 1\n",
     )
     assert no_block_report.block_counts == {}
     assert no_block_report.total_top_level_items == 1
+    assert no_block_report.schemas == []
+
+    # inspect_ini surfaces style warnings and raises under warn_as_error=True
+    warn_content = (
+        "Object GondorGuard\n    Draw W3DScriptedModelDraw ModuleTag_01\n    End\nEnd\n"
+    )
+    warn_report = ini.inspect_ini("warn.ini", strict=True, file_content=warn_content)
+    assert warn_report.schemas == ["Object"]
+    assert len(warn_report.warnings) == 1
+    assert "missing '='" in warn_report.warnings[0]
+
+    with pytest.raises(ini.IniParseError, match="treated as error"):
+        ini.inspect_ini(
+            "warn.ini", strict=True, warn_as_error=True, file_content=warn_content
+        )
