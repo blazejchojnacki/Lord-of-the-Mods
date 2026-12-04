@@ -9,7 +9,11 @@
 
 #pragma once
 
+#include <core/encoding.hpp>
+#include <core/exceptions.hpp>
+#include <core/mmap_file.hpp>
 #include <core/string_utils.hpp>
+#include "ini/ast.hpp"
 
 #include <filesystem>
 #include <span>
@@ -41,37 +45,51 @@ namespace lotm::ini::detail {
     [[nodiscard]] std::string combine_text_and_comment(std::string_view text, std::string_view comment);
 
     /**
-     * @brief Ensures a raw file view is valid UTF-8, transcoding legacy Windows-1252 if necessary.
+     * @brief Ensures a raw file view is valid UTF-8, transcoding legacy Windows-1252 if necessary,
+     *        and translating core exceptions into IniParseError.
      */
-    [[nodiscard]] std::string_view prepare_utf8_view(
+    [[nodiscard]] inline std::string_view prepare_utf8_view(
         std::string_view raw_view,
         std::string& transcoded_storage
-    );
+    ) {
+        try {
+            return lotm::core::prepare_utf8_view(raw_view, transcoded_storage, MAX_INI_FILE_SIZE);
+        }
+        catch (const lotm::core::CoreError& err) {
+            throw IniParseError(err.what());
+        }
+    }
 
     /**
-     * @brief RAII Memory Mapped File for zero-copy file reading.
-     *        Utilizes opaque pointers to prevent leaking <windows.h> into internal implementation files.
+     * @brief Thin INI-domain wrapper around lotm::core::MMapFile translating CoreError into IniParseError.
      */
     class MMapFile {
     public:
-        explicit MMapFile(const std::filesystem::path& path);
-        ~MMapFile();
+        explicit MMapFile(const std::filesystem::path& path)
+            : inner_(open_checked(path)) {
+        }
 
         MMapFile(const MMapFile&) = delete;
         MMapFile& operator=(const MMapFile&) = delete;
 
-        MMapFile(MMapFile&& other) noexcept;
-        MMapFile& operator=(MMapFile&& other) noexcept;
+        MMapFile(MMapFile&&) noexcept = default;
+        MMapFile& operator=(MMapFile&&) noexcept = default;
 
         [[nodiscard]] std::string_view view() const noexcept {
-            return { data_ ? data_ : "", size_ };
+            return inner_.view();
         }
 
     private:
-        std::size_t size_{ 0 };
-        const char* data_{ nullptr };
-        void* file_handle_{ nullptr };
-        void* map_handle_{ nullptr };
+        [[nodiscard]] static lotm::core::MMapFile open_checked(const std::filesystem::path& path) {
+            try {
+                return lotm::core::MMapFile(path, MAX_INI_FILE_SIZE);
+            }
+            catch (const lotm::core::CoreError& err) {
+                throw IniParseError(err.what());
+            }
+        }
+
+        lotm::core::MMapFile inner_;
     };
 
 } // namespace lotm::ini::detail
