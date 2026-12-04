@@ -7,7 +7,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-set(_lotm_fallback_version "0.7.0")
+set(_lotm_fallback_version "0.8.0")
 set(_lotm_pyproject "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml")
 
 if(EXISTS "${_lotm_pyproject}")

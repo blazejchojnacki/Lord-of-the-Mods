@@ -1,6 +1,10 @@
 # Lord-of-the-Mods
 # coverage-log
 
+
+## 0.8.0 - 2026-12-..
+
+
 ## 0.7.0 - 2026-12-03
 
 ```text
