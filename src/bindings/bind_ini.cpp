@@ -1,6 +1,6 @@
 /**
  * @file src/bindings/bind_ini.cpp
- * @brief Binding .INI, .INC, and .STR configuration parser features
+ * @brief Binding .INI and .INC configuration parser features
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -101,7 +101,7 @@ namespace lotm::python {
     } // namespace
 
     void register_ini_bindings(nb::module_& m) {
-        auto sub = m.def_submodule("ini", "SAGE engine INI, INC, and STR configuration handling");
+        auto sub = m.def_submodule("ini", "SAGE engine INI and INC configuration handling");
 
         nb::exception<lotm::ini::IniParseError>(sub, "IniParseError", PyExc_ValueError);
 
@@ -124,18 +124,14 @@ namespace lotm::python {
             .def_static("from_builtin", &lotm::ini::DelimiterGroup::from_builtin,
                 nb::arg("group_index"),
                 "Returns a zero-copy handle to a built-in INI/INC schema group by index")
-            .def_static("from_str_schema", &lotm::ini::DelimiterGroup::from_str_schema,
-                "Returns a zero-copy handle to the built-in .str localization schema group")
             .def_static("builtin_count", &lotm::ini::DelimiterGroup::builtin_count,
                 "Returns the total number of built-in INI/INC delimiter groups")
             .def_prop_ro("name", &lotm::ini::DelimiterGroup::name,
                 "Canonical PascalCase schema name, or empty string for unnamed custom or empty groups")
             .def_prop_ro("is_static", &lotm::ini::DelimiterGroup::is_static,
                 "True if backed directly by compile-time .rodata schema tables")
-            .def_prop_ro("is_str_schema", &lotm::ini::DelimiterGroup::is_str_schema,
-                "True if this group represents the built-in .str schema")
             .def_prop_ro("schema_index", &lotm::ini::DelimiterGroup::schema_index,
-                "Built-in INI/INC group index, or None for custom, empty, or .str groups")
+                "Built-in INI/INC group index, or None for custom or empty groups")
             .def_prop_ro("optional_levels", &lotm::ini::DelimiterGroup::optional_levels,
                 "Sorted list of schema level indices marked as optional wrappers")
             .def("is_optional_level", &lotm::ini::DelimiterGroup::is_optional_level,
@@ -178,9 +174,6 @@ namespace lotm::python {
                 break;
             case lotm::ini::SchemaOrigin::BuiltinIni:
                 out += "builtin";
-                break;
-            case lotm::ini::SchemaOrigin::BuiltinStr:
-                out += "str";
                 break;
             case lotm::ini::SchemaOrigin::Custom:
                 out += "custom";
@@ -426,172 +419,8 @@ namespace lotm::python {
                 "' identifier='" + self.identifier + "' items=" + std::to_string(self.items.size()) + ">";
                 });
 
-        auto cls_str_entry = nb::class_<lotm::ini::StrEntry>(
-            sub, "StrEntry", "Represents a single localized string entry inside a SAGE .str file"
-        );
-        cls_str_entry
-            .def(nb::init<std::string, std::string, std::string, std::string, std::string, std::string, std::vector<lotm::ini::StrChildNode>>(),
-                nb::arg("category"),
-                nb::arg("identifier"),
-                nb::arg("comment") = "",
-                nb::arg("header_comment") = "",
-                nb::arg("end_token") = "End",
-                nb::arg("end_comment") = "",
-                nb::arg("items") = std::vector<lotm::ini::StrChildNode>{})
-            .def_prop_rw("category",
-                [](const lotm::ini::StrEntry& self) { return self.category; },
-                [](lotm::ini::StrEntry& self, std::string val) {
-                    lotm::ini::validate_sage_bounds(val, self.identifier);
-                    self.category = std::move(val);
-                },
-                "Localization string category prefix")
-            .def_prop_rw("identifier",
-                [](const lotm::ini::StrEntry& self) { return self.identifier; },
-                [](lotm::ini::StrEntry& self, std::string val) {
-                    lotm::ini::validate_sage_bounds(self.category, val);
-                    self.identifier = std::move(val);
-                },
-                "Localization key identifier")
-            .def_rw("comment", &lotm::ini::StrEntry::comment, "Leading comment block")
-            .def_rw("header_comment", &lotm::ini::StrEntry::header_comment, "Inline comment on the header line")
-            .def_rw("end_token", &lotm::ini::StrEntry::end_token, "Closing keyword")
-            .def_rw("end_comment", &lotm::ini::StrEntry::end_comment, "Inline comment on the closing line");
-
-        bind_sequence_protocol<
-            lotm::ini::StrEntry,
-            lotm::ini::StrChildNode,
-            &lotm::ini::StrEntry::items
-        >(
-            cls_str_entry,
-            "items",
-            "Child comment and statement nodes",
-            "item",
-            "Appends a child node to this localization entry"
-        );
-
-        cls_str_entry
-            .def("get_text", [](const lotm::ini::StrEntry& self, std::optional<std::string> default_val) {
-            auto found = self.get_text();
-            return found.has_value() ? found : default_val;
-                },
-                nb::arg("default") = nb::none(),
-                "Returns the unquoted localized text of the last statement in this entry or default")
-            .def("set_text", &lotm::ini::StrEntry::set_text,
-                nb::arg("text"),
-                "Updates the last statement text in-place (quoting and escaping quotes) or appends a new statement")
-            .def("print", [](const lotm::ini::StrEntry& self,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
-                    nb::gil_scoped_release release;
-                    return self.print(opts);
-                },
-                nb::arg("options") = nb::none(),
-                "Serializes the localization entry")
-            .def("__eq__", [](const lotm::ini::StrEntry& self, const lotm::ini::StrEntry& other) {
-            return self == other;
-                })
-            .def("__repr__", [](const lotm::ini::StrEntry& self) {
-            return "<StrEntry category='" + self.category + "' identifier='" + self.identifier + "'>";
-                });
-
-        auto cls_str_doc = nb::class_<lotm::ini::StrDocument>(
-            sub, "StrDocument", "Flat AST representation for SAGE .str localization files"
-        );
-        cls_str_doc
-            .def(nb::init<std::string, std::vector<lotm::ini::StrDocEntry>, std::vector<std::string>>(),
-                nb::arg("name") = "",
-                nb::arg("entries") = std::vector<lotm::ini::StrDocEntry>{},
-                nb::arg("errors") = std::vector<std::string>{})
-            .def_rw("name", &lotm::ini::StrDocument::name, "Document file path or identifier")
-            .def_rw("errors", &lotm::ini::StrDocument::errors, "Non-strict parsing warnings and errors");
-
-        bind_sequence_protocol<
-            lotm::ini::StrDocument,
-            lotm::ini::StrDocEntry,
-            &lotm::ini::StrDocument::entries
-        >(
-            cls_str_doc,
-            "entries",
-            "Top-level localization entries and comments",
-            "entry",
-            "Appends a top-level entry to the document"
-        );
-
-        cls_str_doc
-            .def("find_entry",
-                static_cast<lotm::ini::StrEntry * (lotm::ini::StrDocument::*)(
-                    std::string_view,
-                    std::optional<std::string_view>
-                    )>(&lotm::ini::StrDocument::find_entry),
-                nb::arg("category_or_key"),
-                nb::arg("identifier") = nb::none(),
-                nb::rv_policy::reference_internal,
-                "Finds the first StrEntry matching a 'CATEGORY:Identifier' key or (category, optional identifier)")
-            .def("find_all", [](nb::handle self,
-                std::string_view category,
-                std::optional<std::string_view> identifier) {
-                    auto& obj = nb::cast<lotm::ini::StrDocument&>(self);
-                    return make_ptr_reference_list(self, obj.find_all(category, identifier));
-                },
-                nb::arg("category"),
-                nb::arg("identifier") = nb::none(),
-                "Finds all StrEntry blocks matching a 'CATEGORY:Identifier' key or (category, optional identifier)")
-            .def("get_text", [](const lotm::ini::StrDocument& self, std::string_view key, std::optional<std::string> default_val) {
-            auto found = self.get_text(key);
-            return found.has_value() ? found : default_val;
-                },
-                nb::arg("key"),
-                nb::arg("default") = nb::none(),
-                "Returns the unquoted localized text of the last matching StrEntry (SAGE override precedence) or default")
-            .def("set_text", &lotm::ini::StrDocument::set_text,
-                nb::arg("key"),
-                nb::arg("text"),
-                "Updates the last matching StrEntry in-place (preserving comments) or appends a new StrEntry")
-            .def("remove_entry", &lotm::ini::StrDocument::remove_entry,
-                nb::arg("category_or_key"),
-                nb::arg("identifier") = nb::none(),
-                nb::kw_only(),
-                nb::arg("all_occurrences") = false,
-                "Removes the first (or all) matching StrEntry blocks")
-            .def("print", [](const lotm::ini::StrDocument& self,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
-                    nb::gil_scoped_release release;
-                    return self.print(opts);
-                },
-                nb::arg("options") = nb::none(),
-                "Serializes the entire .str document")
-            .def("__eq__", [](const lotm::ini::StrDocument& self, const lotm::ini::StrDocument& other) {
-            return self == other;
-                })
-            .def("__repr__", [](const lotm::ini::StrDocument& self) {
-            return "<StrDocument name='" + self.name + "' entries=" + std::to_string(self.entries.size()) +
-                " errors=" + std::to_string(self.errors.size()) + ">";
-                });
-
-        nb::class_<lotm::ini::StrParser>(sub, "StrParser", "Dedicated single-level parser for SAGE .str localization files")
-            .def_static("parse_file", [](const std::filesystem::path& file_path, bool strict, std::optional<std::string_view> file_content) {
-            const std::string path_str = to_utf8(file_path);
-            nb::gil_scoped_release release;
-            return lotm::ini::StrParser::parse_file(path_str, strict, file_content);
-                },
-                nb::arg("file_path"),
-                nb::arg("strict") = false,
-                nb::arg("file_content") = nb::none(),
-                "Parses a SAGE .str file from disk or an in-memory string");
-
-        sub.def("parse_str_buffer", [](const std::filesystem::path& file_path, bool strict, nb::object file_buffer) {
-            const std::string path_str = to_utf8(file_path);
-            ScopedPyBuffer py_buf(file_buffer);
-            std::string_view content_view(reinterpret_cast<const char*>(py_buf.view.buf), py_buf.view.len);
-            nb::gil_scoped_release release;
-            return lotm::ini::StrParser::parse_file(path_str, strict, content_view);
-            },
-            nb::arg("file_path"), nb::arg("strict"), nb::arg("file_buffer"),
-            "Parses a SAGE .str file directly from a Python memoryview or bytes buffer");
-
         auto cls_construct_file = nb::class_<lotm::ini::ConstructFile>(
-            sub, "ConstructFile", "Root AST representation of a parsed SAGE .ini, .inc, or .str document"
+            sub, "ConstructFile", "Root AST representation of a parsed SAGE .ini or .inc document"
         );
         cls_construct_file
             .def("__init__", [](lotm::ini::ConstructFile* t,
@@ -605,7 +434,7 @@ namespace lotm::python {
                 nb::arg("name") = "",
                 nb::arg("strict") = false,
                 nb::arg("file_content") = nb::none(),
-                "Initializes and parses a SAGE .ini, .inc, or .str configuration document")
+                "Initializes and parses a SAGE .ini or .inc configuration document")
             .def("__init__", [](lotm::ini::ConstructFile* t,
                 const std::filesystem::path& name,
                 std::vector<lotm::ini::DelimiterGroup> delimiters,
@@ -669,14 +498,14 @@ namespace lotm::python {
 
         bind_sequence_protocol<
             lotm::ini::ConstructFile,
-            lotm::ini::RootItem,
+            lotm::ini::AstNode,
             &lotm::ini::ConstructFile::items
         >(
             cls_construct_file,
             "items",
-            "Top-level AST nodes or StrEntry items",
+            "Top-level AST nodes",
             "item",
-            "Appends a top-level AST node or StrEntry to the document"
+            "Appends a top-level AST node to the document"
         );
         bind_ast_query_methods(cls_construct_file);
 
@@ -704,7 +533,7 @@ namespace lotm::python {
             },
             nb::arg("file_path"),
             nb::arg("file_content") = nb::none(),
-            "Recognizes the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file");
+            "Recognizes the delimiter group and starting nesting depth of a SAGE .ini or .inc file");
 
         sub.def("recognize_structure_buffer", [](const std::filesystem::path& file_path, nb::object file_buffer) {
             const std::string path_str = to_utf8(file_path);
@@ -729,7 +558,7 @@ namespace lotm::python {
             return lotm::ini::load_file(path_str);
             },
             nb::arg("full_path"),
-            "Loads and normalizes a structured (.ini, .inc, .str) or raw (.txt) file");
+            "Loads and normalizes a structured (.ini, .inc) or raw (.txt) file");
 
         sub.def("scan_file_for_errors", [](const std::filesystem::path& file_path) {
             const std::string path_str = to_utf8(file_path);

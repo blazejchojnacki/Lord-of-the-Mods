@@ -174,8 +174,6 @@ namespace lotm::ini {
     inline constexpr std::size_t INI_DELIMITER_GROUP_COUNT = 31;
     extern const std::array<SchemaGroup, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUPS;
     extern const std::array<std::string_view, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUP_NAMES;
-    extern const std::array<SchemaLevel, 1> STR_DELIMITER_GROUP;
-    extern const std::string_view STR_DELIMITER_GROUP_NAME;
 
     namespace detail {
 
@@ -648,7 +646,6 @@ namespace lotm::ini {
     enum class SchemaOrigin : std::uint8_t {
         Empty,
         BuiltinIni,
-        BuiltinStr,
         Custom
     };
 
@@ -826,15 +823,6 @@ namespace lotm::ini {
             };
         }
 
-        [[nodiscard]] static DelimiterGroup from_str_schema() noexcept {
-            return DelimiterGroup{
-                STR_DELIMITER_GROUP,
-                SchemaOrigin::BuiltinStr,
-                STR_DELIMITER_GROUP_NAME,
-                std::nullopt
-            };
-        }
-
         [[nodiscard]] static constexpr std::size_t builtin_count() noexcept {
             return INI_DELIMITER_GROUP_COUNT;
         }
@@ -894,10 +882,7 @@ namespace lotm::ini {
 
         [[nodiscard]] SchemaOrigin origin() const noexcept { return origin_; }
         [[nodiscard]] std::string_view name() const noexcept { return name_; }
-        [[nodiscard]] bool is_static() const noexcept {
-            return origin_ == SchemaOrigin::BuiltinIni || origin_ == SchemaOrigin::BuiltinStr;
-        }
-        [[nodiscard]] bool is_str_schema() const noexcept { return origin_ == SchemaOrigin::BuiltinStr; }
+        [[nodiscard]] bool is_static() const noexcept { return origin_ == SchemaOrigin::BuiltinIni; }
         [[nodiscard]] std::optional<std::size_t> schema_index() const noexcept { return schema_index_; }
 
         [[nodiscard]] std::vector<std::vector<std::string>> to_strings() const {

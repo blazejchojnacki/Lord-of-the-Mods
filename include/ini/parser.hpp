@@ -1,6 +1,6 @@
 /**
  * @file include/ini/parser.hpp
- * @brief Structural parser, iterative serializer, and chroot #include validator for SAGE .ini, .inc, and .str files.
+ * @brief Structural parser, iterative serializer, and chroot #include validator for SAGE .ini and .inc files.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -42,7 +42,7 @@ namespace lotm::ini {
     );
 
     /**
-     * @brief Recognizes the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file.
+     * @brief Recognizes the delimiter group and starting nesting depth of a SAGE .ini or .inc file.
      */
     [[nodiscard]] std::pair<std::optional<DelimiterGroup>, int> recognize_structure(
         std::string_view file_path,
@@ -61,21 +61,9 @@ namespace lotm::ini {
     );
 
     /**
-     * @brief Dedicated single-level parser for SAGE .str localization files.
+     * @brief Root AST representation of a fully parsed SAGE .ini or .inc configuration document.
      */
-    class StrParser {
-    public:
-        [[nodiscard]] static StrDocument parse_file(
-            std::string_view file_path,
-            bool strict = false,
-            std::optional<std::string_view> file_content = std::nullopt
-        );
-    };
-
-    /**
-     * @brief Root AST representation of a fully parsed SAGE .ini, .inc, or .str configuration document.
-     */
-    class ConstructFile : public SequenceMixin<ConstructFile, RootItem> {
+    class ConstructFile : public SequenceMixin<ConstructFile, AstNode> {
     public:
         std::string name{};
         std::vector<DelimiterGroup> delimiters{};
@@ -84,7 +72,7 @@ namespace lotm::ini {
         bool strict{ false };
         std::optional<std::string> file_content{};
 
-        StableVector<RootItem> items{};
+        StableVector<AstNode> items{};
         int current_level{ 0 };
         std::vector<std::string> errors{};
         std::vector<std::string> warnings{};
@@ -105,10 +93,6 @@ namespace lotm::ini {
 
         void construct(bool preserve_metadata = false);
         void construct_with_metadata();
-
-        using SequenceMixin<ConstructFile, RootItem>::append;
-        void append(AstNode item) { items.emplace_back(std::move(item)); }
-        void append(StrEntry item) { items.emplace_back(std::move(item)); }
 
         [[nodiscard]] ConstructLevel* find_block(
             std::string_view block_class,
@@ -199,7 +183,7 @@ namespace lotm::ini {
     };
 
     /**
-     * @brief Loads and normalizes a structured (.ini, .inc, .str) or raw (.txt) file.
+     * @brief Loads and normalizes a structured (.ini, .inc) or raw (.txt) file.
      */
     [[nodiscard]] std::pair<std::string, std::vector<DelimiterGroup>> load_file(
         std::string_view full_path

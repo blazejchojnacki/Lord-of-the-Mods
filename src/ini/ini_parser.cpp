@@ -1,6 +1,6 @@
 /**
  * @file src/ini/ini_parser.cpp
- * @brief Implementation of the structural SAGE.ini and .inc parser and structure recognizer.
+ * @brief Implementation of the structural SAGE .ini and .inc parser and structure recognizer.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -194,11 +194,7 @@ namespace lotm::ini {
         std::string_view file_path,
         std::optional<std::string_view> file_content
     ) {
-        if (detail::ends_with_ci(file_path, ".str")) {
-            return { DelimiterGroup::from_str_schema(), 0 };
-        }
-
-        if (detail::ends_with_ci(file_path, ".ini") || detail::ends_with_ci(file_path, ".inc")) {
+        if (detail::is_supported_config_ext(file_path)) {
             std::optional<detail::MMapFile> mmap;
             std::string transcoded_buffer;
             std::string_view raw_view;
@@ -295,41 +291,6 @@ namespace lotm::ini {
         context_stack_.clear();
         user_supplied_delimiters_ = false;
 
-        if (detail::ends_with_ci(name, ".str")) {
-            StrDocument str_doc = StrParser::parse_file(name, strict, content_view);
-
-            if (!preserve_metadata || delimiters.empty()) {
-                delimiters.clear();
-                delimiters.push_back(DelimiterGroup::from_str_schema());
-                active_group = 0;
-                start_level = 0;
-            }
-            else if (!active_group.has_value()) {
-                active_group = 0;
-            }
-            else if (*active_group >= delimiters.size()) {
-                throw IniParseError(
-                    "Invalid active_group index (" + std::to_string(*active_group) +
-                    ") for delimiters list of size " + std::to_string(delimiters.size()) + "."
-                );
-            }
-
-            items.reserve(str_doc.entries.size());
-            for (auto& entry : str_doc.entries) {
-                std::visit([&](auto&& concrete) {
-                    using T = std::decay_t<decltype(concrete)>;
-                    if constexpr (std::is_same_v<T, StrEntry>) {
-                        items.emplace_back(std::move(concrete));
-                    }
-                    else {
-                        items.emplace_back(AstNode{ std::move(concrete) });
-                    }
-                    }, std::move(entry));
-            }
-            errors = std::move(str_doc.errors);
-            return;
-        }
-
         if (preserve_metadata && !delimiters.empty()) {
             if (start_level < 0) {
                 throw IniParseError("start_level cannot be negative.");
@@ -389,10 +350,7 @@ namespace lotm::ini {
     void ConstructFile::append_to_active_context(AstNode node) {
         std::visit([&](auto* ptr) {
             using PtrT = std::decay_t<decltype(ptr)>;
-            if constexpr (std::is_same_v<PtrT, ConstructFile*>) {
-                ptr->append(std::move(node));
-            }
-            else if constexpr (std::is_same_v<PtrT, ConstructLevel*>) {
+            if constexpr (std::is_same_v<PtrT, ConstructFile*> || std::is_same_v<PtrT, ConstructLevel*>) {
                 ptr->append(std::move(node));
             }
             }, context_stack_.back().node);
@@ -404,11 +362,7 @@ namespace lotm::ini {
         CleanNodeT* pushed_ptr = nullptr;
         std::visit([&](auto* ptr) {
             using PtrT = std::decay_t<decltype(ptr)>;
-            if constexpr (std::is_same_v<PtrT, ConstructFile*>) {
-                ptr->items.emplace_back(AstNode{ std::forward<NodeT>(node) });
-                pushed_ptr = &std::get<CleanNodeT>(std::get<AstNode>(ptr->items.back()));
-            }
-            else if constexpr (std::is_same_v<PtrT, ConstructLevel*>) {
+            if constexpr (std::is_same_v<PtrT, ConstructFile*> || std::is_same_v<PtrT, ConstructLevel*>) {
                 ptr->items.emplace_back(std::forward<NodeT>(node));
                 pushed_ptr = &std::get<CleanNodeT>(ptr->items.back());
             }
@@ -587,8 +541,7 @@ namespace lotm::ini {
             );
         }
 
-        const bool split_name_and_ident =
-            detail::ends_with_ci(name, ".ini") || detail::ends_with_ci(name, ".inc");
+        const bool split_name_and_ident = detail::is_supported_config_ext(name);
         ParsedBlockHeader header = build_block_header(
             words,
             line_tokens,

@@ -13,10 +13,10 @@
 #include <core/exceptions.hpp>
 #include <core/mmap_file.hpp>
 #include <core/string_utils.hpp>
+#include <core/text_utils.hpp>
 #include "ini/ast.hpp"
 
 #include <filesystem>
-#include <span>
 #include <string>
 #include <string_view>
 
@@ -28,21 +28,17 @@ namespace lotm::ini::detail {
     using lotm::core::ends_with_ci;
 
     /**
-     * @brief Validates if a file extension is recognized (.ini, .inc, .str).
+     * @brief Shared view-joining and text/comment combining helpers.
+     */
+    using lotm::core::join_views;
+    using lotm::core::combine_text_and_comment;
+
+    /**
+     * @brief Validates if a file extension is recognized (.ini, .inc).
      */
     [[nodiscard]] constexpr bool is_supported_config_ext(std::string_view path) noexcept {
-        return ends_with_ci(path, ".ini") || ends_with_ci(path, ".inc") || ends_with_ci(path, ".str");
+        return ends_with_ci(path, ".ini") || ends_with_ci(path, ".inc");
     }
-
-    /**
-     * @brief Joins a span of string_views into a single string separated by `sep`.
-     */
-    [[nodiscard]] std::string join_views(std::span<const std::string_view> tokens, std::string_view sep = " ");
-
-    /**
-     * @brief Combines a text value and an inline comment with proper spacing.
-     */
-    [[nodiscard]] std::string combine_text_and_comment(std::string_view text, std::string_view comment);
 
     /**
      * @brief Ensures a raw file view is valid UTF-8, transcoding legacy Windows-1252 if necessary,
