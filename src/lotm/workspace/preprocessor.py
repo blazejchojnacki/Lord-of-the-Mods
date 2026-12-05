@@ -18,12 +18,12 @@ from types import MappingProxyType
 from typing import Literal, TypeAlias
 
 from lotm.ini import (
+    AstNode,
     ConstructFile,
     ConstructLevel,
     DefineNode,
     IncludeNode,
     IniParseError,
-    RootItem,
     ScriptNode,
     StatementNode,
 )
@@ -135,7 +135,7 @@ class FileIndexError:
     entry : WorkspaceEntry
         File where the error occurred.
     message : str
-        Diagnostic message emitted by ``lotm.ini``.
+        Diagnostic message emitted during parsing.
     """
 
     entry: WorkspaceEntry
@@ -278,7 +278,7 @@ def _scan_document_for_symbol(
                     )
                 )
 
-    stack: list[tuple[RootItem, tuple[str, ...]]] = [
+    stack: list[tuple[AstNode, tuple[str, ...]]] = [
         (item, ()) for item in reversed(doc.items)
     ]
     while stack:
@@ -455,7 +455,7 @@ class PreprocessorIndex:
             for err in doc.errors:
                 parse_errors.append(FileIndexError(entry=entry, message=err))
 
-            stack: list[tuple[RootItem, tuple[str, ...]]] = [
+            stack: list[tuple[AstNode, tuple[str, ...]]] = [
                 (item, ()) for item in reversed(doc.items)
             ]
             while stack:

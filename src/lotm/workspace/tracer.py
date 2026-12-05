@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
 from lotm.ini import (
+    AstNode,
     ConstructFile,
     ConstructLevel,
     DefineNode,
-    RootItem,
     ScriptNode,
     StatementNode,
 )
@@ -319,7 +319,7 @@ def _scan_document_for_construct(
                     )
                 )
 
-    stack: list[tuple[RootItem, tuple[str, ...]]] = [
+    stack: list[tuple[AstNode, tuple[str, ...]]] = [
         (item, ()) for item in reversed(doc.items)
     ]
     while stack:
@@ -416,7 +416,7 @@ def collect_all_str_references(
         entry = index.get_entry(entry_key)
         assert entry is not None
 
-        stack: list[tuple[RootItem, tuple[str, ...]]] = [
+        stack: list[tuple[AstNode, tuple[str, ...]]] = [
             (item, ()) for item in reversed(doc.items)
         ]
         while stack:
@@ -628,7 +628,7 @@ def trace_str_usage(
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root override when building a new index.
     strict : bool, default=False
-        Whether to raise ``IniParseError`` on malformed files when building a new index.
+        Whether to raise ``IniParseError`` / ``StrError`` on malformed files when building a new index.
     filter_pattern : str, default="*"
         Optional glob pattern restricting indexed files when building a new index.
 

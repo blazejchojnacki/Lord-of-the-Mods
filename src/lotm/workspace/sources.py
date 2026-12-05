@@ -20,15 +20,24 @@ from typing import Literal, Self, TypeAlias
 from lotm._core import big as _big
 from lotm.big._paths import _normalize_entry_path
 from lotm.ini import (
-    SUPPORTED_EXTENSIONS,
+    SUPPORTED_EXTENSIONS as INI_EXTENSIONS,
+)
+from lotm.ini import (
     ConstructFile,
     IncludeNode,
     IniParseError,
-    StrDocument,
     parse_ini,
-    parse_str,
     validate_include,
 )
+from lotm.strings import (
+    SUPPORTED_EXTENSIONS as STR_EXTENSIONS,
+)
+from lotm.strings import (
+    StrDocument,
+    parse_str,
+)
+
+WORKSPACE_EXTENSIONS: tuple[str, ...] = (*INI_EXTENSIONS, *STR_EXTENSIONS)
 
 WorkspaceInput: TypeAlias = (
     str
@@ -239,7 +248,7 @@ class WorkspaceSource:
             (
                 p
                 for p in self._disk_root.rglob("*")
-                if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+                if p.is_file() and p.suffix.lower() in WORKSPACE_EXTENSIONS
             ),
             key=lambda p: p.relative_to(disk_root).as_posix().lower(),
         )
@@ -268,7 +277,7 @@ class WorkspaceSource:
             )
             for ov_entry in overlay_entries:
                 ext = Path(ov_entry.name.replace("\\", "/")).suffix.lower()
-                if ext not in SUPPORTED_EXTENSIONS:
+                if ext not in WORKSPACE_EXTENSIONS:
                     continue
                 entry = WorkspaceEntry(
                     key=_normalize_virtual_key(ov_entry.name),
@@ -287,7 +296,7 @@ class WorkspaceSource:
             )
             for raw_entry in raw_entries:
                 ext = Path(raw_entry.name.replace("\\", "/")).suffix.lower()
-                if ext not in SUPPORTED_EXTENSIONS:
+                if ext not in WORKSPACE_EXTENSIONS:
                     continue
                 entry = WorkspaceEntry(
                     key=_normalize_virtual_key(raw_entry.name),
@@ -305,7 +314,7 @@ class WorkspaceSource:
             has_data_ini = any(
                 e.key.startswith("data/ini/")
                 for e in self._entries
-                if e.extension in (".ini", ".inc")
+                if e.extension in INI_EXTENSIONS
             )
             self._virtual_root_key = "data/ini" if has_data_ini else ""
 
@@ -361,7 +370,7 @@ class WorkspaceSource:
     def list_entries(
         self,
         *,
-        extensions: Sequence[str] = SUPPORTED_EXTENSIONS,
+        extensions: Sequence[str] = WORKSPACE_EXTENSIONS,
         filter_pattern: str = "*",
     ) -> list[WorkspaceEntry]:
         """
@@ -369,7 +378,7 @@ class WorkspaceSource:
 
         Parameters
         ----------
-        extensions : Sequence[str], default=SUPPORTED_EXTENSIONS
+        extensions : Sequence[str], default=WORKSPACE_EXTENSIONS
             Allowed lowercase file extensions (e.g. ``(".ini", ".inc")``).
         filter_pattern : str, default="*"
             Optional glob pattern matched against each entry path.
@@ -482,7 +491,7 @@ class WorkspaceSource:
         entry : WorkspaceEntry
             Localization entry descriptor to parse.
         strict : bool, default=False
-            Whether to raise ``IniParseError`` on structural mismatches.
+            Whether to raise ``StrParseError`` on structural mismatches.
 
         Returns
         -------
