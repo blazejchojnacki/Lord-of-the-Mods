@@ -175,8 +175,8 @@ def register_subparser(
     """
     ini_parser = parent_subparsers.add_parser(
         "ini",
-        help="Parse, validate, format, and inspect SAGE .ini, .inc, and .str files.",
-        description="SAGE engine configuration (.ini, .inc, .str) utilities.",
+        help="Parse, validate, format, and inspect SAGE .ini and .inc files.",
+        description="SAGE engine configuration (.ini, .inc) utilities.",
     )
     subparsers = ini_parser.add_subparsers(dest="command", required=True)
 
@@ -186,7 +186,7 @@ def register_subparser(
     )
     scan_parser.add_argument(
         "target",
-        help="Path to a .ini/.inc/.str file or directory to scan recursively.",
+        help="Path to a .ini/.inc file or directory to scan recursively.",
     )
     scan_parser.add_argument(
         "-o",
@@ -213,7 +213,7 @@ def register_subparser(
 
     format_parser = subparsers.add_parser(
         "format",
-        help="Format a .ini, .inc, or .str file with normalized indentation.",
+        help="Format a .ini or .inc file with normalized indentation.",
     )
     format_parser.add_argument(
         "file",
@@ -273,7 +273,7 @@ def register_subparser(
     )
     inspect_parser.add_argument(
         "file",
-        help="Path to the .ini, .inc, or .str file to inspect.",
+        help="Path to the .ini or .inc file to inspect.",
     )
     inspect_parser.add_argument(
         "--strict",

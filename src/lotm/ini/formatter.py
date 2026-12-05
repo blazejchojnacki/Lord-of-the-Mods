@@ -1,6 +1,6 @@
 """
 @file src/lotm/ini/formatter.py
-@brief Formatting and atomic serialization utilities for SAGE .ini, .inc, and .str files.
+@brief Formatting and atomic serialization utilities for SAGE .ini and .inc files.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -35,7 +35,7 @@ def format_ini(
     coalesce_blank_lines: bool = False,
 ) -> str:
     """
-    Parse and format a SAGE .ini, .inc, or .str file with configurable serialization rules.
+    Parse and format a SAGE .ini or .inc file with configurable serialization rules.
 
     Parameters
     ----------
@@ -53,7 +53,7 @@ def format_ini(
     enforce_equals : bool, default=False
         If True, emits canonical `=` for delimiters that canonically expect `=`.
     normalize_end_tokens : bool, default=False
-        If True, normalizes block and entry closing keywords (`END`, `end`, `ENd`) to
+        If True, normalizes block closing keywords (`END`, `end`, `ENd`) to
         canonical `"End"` and script closures to `"EndScript"`.
     normalize_header_spacing : bool, default=False
         If True, normalizes whitespace in block headers (`_class`, `name`, `identifier`,

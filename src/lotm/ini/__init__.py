@@ -1,6 +1,6 @@
 """
 @file src/lotm/ini/__init__.py
-@brief Unified public API for SAGE INI, INC, and STR configuration features.
+@brief Unified public API for SAGE INI and INC configuration features.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -24,9 +24,6 @@ IncludeNode = ini.IncludeNode
 DefineNode = ini.DefineNode
 ScriptNode = ini.ScriptNode
 ConstructLevel = ini.ConstructLevel
-StrEntry = ini.StrEntry
-StrDocument = ini.StrDocument
-StrParser = ini.StrParser
 ConstructFile = ini.ConstructFile
 validate_include = ini.validate_include
 load_file = ini.load_file
@@ -37,9 +34,7 @@ from .formatter import format_ini
 from .parser import (
     SUPPORTED_EXTENSIONS,
     AstNode,
-    RootItem,
     parse_ini,
-    parse_str,
     recognize_structure,
 )
 
@@ -61,17 +56,12 @@ __all__ = [
     "IncludeNode",
     "IniInspectionReport",
     "IniParseError",
-    "RootItem",
     "ScriptNode",
     "StatementNode",
-    "StrDocument",
-    "StrEntry",
-    "StrParser",
     "format_ini",
     "inspect_ini",
     "load_file",
     "parse_ini",
-    "parse_str",
     "recognize_structure",
     "scan_file_for_errors",
     "scan_ini",
