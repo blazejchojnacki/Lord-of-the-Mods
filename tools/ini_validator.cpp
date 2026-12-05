@@ -29,8 +29,7 @@ namespace fs = std::filesystem;
 static bool is_config_file(const fs::path& path) {
     const std::string ext = lotm::core::to_utf8(path.extension());
     return lotm::core::iequals_ascii(ext, ".ini") ||
-        lotm::core::iequals_ascii(ext, ".inc") ||
-        lotm::core::iequals_ascii(ext, ".str");
+        lotm::core::iequals_ascii(ext, ".inc");
 }
 
 int main(int argc, char* argv[]) {

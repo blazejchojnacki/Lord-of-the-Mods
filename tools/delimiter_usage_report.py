@@ -1,6 +1,6 @@
 """
 @file tools/delimiter_usage_report.py
-@brief Standalone diagnostic tool to report delimiter usage and header arity across .ini, .inc, and .str files.
+@brief Standalone diagnostic tool to report delimiter usage and header arity across .ini and .inc files.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -21,15 +21,12 @@ from typing import Any
 
 from lotm.ini import (
     SUPPORTED_EXTENSIONS,
+    AstNode,
     ConstructFile,
     ConstructLevel,
     DelimiterGroup,
     IniParseError,
-    RootItem,
-    StrDocument,
-    StrEntry,
     parse_ini,
-    parse_str,
 )
 
 _WS_RE = re.compile(r"\s+")
@@ -56,15 +53,6 @@ _GROUP_NAMES_ARRAY_RE = re.compile(
     r"inline\s+constexpr\s+std::array<std::string_view,\s*INI_DELIMITER_GROUP_COUNT>\s+"
     r"INI_DELIMITER_GROUP_NAMES\s*=\s*\{(.*?)\}\s*;",
     re.DOTALL,
-)
-_STR_LEVEL_ARRAY_RE = re.compile(
-    r"inline\s+constexpr\s+auto\s+STR_DELIMITER_LEVEL\s*=\s*"
-    r"(?:compile_static_rules\s*\(\s*)?"
-    r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
-    re.DOTALL,
-)
-_STR_GROUP_NAME_RE = re.compile(
-    r'inline\s+constexpr\s+std::string_view\s+STR_DELIMITER_GROUP_NAME\s*=\s*"([^"]+)"\s*;'
 )
 _QUOTED_STR_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 
@@ -118,7 +106,7 @@ class DeclaredDelimiter:
 
 @dataclass(frozen=True)
 class SchemaCatalog:
-    """Parsed `ConstructClass`, `StructuredValue`, and `.str` delimiter tables from `schema.hpp`."""
+    """Parsed `ConstructClass` and `StructuredValue` delimiter tables from `schema.hpp`."""
 
     class_lookup: dict[str, list[SchemaLocation]]
     structured_value_lookup: dict[str, tuple[str, list[SchemaLocation]]]
@@ -130,10 +118,6 @@ class SchemaCatalog:
     declared_levels_by_group: dict[int, tuple[tuple[DeclaredDelimiter, ...], ...]]
     ini_declaration_order: dict[tuple[int, int, str], int]
     ini_declared_casing: dict[tuple[int, int, str], str]
-    declared_str_entries: tuple[str, ...]
-    str_declaration_order: dict[str, int]
-    str_declared_casing: dict[str, str]
-    str_group_name: str
 
 
 @dataclass
@@ -233,8 +217,6 @@ class DelimiterStats:
     ----------
     delimiter : str
         Case-sensitive delimiter string (e.g., ``"Object"``, ``"Draw"``, ``"= FCurve"``).
-    source_kind : str
-        Source table family (``"INI"`` or ``"STR"``).
     schema_location : SchemaLocation | None
         Matching group and level in the schema hierarchy, if found.
     total_count : int
@@ -242,11 +224,10 @@ class DelimiterStats:
     variants : dict[str, VariantStats]
         Keyed by ``"<level>|<has_equals>"`` where ``has_equals`` is ``"eq"`` or ``"no_eq"``.
     arity_histogram : dict[str, ArityBucketStats]
-        Keyed by ``"0"``, ``"1"``, ``"2"``, or ``"3+"`` for INI/INC delimiters; empty for STR.
+        Keyed by ``"0"``, ``"1"``, ``"2"``, or ``"3+"`` for INI/INC delimiters.
     """
 
     delimiter: str
-    source_kind: str
     schema_location: SchemaLocation | None = None
     total_count: int = 0
     variants: dict[str, VariantStats] = field(default_factory=dict)
@@ -259,10 +240,10 @@ class DelimiterStats:
         file_label: str,
         schema_loc: SchemaLocation | None = None,
         *,
-        arg_count: int | None = None,
+        arg_count: int = 0,
         sample_header: str = "",
     ) -> None:
-        """Record a level-opening match for a schema level, `=` presence, and optional header arity."""
+        """Record a level-opening match for a schema level, `=` presence, and header arity."""
         if self.schema_location is None and schema_loc is not None:
             self.schema_location = schema_loc
         eq_tag = "eq" if has_equals else "no_eq"
@@ -273,13 +254,12 @@ class DelimiterStats:
             self.variants[variant_key] = stats
         stats.record(file_label)
 
-        if self.source_kind == "INI" and arg_count is not None:
-            bucket_key = _arity_bucket_key(arg_count)
-            bucket = self.arity_histogram.get(bucket_key)
-            if bucket is None:
-                bucket = ArityBucketStats()
-                self.arity_histogram[bucket_key] = bucket
-            bucket.record(arg_count, file_label, sample_header)
+        bucket_key = _arity_bucket_key(arg_count)
+        bucket = self.arity_histogram.get(bucket_key)
+        if bucket is None:
+            bucket = ArityBucketStats()
+            self.arity_histogram[bucket_key] = bucket
+        bucket.record(arg_count, file_label, sample_header)
 
         self.total_count += 1
 
@@ -299,19 +279,14 @@ class DelimiterStats:
             entry["display_label"] = _format_variant_display(self.delimiter, has_equals)
             formatted_variants[key] = entry
 
-        formatted_arity: dict[str, dict[str, Any]] | None = None
-        template_hint: str | None = None
-        if self.source_kind == "INI":
-            formatted_arity = {
-                bucket_key: self.arity_histogram[bucket_key].to_dict()
-                for bucket_key in _ARITY_BUCKETS
-                if bucket_key in self.arity_histogram
-            }
-            template_hint = _infer_arity_template(self)
+        formatted_arity = {
+            bucket_key: self.arity_histogram[bucket_key].to_dict()
+            for bucket_key in _ARITY_BUCKETS
+            if bucket_key in self.arity_histogram
+        }
 
         return {
             "delimiter": self.delimiter,
-            "source_kind": self.source_kind,
             "schema_category": (
                 self.schema_location.label if self.schema_location else "UNMAPPED"
             ),
@@ -336,7 +311,7 @@ class DelimiterStats:
             "total_count": self.total_count,
             "variants": formatted_variants,
             "arity_histogram": formatted_arity,
-            "template_hint": template_hint,
+            "template_hint": _infer_arity_template(self),
         }
 
 
@@ -409,7 +384,7 @@ def _format_sample_header(block: ConstructLevel, *, max_len: int = 120) -> str:
 
 def _infer_arity_template(stat: DelimiterStats) -> str | None:
     """Derive a concise empirical arity template hint from observed `=` usage and arity buckets."""
-    if stat.source_kind != "INI" or not stat.arity_histogram:
+    if not stat.arity_histogram:
         return None
 
     eq_count = sum(v.count for k, v in stat.variants.items() if k.endswith("|eq"))
@@ -585,7 +560,7 @@ def _build_schema_catalog_from_header(
 ) -> SchemaCatalog:
     """
     Build lookup tables mapping active `G_<NAME>_L<l>` (and legacy `G<g>_L<l>`)
-    `ConstructClass`, `StructuredValue`, and `.str` delimiters from `schema.hpp`
+    `ConstructClass` and `StructuredValue` delimiters from `schema.hpp`
     (or sibling `schema_tables.hpp`) in `BUILTIN_INI_DELIMITER_GROUPS` runtime order.
     """
     header_path = Path(schema_header)
@@ -706,26 +681,6 @@ def _build_schema_catalog_from_header(
             group_level_tuples.append(tuple(level_declared))
         declared_levels_by_group[group_idx] = tuple(group_level_tuples)
 
-    declared_str_entries: list[str] = []
-    str_declaration_order: dict[str, int] = {}
-    str_declared_casing: dict[str, str] = {}
-    str_match = _STR_LEVEL_ARRAY_RE.search(cleaned_hpp)
-    if str_match:
-        declared_str_entries = [
-            q_match.group(1).encode("utf-8").decode("unicode_escape")
-            for q_match in _QUOTED_STR_RE.finditer(str_match.group(1))
-        ]
-        for idx, raw_str in enumerate(declared_str_entries):
-            str_declaration_order.setdefault(raw_str.lower(), idx)
-            str_declared_casing.setdefault(raw_str.lower(), raw_str)
-
-    str_name_match = _STR_GROUP_NAME_RE.search(cleaned_hpp)
-    str_group_name = (
-        str_name_match.group(1)
-        if str_name_match
-        else (DelimiterGroup.from_str_schema().name or "StrSchema")
-    )
-
     structured_value_lookup = {
         rhs_ci: (sv_canonical[rhs_ci], locs) for rhs_ci, locs in sv_locs.items()
     }
@@ -740,10 +695,6 @@ def _build_schema_catalog_from_header(
         declared_levels_by_group=declared_levels_by_group,
         ini_declaration_order=ini_declaration_order,
         ini_declared_casing=ini_declared_casing,
-        declared_str_entries=tuple(declared_str_entries),
-        str_declaration_order=str_declaration_order,
-        str_declared_casing=str_declared_casing,
-        str_group_name=str_group_name,
     )
 
 
@@ -965,7 +916,7 @@ def _collect_ini_or_inc_hits(
     doc: ConstructFile,
     file_label: str,
     catalog: SchemaCatalog,
-    stats_map: dict[tuple[str, int, int, str], DelimiterStats],
+    stats_map: dict[tuple[int, int, str], DelimiterStats],
     used_ini_slots: set[tuple[int, int, str]],
     file_errors: list[str],
 ) -> None:
@@ -1000,7 +951,7 @@ def _collect_ini_or_inc_hits(
         return current_group, base_level
 
     def _walk(
-        items: Sequence[RootItem],
+        items: Sequence[AstNode],
         active_group: DelimiterGroup | None,
         schema_idx: int,
         is_root: bool,
@@ -1052,12 +1003,11 @@ def _collect_ini_or_inc_hits(
                 else (preferred_grp_idx if preferred_grp_idx is not None else 9_999)
             )
             stat_level_idx = loc.level_idx if loc is not None else matched_schema_idx
-            key = ("INI", stat_group_idx, stat_level_idx, delim_name)
+            key = (stat_group_idx, stat_level_idx, delim_name)
             stat = stats_map.get(key)
             if stat is None:
                 stat = DelimiterStats(
                     delimiter=delim_name,
-                    source_kind="INI",
                     schema_location=loc,
                 )
                 stats_map[key] = stat
@@ -1084,57 +1034,8 @@ def _collect_ini_or_inc_hits(
     _walk(doc.items, initial_group, initial_schema_idx, is_root=True)
 
 
-def _collect_str_hits(
-    doc: StrDocument,
-    file_label: str,
-    catalog: SchemaCatalog,
-    stats_map: dict[tuple[str, int, int, str], DelimiterStats],
-    used_str_keys: set[str],
-    file_errors: list[str],
-) -> None:
-    """Collect `.str` localization category delimiters (`StrEntry.category`, without arity)."""
-    file_errors.extend(doc.errors)
-    str_name = catalog.str_group_name
-
-    for entry in doc.entries:
-        if not isinstance(entry, StrEntry):
-            continue
-        category = _collapse_ws(entry.category)
-        if not category:
-            continue
-
-        parts = category.split(" ")
-        had_trailing_eq = len(parts) >= 2 and parts[-1] == "="
-        while parts and parts[-1] == "=":
-            parts.pop()
-        delim_name = " ".join(parts).strip() or category
-        used_str_keys.add(delim_name.lower())
-
-        key = ("STR", 10_000, 0, delim_name)
-        stat = stats_map.get(key)
-        if stat is None:
-            stat = DelimiterStats(
-                delimiter=delim_name,
-                source_kind="STR",
-                schema_location=SchemaLocation(
-                    group_idx=10_000,
-                    level_idx=0,
-                    label=str_name,
-                    group_title=str_name,
-                    group_name=str_name,
-                ),
-            )
-            stats_map[key] = stat
-
-        stat.record_hit(
-            level=0,
-            has_equals=had_trailing_eq,
-            file_label=file_label,
-        )
-
-
 def _iter_target_files(corpus_dir: Path, recursive: bool) -> list[Path]:
-    """Return sorted `.ini`, `.inc`, and `.str` files under `corpus_dir`."""
+    """Return sorted `.ini` and `.inc` files under `corpus_dir`."""
     iterator = corpus_dir.rglob("*") if recursive else corpus_dir.glob("*")
     matched: list[Path] = []
     for path in iterator:
@@ -1147,16 +1048,8 @@ def _iter_target_files(corpus_dir: Path, recursive: bool) -> list[Path]:
 def _delimiter_sort_key(
     stat: DelimiterStats,
     catalog: SchemaCatalog,
-) -> tuple[int, int, int, int, str, str]:
+) -> tuple[int, int, int, int, str]:
     """Sort by schema group, level, `schema.hpp` declaration order, canonical casing, then name."""
-    if stat.source_kind == "STR":
-        lower_delim = stat.delimiter.lower()
-        str_idx = catalog.str_declaration_order.get(lower_delim, 9_999_999)
-        exact_case = (
-            0 if stat.delimiter == catalog.str_declared_casing.get(lower_delim) else 1
-        )
-        return (10_000, 0, str_idx, exact_case, stat.delimiter, stat.source_kind)
-
     if stat.schema_location is not None:
         grp_idx = stat.schema_location.group_idx
         lvl_idx = stat.schema_location.level_idx
@@ -1165,16 +1058,9 @@ def _delimiter_sort_key(
         exact_case = (
             0 if stat.delimiter == catalog.ini_declared_casing.get(slot_key) else 1
         )
-        return (
-            grp_idx,
-            lvl_idx,
-            decl_idx,
-            exact_case,
-            stat.delimiter,
-            stat.source_kind,
-        )
+        return (grp_idx, lvl_idx, decl_idx, exact_case, stat.delimiter)
 
-    return (9_999, 9_999, 9_999_999, 1, stat.delimiter, stat.source_kind)
+    return (9_999, 9_999, 9_999_999, 1, stat.delimiter)
 
 
 def analyze_corpus(
@@ -1184,12 +1070,12 @@ def analyze_corpus(
     schema_header: str | os.PathLike[str] = _DEFAULT_SCHEMA_HEADER,
 ) -> dict[str, Any]:
     """
-    Analyze delimiter usage and block-header arity across `.ini`, `.inc`, and `.str` files.
+    Analyze delimiter usage and block-header arity across `.ini` and `.inc` files.
 
     Parameters
     ----------
     corpus_dir : str | os.PathLike[str]
-        Directory containing `.ini`, `.inc`, and/or `.str` files to inspect.
+        Directory containing `.ini` and/or `.inc` files to inspect.
     recursive : bool, default=True
         Whether to search subdirectories recursively.
     schema_header : str | os.PathLike[str], default=_DEFAULT_SCHEMA_HEADER
@@ -1223,9 +1109,8 @@ def analyze_corpus(
     files = _iter_target_files(root, recursive=recursive)
     catalog = _build_schema_catalog_from_header(Path(schema_header))
     extension_in_sync = _is_extension_in_sync(catalog)
-    stats_map: dict[tuple[str, int, int, str], DelimiterStats] = {}
+    stats_map: dict[tuple[int, int, str], DelimiterStats] = {}
     used_ini_slots: set[tuple[int, int, str]] = set()
-    used_str_keys: set[str] = set()
     file_records: list[dict[str, Any]] = []
     ext_counts: dict[str, int] = defaultdict(int)
 
@@ -1237,23 +1122,16 @@ def analyze_corpus(
         recognized_start_level: int | None = None
 
         try:
-            if ext == ".str":
-                str_doc = parse_str(file_path, strict=False)
-                _collect_str_hits(
-                    str_doc, file_label, catalog, stats_map, used_str_keys, file_errors
-                )
-                recognized_start_level = 0
-            else:
-                ini_doc = parse_ini(file_path, strict=False)
-                recognized_start_level = ini_doc.start_level
-                _collect_ini_or_inc_hits(
-                    ini_doc,
-                    file_label,
-                    catalog,
-                    stats_map,
-                    used_ini_slots,
-                    file_errors,
-                )
+            ini_doc = parse_ini(file_path, strict=False)
+            recognized_start_level = ini_doc.start_level
+            _collect_ini_or_inc_hits(
+                ini_doc,
+                file_label,
+                catalog,
+                stats_map,
+                used_ini_slots,
+                file_errors,
+            )
         except IniParseError as exc:
             file_errors.append(str(exc))
 
@@ -1267,8 +1145,6 @@ def analyze_corpus(
         )
 
     ini_scanned = ext_counts.get(".ini", 0) + ext_counts.get(".inc", 0) > 0
-    str_scanned = ext_counts.get(".str", 0) > 0
-
     unused_ini: list[dict[str, Any]] | None = None
     if ini_scanned:
         unused_ini = [
@@ -1284,14 +1160,6 @@ def analyze_corpus(
             }
             for decl in catalog.declared_ini_entries
             if (decl.group_idx, decl.level_idx, decl.lookup_key) not in used_ini_slots
-        ]
-
-    unused_str: list[str] | None = None
-    if str_scanned:
-        unused_str = [
-            raw
-            for raw in catalog.declared_str_entries
-            if raw.lower() not in used_str_keys
         ]
 
     sorted_delims = sorted(
@@ -1310,14 +1178,10 @@ def analyze_corpus(
             "unused_ini_delimiters": (
                 len(unused_ini) if unused_ini is not None else None
             ),
-            "unused_str_delimiters": (
-                len(unused_str) if unused_str is not None else None
-            ),
             "schema_extension_mismatch": not extension_in_sync,
         },
         "unused_delimiters": {
             "ini": unused_ini,
-            "str": unused_str,
         },
         "delimiters": [d.to_dict() for d in sorted_delims],
         "files": file_records,
@@ -1370,13 +1234,11 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
     ...         "unique_delimiters": 1,
     ...         "files_with_errors": 0,
     ...         "unused_ini_delimiters": 0,
-    ...         "unused_str_delimiters": None,
     ...         "schema_extension_mismatch": False,
     ...     },
-    ...     "unused_delimiters": {"ini": [], "str": None},
+    ...     "unused_delimiters": {"ini": []},
     ...     "delimiters": [{
     ...         "delimiter": "Draw",
-    ...         "source_kind": "INI",
     ...         "schema_category": "Object:L2",
     ...         "schema_group": 1,
     ...         "schema_group_name": "Object",
@@ -1429,10 +1291,6 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
         lines.append(
             f"- **Unused INI/INC Schema Delimiters:** {summary['unused_ini_delimiters']}"
         )
-    if summary.get("unused_str_delimiters") is not None:
-        lines.append(
-            f"- **Unused STR Schema Delimiters:** {summary['unused_str_delimiters']}"
-        )
     if summary.get("schema_extension_mismatch"):
         lines.append(
             "- **Warning:** Compiled `lotm._core` extension tables differ from `schema.hpp`. "
@@ -1443,74 +1301,36 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
 
     unused_data = report_data.get("unused_delimiters", {})
     unused_ini = unused_data.get("ini")
-    unused_str = unused_data.get("str")
 
     lines.append("### Unused Schema Delimiters")
     lines.append("")
-    if unused_ini is None and unused_str is None:
-        lines.append("_No `.ini`, `.inc`, or `.str` files were scanned._")
+    if unused_ini is None:
+        lines.append("_No `.ini` or `.inc` files were scanned._")
+        lines.append("")
+    elif not unused_ini:
+        lines.append("All declared INI/INC schema delimiters were used at least once.")
         lines.append("")
     else:
-        if unused_ini is not None:
-            if not unused_ini:
-                lines.append(
-                    "All declared INI/INC schema delimiters were used at least once."
-                )
-                lines.append("")
-            else:
-                lines.append(f"#### INI/INC ({len(unused_ini)} unused)")
-                grouped_unused: dict[tuple[int, str, int, bool], list[str]] = (
-                    defaultdict(list)
-                )
-                for entry in unused_ini:
-                    g_key = (
-                        int(entry["schema_group"]),
-                        str(entry["schema_group_title"]),
-                        int(entry["schema_level"]),
-                        bool(entry.get("is_optional_level", False)),
-                    )
-                    grouped_unused[g_key].append(str(entry["delimiter"]))
-                for (_grp_idx, grp_title, lvl_idx, is_opt), delim_list in sorted(
-                    grouped_unused.items()
-                ):
-                    opt_tag = " [optional]" if is_opt else ""
-                    formatted = ", ".join(
-                        f"`{_escape_inline_code(d)}`" for d in delim_list
-                    )
-                    lines.append(
-                        f"- **{grp_title}** — `L{lvl_idx}`{opt_tag}: {formatted}"
-                    )
-                lines.append("")
-        else:
-            lines.append(
-                "_No `.ini` or `.inc` files were scanned; INI/INC delimiter usage was not evaluated._"
+        lines.append(f"#### INI/INC ({len(unused_ini)} unused)")
+        grouped_unused: dict[tuple[int, str, int, bool], list[str]] = defaultdict(list)
+        for entry in unused_ini:
+            g_key = (
+                int(entry["schema_group"]),
+                str(entry["schema_group_title"]),
+                int(entry["schema_level"]),
+                bool(entry.get("is_optional_level", False)),
             )
-            lines.append("")
-
-        if unused_str is not None:
-            if not unused_str:
-                lines.append(
-                    "All declared STR schema delimiters were used at least once."
-                )
-                lines.append("")
-            else:
-                lines.append(f"#### STR ({len(unused_str)} unused)")
-                lines.append(
-                    "- " + ", ".join(f"`{_escape_inline_code(d)}`" for d in unused_str)
-                )
-                lines.append("")
-        else:
-            lines.append(
-                "_No `.str` files were scanned; STR delimiter usage was not evaluated._"
-            )
-            lines.append("")
+            grouped_unused[g_key].append(str(entry["delimiter"]))
+        for (_grp_idx, grp_title, lvl_idx, is_opt), delim_list in sorted(
+            grouped_unused.items()
+        ):
+            opt_tag = " [optional]" if is_opt else ""
+            formatted = ", ".join(f"`{_escape_inline_code(d)}`" for d in delim_list)
+            lines.append(f"- **{grp_title}** — `L{lvl_idx}`{opt_tag}: {formatted}")
+        lines.append("")
 
     delimiters = report_data.get("delimiters", [])
-    ini_delims_with_arity = [
-        d
-        for d in delimiters
-        if d.get("source_kind") == "INI" and d.get("arity_histogram")
-    ]
+    ini_delims_with_arity = [d for d in delimiters if d.get("arity_histogram")]
     if ini_delims_with_arity:
         lines.append("### Arity Template Summary (INI/INC)")
         lines.append("")
@@ -1561,14 +1381,13 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
             current_group_heading = group_title
 
         name = str(delim_entry["delimiter"])
-        kind = str(delim_entry["source_kind"])
         cat = str(delim_entry.get("schema_category", "UNMAPPED"))
         opt_tag = " [optional]" if delim_entry.get("is_optional_level") else ""
         total = int(delim_entry["total_count"])
         hint = delim_entry.get("template_hint")
         hint_suffix = f" | template: `{_escape_inline_code(str(hint))}`" if hint else ""
         lines.append(
-            f"#### `{_escape_inline_code(name)}` ({kind}, `{_escape_inline_code(cat)}`{opt_tag}) "
+            f"#### `{_escape_inline_code(name)}` (`{_escape_inline_code(cat)}`{opt_tag}) "
             f"— total: {total}{hint_suffix}"
         )
 
@@ -1592,7 +1411,7 @@ def render_readable_report(report_data: dict[str, Any]) -> str:
             )
 
         arity_hist = delim_entry.get("arity_histogram")
-        if kind == "INI" and arity_hist:
+        if arity_hist:
             for bucket_key in _ARITY_BUCKETS:
                 bucket = arity_hist.get(bucket_key)
                 if not bucket:
@@ -1632,12 +1451,12 @@ def _write_target_file(target: Path, content: str) -> None:
 def _build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for the delimiter usage reporter."""
     parser = argparse.ArgumentParser(
-        description="Analyze delimiter usage and header arity across .ini, .inc, and .str files."
+        description="Analyze delimiter usage and header arity across .ini and .inc files."
     )
     parser.add_argument(
         "corpus_dir",
         type=Path,
-        help="Directory containing .ini, .inc, and .str files.",
+        help="Directory containing .ini and .inc files.",
     )
     parser.add_argument(
         "--schema-header",
