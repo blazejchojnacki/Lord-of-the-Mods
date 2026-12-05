@@ -22,9 +22,10 @@ from lotm._core import big as _big
 from lotm._io import write_atomic_bytes
 from lotm.big import pack_to_memory
 from lotm.big._paths import _normalize_entry_path, _to_big_path
-from lotm.ini import ConstructFile, FormatOptions, StrDocument, parse_ini, parse_str
+from lotm.ini import ConstructFile, FormatOptions, parse_ini
+from lotm.strings import StrDocument, StrFormatOptions, parse_str
 
-from .stages import EntryStage
+from .stages import EntryStage, _resolve_str_format_options
 
 logger = logging.getLogger("lotm.pipeline.editor")
 
@@ -69,7 +70,7 @@ def _matches_glob(entry_name: str, pattern: str | None) -> bool:
 
 class ArchiveEditor:
     """
-    Zero-copy archive session bridging `lotm.big` payloads and `lotm.ini` ASTs.
+    Zero-copy archive session bridging `lotm.big` payloads with `lotm.ini` and `lotm.strings` ASTs.
 
     Supports opening from a `.big` file path (managed automatically via context
     manager or `close()`) or borrowing an existing open `BigArchive` or `BigOverlay`.
@@ -92,7 +93,7 @@ class ArchiveEditor:
         self._source_handle: ArchiveHandle
         self._base_entries_by_key: dict[str, tuple[str, int]] = {}
         self._ini_asts: dict[str, tuple[str, ConstructFile, FormatOptions | None]] = {}
-        self._str_asts: dict[str, tuple[str, StrDocument, FormatOptions | None]] = {}
+        self._str_asts: dict[str, tuple[str, StrDocument, StrFormatOptions | None]] = {}
         self._raw_overrides: dict[str, tuple[str, bytes]] = {}
         self._removed_keys: set[str] = set()
 
@@ -171,12 +172,12 @@ class ArchiveEditor:
     def _read_current_bytes(self, key: str, entry_name: str) -> tuple[str, bytes]:
         """Return staged bytes from AST caches or raw overrides, else source archive."""
         if key in self._ini_asts:
-            canon_name, ini_doc, opts = self._ini_asts[key]
-            rendered = ini_doc.print() if opts is None else ini_doc.print(opts)
+            canon_name, ini_doc, ini_opts = self._ini_asts[key]
+            rendered = ini_doc.print() if ini_opts is None else ini_doc.print(ini_opts)
             return canon_name, rendered.encode("utf-8")
         if key in self._str_asts:
-            canon_name, str_doc, opts = self._str_asts[key]
-            rendered = str_doc.print() if opts is None else str_doc.print(opts)
+            canon_name, str_doc, str_opts = self._str_asts[key]
+            rendered = str_doc.print() if str_opts is None else str_doc.print(str_opts)
             return canon_name, rendered.encode("utf-8")
         if key in self._raw_overrides:
             return self._raw_overrides[key]
@@ -251,7 +252,7 @@ class ArchiveEditor:
         mutator: Callable[[StrDocument], None],
         *,
         strict: bool = False,
-        format_options: FormatOptions | None = None,
+        format_options: StrFormatOptions | None = None,
     ) -> StrDocument:
         """Open a `.str` entry AST, run `mutator(doc)` in-place, and record format options."""
         doc = self.open_str(entry_name, strict=strict)
@@ -268,10 +269,12 @@ class ArchiveEditor:
         *,
         strict: bool = False,
         options: FormatOptions | None = None,
+        str_options: StrFormatOptions | None = None,
     ) -> list[str]:
-        """Load and apply `FormatOptions` to all matching `.ini`, `.inc`, and `.str` entries."""
+        """Load and apply formatting options to all matching `.ini`, `.inc`, and `.str` entries."""
         self._ensure_open()
-        opts = options if options is not None else FormatOptions()
+        ini_opts = options if options is not None else FormatOptions()
+        effective_str_opts = _resolve_str_format_options(options, str_options)
         formatted_names: list[str] = []
 
         for key, entry_name in self._iter_active_entries():
@@ -280,11 +283,15 @@ class ArchiveEditor:
 
             if key.endswith(".str"):
                 str_doc = self.open_str(entry_name, strict=strict)
-                self._str_asts[key] = (self._str_asts[key][0], str_doc, opts)
+                self._str_asts[key] = (
+                    self._str_asts[key][0],
+                    str_doc,
+                    effective_str_opts,
+                )
                 formatted_names.append(self._str_asts[key][0])
             elif key.endswith((".ini", ".inc")):
                 ini_doc = self.open_ini(entry_name, strict=strict)
-                self._ini_asts[key] = (self._ini_asts[key][0], ini_doc, opts)
+                self._ini_asts[key] = (self._ini_asts[key][0], ini_doc, ini_opts)
                 formatted_names.append(self._ini_asts[key][0])
 
         return formatted_names
@@ -347,16 +354,16 @@ class ArchiveEditor:
         modified: list[str] = []
         added: list[str] = []
 
-        for key, (canon_name, ini_doc, opts) in self._ini_asts.items():
-            rendered = ini_doc.print() if opts is None else ini_doc.print(opts)
+        for key, (canon_name, ini_doc, ini_opts) in self._ini_asts.items():
+            rendered = ini_doc.print() if ini_opts is None else ini_doc.print(ini_opts)
             staged_by_key[key] = (canon_name, rendered.encode("utf-8"))
             if key in self._base_entries_by_key:
                 modified.append(canon_name)
             else:
                 added.append(canon_name)
 
-        for key, (canon_name, str_doc, opts) in self._str_asts.items():
-            rendered = str_doc.print() if opts is None else str_doc.print(opts)
+        for key, (canon_name, str_doc, str_opts) in self._str_asts.items():
+            rendered = str_doc.print() if str_opts is None else str_doc.print(str_opts)
             staged_by_key[key] = (canon_name, rendered.encode("utf-8"))
             if key in self._base_entries_by_key:
                 modified.append(canon_name)
@@ -466,6 +473,7 @@ def transform_archive(
     stages: Sequence[EntryStage] | None = None,
     filter_pattern: str | None = None,
     format_options: FormatOptions | None = None,
+    str_format_options: StrFormatOptions | None = None,
     strict: bool = False,
     patch_only: bool = False,
     progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
@@ -487,7 +495,10 @@ def transform_archive(
     filter_pattern : str | None, default=None
         Optional glob pattern for batch formatting or `EntryStage` application.
     format_options : FormatOptions | None, default=None
-        Optional `FormatOptions` applied during AST serialization.
+        Optional `FormatOptions` applied during INI/INC AST serialization (and projected onto
+        `.str` entries when `str_format_options` is `None`).
+    str_format_options : StrFormatOptions | None, default=None
+        Optional `StrFormatOptions` applied during `.str` AST serialization.
     strict : bool, default=False
         Whether to enforce strict structural parsing on `.ini`/`.inc`/`.str` entries.
     patch_only : bool, default=False
@@ -513,9 +524,21 @@ def transform_archive(
                     stage, filter_pattern=filter_pattern or "*", strict=strict
                 )
         elif filter_pattern is not None:
-            editor.format_entries(filter_pattern, strict=strict, options=format_options)
-        elif format_options is not None and not transforms:
-            editor.format_entries("*", strict=strict, options=format_options)
+            editor.format_entries(
+                filter_pattern,
+                strict=strict,
+                options=format_options,
+                str_options=str_format_options,
+            )
+        elif (
+            format_options is not None or str_format_options is not None
+        ) and not transforms:
+            editor.format_entries(
+                "*",
+                strict=strict,
+                options=format_options,
+                str_options=str_format_options,
+            )
 
         _, modified, added, removed = editor._collect_staged_payloads()
 
