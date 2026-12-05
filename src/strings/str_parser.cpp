@@ -57,8 +57,8 @@ namespace lotm::strings {
         /**
          * @brief Attempts to recognize a `<Category>:<Identifier>` header line.
          *
-         * Rejects quoted strings, URL schemes (`://`), and (while inside an active entry)
-         * multi-word unquoted prose or lines containing `=`.
+         * Rejects quoted strings, URL schemes (`://`), paths/assignments (`:`, `/`, `\`, `=`)
+         * in the identifier tail, and multi-word unquoted prose while inside an active entry.
          */
         [[nodiscard]] std::optional<ParsedHeader> try_parse_header(
             std::string_view code_trimmed,
@@ -89,15 +89,12 @@ namespace lotm::strings {
             }
 
             const std::string_view rest = trim_view(code_trimmed.substr(pos + 1));
-            if (rest.find('"') != std::string_view::npos) {
-                return std::nullopt;
-            }
-
-            if (inside_entry) {
-                for (const char c : rest) {
-                    if (is_ascii_space(c) || c == '=') {
-                        return std::nullopt;
-                    }
+            for (const char c : rest) {
+                if (c == '"' || c == ':' || c == '/' || c == '\\' || c == '=') {
+                    return std::nullopt;
+                }
+                if (inside_entry && is_ascii_space(c)) {
+                    return std::nullopt;
                 }
             }
 
