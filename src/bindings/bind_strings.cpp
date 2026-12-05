@@ -76,6 +76,10 @@ namespace lotm::python {
                 nb::arg("normalize_header_spacing") = false,
                 nb::arg("normalize_comments") = false,
                 nb::arg("coalesce_blank_lines") = false)
+            .def_static("canonical", &lotm::strings::StrFormatOptions::canonical,
+                nb::kw_only(),
+                nb::arg("indent") = std::string{ lotm::strings::LEVEL_INDENT },
+                "Returns a StrFormatOptions preset enabling all style normalization rules")
             .def_rw("indent", &lotm::strings::StrFormatOptions::indent, "Indentation string for entry body lines")
             .def_rw("normalize_end_tokens", &lotm::strings::StrFormatOptions::normalize_end_tokens,
                 "Normalize End/END/end closing tokens to canonical 'End'")
@@ -161,6 +165,8 @@ namespace lotm::python {
         );
 
         cls_str_entry
+            .def("clone", &lotm::strings::StrEntry::clone,
+                "Returns a deep copy of this StrEntry")
             .def("get_text", [](const lotm::strings::StrEntry& self, std::optional<std::string> default_val) {
             auto found = self.get_text();
             return found.has_value() ? found : default_val;
@@ -194,6 +200,9 @@ namespace lotm::python {
                 nb::arg("entries") = std::vector<lotm::strings::StrDocEntry>{},
                 nb::arg("errors") = std::vector<std::string>{})
             .def_rw("name", &lotm::strings::StrDocument::name, "Document file path or identifier")
+            .def_prop_ro("source_encoding",
+                [](const lotm::strings::StrDocument& self) { return self.source_encoding; },
+                "Detected character encoding of the parsed source ('utf-8', 'utf-8-sig', 'cp1252', 'utf-16-le', 'utf-16-be')")
             .def_rw("errors", &lotm::strings::StrDocument::errors, "Non-strict parsing warnings and errors");
 
         bind_sequence_protocol<
@@ -209,6 +218,8 @@ namespace lotm::python {
         );
 
         cls_str_doc
+            .def("clone", &lotm::strings::StrDocument::clone,
+                "Returns a deep copy of this StrDocument")
             .def("find_entry",
                 static_cast<lotm::strings::StrEntry * (lotm::strings::StrDocument::*)(
                     std::string_view,

@@ -7,29 +7,85 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
-from lotm._core import strings as _strings
+from lotm._core.strings import (
+    DEFAULT_END as DEFAULT_END,
+)
+from lotm._core.strings import (
+    LEVEL_INDENT as LEVEL_INDENT,
+)
+from lotm._core.strings import (
+    MAX_STR_FILE_SIZE as MAX_STR_FILE_SIZE,
+)
+from lotm._core.strings import (
+    SAGE_MAX_BLOCK_NAME_LEN as SAGE_MAX_BLOCK_NAME_LEN,
+)
+from lotm._core.strings import (
+    SAGE_MAX_IDENTIFIER_LEN as SAGE_MAX_IDENTIFIER_LEN,
+)
+from lotm._core.strings import (
+    CommentNode as CommentNode,
+)
+from lotm._core.strings import (
+    StatementNode as StatementNode,
+)
+from lotm._core.strings import (
+    StrAmbiguousMatchError as StrAmbiguousMatchError,
+)
+from lotm._core.strings import (
+    StrDocument as StrDocument,
+)
+from lotm._core.strings import (
+    StrEntry as StrEntry,
+)
+from lotm._core.strings import (
+    StrError as StrError,
+)
+from lotm._core.strings import (
+    StrFormatOptions as StrFormatOptions,
+)
+from lotm._core.strings import (
+    StrIoError as StrIoError,
+)
+from lotm._core.strings import (
+    StrParseError as StrParseError,
+)
+from lotm._core.strings import (
+    StrParser as StrParser,
+)
+from lotm._core.strings import (
+    StrSecurityError as StrSecurityError,
+)
+from lotm._core.strings import (
+    scan_str_for_errors as scan_str_for_errors,
+)
 
-LEVEL_INDENT = _strings.LEVEL_INDENT
-DEFAULT_END = _strings.DEFAULT_END
-MAX_STR_FILE_SIZE = _strings.MAX_STR_FILE_SIZE
-SAGE_MAX_BLOCK_NAME_LEN = _strings.SAGE_MAX_BLOCK_NAME_LEN
-SAGE_MAX_IDENTIFIER_LEN = _strings.SAGE_MAX_IDENTIFIER_LEN
-StrError = _strings.StrError
-StrParseError = _strings.StrParseError
-StrIoError = _strings.StrIoError
-StrSecurityError = _strings.StrSecurityError
-StrAmbiguousMatchError = _strings.StrAmbiguousMatchError
-StrFormatOptions = _strings.StrFormatOptions
-CommentNode = _strings.CommentNode
-StatementNode = _strings.StatementNode
-StrEntry = _strings.StrEntry
-StrDocument = _strings.StrDocument
-StrParser = _strings.StrParser
-scan_str_for_errors = _strings.scan_str_for_errors
-
-from .diagnostics import StrInspectionReport, inspect_str, scan_str
-from .formatter import check_str_format, format_str
-from .parser import SUPPORTED_EXTENSIONS, StrChildNode, StrDocEntry, parse_str
+from .diagnostics import (
+    StrInspectionReport as StrInspectionReport,
+)
+from .diagnostics import (
+    inspect_str as inspect_str,
+)
+from .diagnostics import (
+    scan_str as scan_str,
+)
+from .formatter import (
+    check_str_format as check_str_format,
+)
+from .formatter import (
+    format_str as format_str,
+)
+from .parser import (
+    SUPPORTED_EXTENSIONS as SUPPORTED_EXTENSIONS,
+)
+from .parser import (
+    StrChildNode as StrChildNode,
+)
+from .parser import (
+    StrDocEntry as StrDocEntry,
+)
+from .parser import (
+    parse_str as parse_str,
+)
 
 __all__ = [
     "DEFAULT_END",

@@ -62,6 +62,21 @@ namespace lotm::strings {
         bool normalize_comments{ false };
         bool coalesce_blank_lines{ false };
 
+        /**
+         * @brief Returns a preset enabling all .str style normalization rules.
+         */
+        [[nodiscard]] static StrFormatOptions canonical(
+            std::string indent_unit = std::string{ LEVEL_INDENT }
+        ) {
+            return StrFormatOptions{
+                std::move(indent_unit),
+                true,
+                true,
+                true,
+                true
+            };
+        }
+
         [[nodiscard]] bool operator==(const StrFormatOptions&) const = default;
     };
 
@@ -122,6 +137,8 @@ namespace lotm::strings {
             validate_str_bounds(category, identifier);
         }
 
+        [[nodiscard]] StrEntry clone() const { return *this; }
+
         [[nodiscard]] std::optional<std::string> get_text() const;
         void set_text(std::string_view text);
 
@@ -140,6 +157,7 @@ namespace lotm::strings {
      */
     struct StrDocument : SequenceMixin<StrDocument, StrDocEntry> {
         std::string name{};
+        std::string source_encoding{ "utf-8" };
         StableVector<StrDocEntry> entries{};
         std::vector<std::string> errors{};
 
@@ -154,6 +172,8 @@ namespace lotm::strings {
             entries(std::move(doc_entries)),
             errors(std::move(doc_errors)) {
         }
+
+        [[nodiscard]] StrDocument clone() const { return *this; }
 
         /**
          * @brief Finds the unique StrEntry matching `category_or_key` (and optional `identifier`),
@@ -215,7 +235,11 @@ namespace lotm::strings {
 
         [[nodiscard]] std::string print(const StrFormatOptions& options = {}) const;
 
-        [[nodiscard]] bool operator==(const StrDocument&) const = default;
+        [[nodiscard]] bool operator==(const StrDocument& other) const {
+            return name == other.name &&
+                entries == other.entries &&
+                errors == other.errors;
+        }
     };
 
 } // namespace lotm::strings

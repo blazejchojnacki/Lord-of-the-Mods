@@ -123,10 +123,12 @@ namespace lotm::strings {
         [[nodiscard]] StrDocument parse_utf8_view(
             std::string_view file_path,
             std::string_view content_view,
-            bool strict
+            bool strict,
+            lotm::core::TextEncoding detected_encoding
         ) {
             StrDocument doc;
             doc.name = std::string{ file_path };
+            doc.source_encoding = std::string{ lotm::core::encoding_name(detected_encoding) };
 
             std::optional<StrEntry> active_entry = std::nullopt;
             std::string last_comment;
@@ -362,14 +364,17 @@ namespace lotm::strings {
 
         std::string transcoded_buffer;
         std::string_view content_view;
+        lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
         try {
-            content_view = lotm::core::prepare_utf8_view(raw_view, transcoded_buffer, MAX_STR_FILE_SIZE);
+            content_view = lotm::core::prepare_utf8_view(
+                raw_view, transcoded_buffer, MAX_STR_FILE_SIZE, &detected
+            );
         }
         catch (const lotm::core::FileSizeLimitError& err) {
             throw StrSecurityError(err.what());
         }
 
-        return parse_utf8_view(file_path, content_view, strict);
+        return parse_utf8_view(file_path, content_view, strict, detected);
     }
 
     StrDocument StrParser::parse_buffer(

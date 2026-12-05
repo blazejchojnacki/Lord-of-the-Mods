@@ -15,7 +15,7 @@ from collections.abc import Buffer
 from pathlib import Path
 
 from lotm._core import strings as _strings
-from lotm._io import write_atomic_text
+from lotm._io import decode_raw_bytes, write_atomic_text
 
 from .parser import parse_str
 
@@ -52,26 +52,15 @@ def _merge_format_options(
     )
 
 
-def _decode_raw_text(raw: bytes) -> str:
-    """Strip UTF-8 BOM, decode UTF-8 with Windows-1252 fallback, and normalize line endings."""
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raw = raw[3:]
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        text = raw.decode("cp1252", errors="replace")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
 def _load_original_text(
     file_path: str | os.PathLike[str],
     file_content: str | Buffer | None,
 ) -> str:
     """Load normalized original text for unified diff comparison."""
     if file_content is None:
-        return _decode_raw_text(Path(file_path).read_bytes())
+        return decode_raw_bytes(Path(file_path).read_bytes())
     if isinstance(file_content, Buffer):
-        return _decode_raw_text(bytes(file_content))
+        return decode_raw_bytes(bytes(file_content))
     text = file_content.removeprefix("\ufeff")
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -83,6 +72,7 @@ def format_str(
     strict: bool = False,
     file_content: str | Buffer | None = None,
     options: StrFormatOptions | None = None,
+    encoding: str | None = None,
     normalize_end_tokens: bool = False,
     normalize_header_spacing: bool = False,
     normalize_comments: bool = False,
@@ -104,6 +94,10 @@ def format_str(
     options : StrFormatOptions | None, default=None
         Optional pre-configured `StrFormatOptions` instance. Individual boolean keyword
         toggles are OR-merged onto `options` when supplied.
+    encoding : str | None, default=None
+        Target encoding when writing `output_path`. Defaults to preserving the detected
+        `source_encoding` of the parsed document, falling back to UTF-8 with a warning if
+        characters cannot be encoded in the original legacy codec.
     normalize_end_tokens : bool, default=False
         If True, normalizes entry closing keywords (`END`, `end`) to canonical `"End"`.
     normalize_header_spacing : bool, default=False
@@ -146,7 +140,8 @@ def format_str(
     formatted = doc.print(effective_opts)
 
     if output_path is not None:
-        write_atomic_text(output_path, formatted)
+        target_encoding = encoding if encoding is not None else doc.source_encoding
+        write_atomic_text(output_path, formatted, encoding=target_encoding)
     return formatted
 
 

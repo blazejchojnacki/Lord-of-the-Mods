@@ -23,9 +23,8 @@ from lotm.strings.formatter import (
     StrFormatOptions,
     _load_original_text,
     check_str_format,
-    format_str,
 )
-from lotm.strings.parser import StrError
+from lotm.strings.parser import StrError, parse_str
 
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
@@ -33,12 +32,13 @@ EXIT_ERROR = 1
 
 def _options_from_args(args: argparse.Namespace) -> StrFormatOptions:
     """Construct `StrFormatOptions` from parsed CLI formatting flags."""
-    canonical = bool(args.canonical)
+    if args.canonical:
+        return StrFormatOptions.canonical()
     return StrFormatOptions(
-        normalize_end_tokens=canonical or bool(args.normalize_ends),
-        normalize_header_spacing=canonical or bool(args.normalize_headers),
-        normalize_comments=canonical or bool(args.normalize_comments),
-        coalesce_blank_lines=canonical or bool(args.coalesce_blank_lines),
+        normalize_end_tokens=bool(args.normalize_ends),
+        normalize_header_spacing=bool(args.normalize_headers),
+        normalize_comments=bool(args.normalize_comments),
+        coalesce_blank_lines=bool(args.coalesce_blank_lines),
     )
 
 
@@ -161,7 +161,8 @@ def _handle_fix(args: argparse.Namespace) -> int:
     changed_count = 0
 
     for file_path in candidates:
-        formatted = format_str(file_path, strict=args.strict, options=opts)
+        doc = parse_str(file_path, strict=args.strict)
+        formatted = doc.print(opts)
         original = _load_original_text(file_path, None)
         changed = original != formatted
 
@@ -176,9 +177,9 @@ def _handle_fix(args: argparse.Namespace) -> int:
         if not args.dry_run:
             if args.output:
                 dest_path = Path(args.output)
-                write_atomic_text(dest_path, formatted)
+                write_atomic_text(dest_path, formatted, encoding=doc.source_encoding)
             elif changed:
-                write_atomic_text(file_path, formatted)
+                write_atomic_text(file_path, formatted, encoding=doc.source_encoding)
 
     if args.dry_run:
         print(f"Would format {changed_count} of {len(candidates)} file(s) (dry-run).")
