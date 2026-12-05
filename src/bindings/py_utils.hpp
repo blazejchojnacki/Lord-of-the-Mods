@@ -1,6 +1,6 @@
 /**
  * @file src/bindings/py_utils.hpp
- * @brief Shared RAII Python Buffer Protocol wrapper for nanobind binding modules.
+ * @brief Shared RAII Python Buffer Protocol wrapper and sequence binding helpers for nanobind modules.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -10,9 +10,16 @@
 #pragma once
 
 #include <nanobind/nanobind.h>
+#include <nanobind/make_iterator.h>
+#include <nanobind/stl/vector.h>
+
+#include <core/stable_vector.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
+#include <vector>
 
 namespace lotm::python {
 
@@ -63,5 +70,84 @@ namespace lotm::python {
             );
         }
     };
+
+    /**
+     * @brief Normalizes signed Python sequence indices with bounds validation.
+     */
+    [[nodiscard]] inline std::size_t normalize_py_index(Py_ssize_t index, std::size_t size) {
+        if (index < 0) {
+            index += static_cast<Py_ssize_t>(size);
+        }
+        if (index < 0 || static_cast<std::size_t>(index) >= size) {
+            throw nanobind::index_error("Index out of range");
+        }
+        return static_cast<std::size_t>(index);
+    }
+
+    /**
+     * @brief Builds a Python list of internal references to elements in a heap-stable container.
+     */
+    template <typename ContainerT, typename ElemT>
+    [[nodiscard]] nanobind::list make_reference_list(nanobind::handle self, ContainerT& container) {
+        nanobind::list result;
+        for (ElemT& elem : container) {
+            result.append(nanobind::cast(elem, nanobind::rv_policy::reference_internal, self));
+        }
+        return result;
+    }
+
+    /**
+     * @brief Builds a Python list of internal references from non-owning element pointers.
+     */
+    template <typename ElemT>
+    [[nodiscard]] nanobind::list make_ptr_reference_list(
+        nanobind::handle self,
+        const std::vector<ElemT*>& ptrs
+    ) {
+        nanobind::list result;
+        for (ElemT* ptr : ptrs) {
+            result.append(nanobind::cast(*ptr, nanobind::rv_policy::reference_internal, self));
+        }
+        return result;
+    }
+
+    /**
+     * @brief Binds standard Python sequence methods (property, append, len, getitem, setitem, iter)
+     *        with internal reference semantics over a lotm::core::StableVector member.
+     */
+    template <typename ContainerT, typename ItemT, auto StorageMember>
+    void bind_sequence_protocol(
+        nanobind::class_<ContainerT>& cls,
+        const char* prop_name,
+        const char* prop_doc,
+        const char* item_arg_name,
+        const char* append_doc
+    ) {
+        namespace nb = nanobind;
+        cls.def_prop_rw(prop_name,
+            [](nb::handle self) {
+                auto& obj = nb::cast<ContainerT&>(self);
+                return make_reference_list<lotm::core::StableVector<ItemT>, ItemT>(self, obj.*StorageMember);
+            },
+            [](ContainerT& self, std::vector<ItemT> new_items) {
+                (self.*StorageMember).assign_from(std::move(new_items));
+            },
+            prop_doc)
+            .def("append", [](ContainerT& self, ItemT item) {
+            self.append(std::move(item));
+                }, nb::arg(item_arg_name), append_doc)
+            .def("__len__", [](const ContainerT& self) { return self.size(); })
+            .def("__getitem__", [](ContainerT& self, Py_ssize_t index) -> ItemT& {
+            return (self.*StorageMember)[normalize_py_index(index, self.size())];
+                }, nb::arg("index"), nb::rv_policy::reference_internal)
+            .def("__setitem__", [](ContainerT& self, Py_ssize_t index, ItemT item) {
+            (self.*StorageMember).replace_at(normalize_py_index(index, self.size()), std::move(item));
+                }, nb::arg("index"), nb::arg(item_arg_name))
+            .def("__iter__", [](ContainerT& self) {
+            return nb::make_iterator<nb::rv_policy::reference_internal>(
+                nb::type<ContainerT>(), "iterator", self.begin(), self.end()
+            );
+                }, nb::keep_alive<0, 1>());
+    }
 
 } // namespace lotm::python
