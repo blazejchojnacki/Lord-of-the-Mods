@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <compare>
 #include <cstddef>
 #include <initializer_list>
@@ -22,7 +23,7 @@ namespace lotm::core {
 
     /**
      * @brief Heap-stable sequence container that preserves element memory addresses across
-     *        reallocations, insertions, and in-place replacements.
+     *        reallocations, insertions, positional moves, and in-place replacements.
      */
     template <typename T>
     class StableVector {
@@ -159,6 +160,17 @@ namespace lotm::core {
             return *elements_.emplace_back(std::make_unique<T>(std::forward<Args>(args)...));
         }
 
+        /**
+         * @brief Inserts a new element at `index` without reallocating or retiring existing siblings.
+         */
+        void insert_at(size_type index, T value) {
+            const size_type clamped = std::min(index, elements_.size());
+            elements_.insert(
+                elements_.begin() + static_cast<difference_type>(clamped),
+                std::make_unique<T>(std::move(value))
+            );
+        }
+
         void replace_at(size_type index, T value) {
             if (elements_[index]) {
                 retired_.push_back(std::move(elements_[index]));
@@ -171,6 +183,38 @@ namespace lotm::core {
                 retired_.push_back(std::move(elements_[index]));
             }
             elements_.erase(elements_.begin() + static_cast<difference_type>(index));
+        }
+
+        /**
+         * @brief Returns a detached value copy of element `index` while retiring the removed slot safely.
+         */
+        [[nodiscard]] T pop_at(size_type index) {
+            T detached = *elements_[index];
+            erase_at(index);
+            return detached;
+        }
+
+        /**
+         * @brief Moves the element at `from_index` to `to_index` in-place, preserving every element's address.
+         */
+        void move_element(size_type from_index, size_type to_index) noexcept {
+            if (from_index == to_index) {
+                return;
+            }
+            if (from_index < to_index) {
+                std::rotate(
+                    elements_.begin() + static_cast<difference_type>(from_index),
+                    elements_.begin() + static_cast<difference_type>(from_index + 1),
+                    elements_.begin() + static_cast<difference_type>(to_index + 1)
+                );
+            }
+            else {
+                std::rotate(
+                    elements_.begin() + static_cast<difference_type>(to_index),
+                    elements_.begin() + static_cast<difference_type>(from_index),
+                    elements_.begin() + static_cast<difference_type>(from_index + 1)
+                );
+            }
         }
 
         void assign_from(std::vector<T> vec) {
@@ -244,6 +288,10 @@ namespace lotm::core {
         [[nodiscard]] bool empty() const noexcept { return storage().empty(); }
 
         void append(ElementT item) { storage().push_back(std::move(item)); }
+        void insert(std::size_t index, ElementT item) { storage().insert_at(index, std::move(item)); }
+        [[nodiscard]] ElementT pop(std::size_t index) { return storage().pop_at(index); }
+        void move(std::size_t from_index, std::size_t to_index) noexcept { storage().move_element(from_index, to_index); }
+        void clear() { storage().clear(); }
 
         [[nodiscard]] ElementT& operator[](std::size_t index) noexcept { return storage()[index]; }
         [[nodiscard]] const ElementT& operator[](std::size_t index) const noexcept { return storage()[index]; }
