@@ -19,7 +19,6 @@ from lotm import ini
 
 def test_format_ini_in_memory_string_and_buffer() -> None:
     """Verify format_ini without output_path across string and binary Buffer inputs."""
-    # format_ini without output_path (both str and Buffer)
     formatted_str = ini.format_ini(
         "inline.ini",
         file_content="Armor A\nArmor = DEFAULT 10%\nEnd\n",
@@ -89,19 +88,6 @@ def test_format_options_object_and_ast_print_overloads() -> None:
     assert isinstance(script, ini.ScriptNode)
     assert "  BeginScript Init\n" in script.print(level=1, options=custom_opts)
 
-    str_doc = ini.parse_str(
-        "direct.str",
-        strict=True,
-        file_content='OBJECT:GondorSoldier // hdr\n  "Soldier" // txt\nend\n',
-    )
-    str_rendered = str_doc.print(custom_opts)
-    assert "OBJECT:GondorSoldier ; hdr\n" in str_rendered
-    assert str_rendered.endswith("End\n\n")
-
-    str_entry = str_doc[0]
-    assert isinstance(str_entry, ini.StrEntry)
-    assert f'{custom_opts.indent}"Soldier" ; txt\n' in str_entry.print(custom_opts)
-
 
 def test_format_ini_normalization_toggles_and_options_merging() -> None:
     """Verify enforce_equals, normalization toggles, and FormatOptions merging in format_ini."""
@@ -152,17 +138,6 @@ def test_format_ini_normalization_toggles_and_options_merging() -> None:
     )
     assert "  Damage = 30\n" in merged
     assert merged.endswith("End\n\n")
-
-    messy_str = 'OBJECT:GondorFighter\n    "Gondor Fighter"\nend\n'
-    normalized_str = ini.format_ini(
-        "messy.str",
-        file_content=messy_str,
-        strict=True,
-        normalize_end_tokens=True,
-        normalize_header_spacing=True,
-    )
-    assert "OBJECT:GondorFighter\n" in normalized_str
-    assert normalized_str.endswith("End\n\n")
 
 
 def test_format_ini_structured_value_lossless_and_enforce_equals() -> None:
@@ -220,18 +195,15 @@ def test_format_ini_atomic_file_output_and_cleanup_on_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify format_ini writes atomically to disk and cleans up .lotm_tmp on failure."""
-    # format_ini with output_path creating parent directory
     out_formatted = tmp_path / "formatted_out" / "hero.ini"
     ini.format_ini(sample_ini_file, output_path=out_formatted, strict=True)
     assert out_formatted.is_file()
 
-    # format_ini in strict mode rejects malformed input before creating output file
     strict_fail_dest = tmp_path / "formatted_out" / "strict_fail.ini"
     with pytest.raises(ini.IniParseError):
         ini.format_ini(malformed_ini_file, output_path=strict_fail_dest, strict=True)
     assert not strict_fail_dest.exists()
 
-    # format_ini atomic write cleanup when os.replace fails
     fail_dest = tmp_path / "formatted_out" / "atomic_fail.ini"
     created_tmp: list[Path] = []
 
@@ -250,6 +222,5 @@ def test_format_ini_atomic_file_output_and_cleanup_on_failure(
     assert not created_tmp[0].exists()
     assert not fail_dest.exists()
 
-    # Ensure no leftover .lotm_tmp artifacts remain after atomic write operations
     leftovers = list((tmp_path / "formatted_out").glob("*.lotm_tmp"))
     assert leftovers == []

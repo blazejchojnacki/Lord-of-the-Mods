@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import lotm
-from lotm import big, ini, pipeline
+from lotm import big, ini, pipeline, strings
 
 
 def _build_sample_archive(path: Path) -> Path:
@@ -94,14 +94,14 @@ def test_entry_stages_matching_and_application() -> None:
     assert b"Damage = 99" in out_ini
     assert out_ini.endswith(b"End\n\n")
 
-    def update_str_entry(doc: ini.StrDocument) -> None:
+    def update_str_entry(doc: strings.StrDocument) -> None:
         first = doc[0]
-        assert isinstance(first, ini.StrEntry)
-        first[0] = ini.StatementNode('"Forged Gondor Sword"')
+        assert isinstance(first, strings.StrEntry)
+        first[0] = strings.StatementNode('"Forged Gondor Sword"')
 
     str_stage = pipeline.StrAstStage(
         mutator=update_str_entry,
-        format_options=ini.FormatOptions(normalize_end_tokens=True),
+        format_options=strings.StrFormatOptions(normalize_end_tokens=True),
     )
     assert isinstance(str_stage, pipeline.EntryStage)
     assert str_stage.matches("LANG\\LOTR.STR")
@@ -140,6 +140,21 @@ def test_entry_stages_matching_and_application() -> None:
     assert b"OBJECT:Sword ; hdr\n" in formatted_str
     assert formatted_str.endswith(b"End\n\n")
 
+    # Explicit str_options override and default-options fallback on FormatConfigStage
+    explicit_str_stage = pipeline.FormatConfigStage(
+        str_options=strings.StrFormatOptions(indent="  ", normalize_end_tokens=True)
+    )
+    explicit_out = explicit_str_stage.apply(
+        "lotr.str", b'OBJECT:Sword\n"Sword"\nEND\n', strict=True
+    )
+    assert explicit_out == b'OBJECT:Sword\n  "Sword"\nEnd\n\n'
+
+    default_fmt_stage = pipeline.FormatConfigStage()
+    default_out = default_fmt_stage.apply(
+        "lotr.str", b'OBJECT:Sword\n"Sword"\nend\n', strict=True
+    )
+    assert default_out == b'OBJECT:Sword\n    "Sword"\nend\n\n'
+
 
 def test_archive_editor_ast_caching_deduplication_and_full_repack(
     tmp_path: Path,
@@ -174,9 +189,11 @@ def test_archive_editor_ast_caching_deduplication_and_full_repack(
         editor.edit_str(
             "lang/lotr.str",
             lambda d: d.append(
-                ini.StrEntry("GUI", "NewButton", items=[ini.StatementNode('"Click"')])
+                strings.StrEntry(
+                    "GUI", "NewButton", items=[strings.StatementNode('"Click"')]
+                )
             ),
-            format_options=ini.FormatOptions(normalize_end_tokens=True),
+            format_options=strings.StrFormatOptions(normalize_end_tokens=True),
         )
 
         # Add new raw file and delete existing .inc file
@@ -358,6 +375,20 @@ def test_transform_archive_one_shot_and_custom_stage(tmp_path: Path) -> None:
     assert mem_res.output_path is None
     assert mem_res.modified_entries == ["data\\ini\\weapon.ini"]
 
+    # In-memory transform with str_format_options alone
+    str_only_res = pipeline.transform_archive(
+        src_big,
+        str_format_options=strings.StrFormatOptions(
+            indent="  ", normalize_end_tokens=True
+        ),
+        strict=True,
+        patch_only=True,
+    )
+    assert str_only_res.output_bytes is not None
+    with tempfile_archive(tmp_path / "str_only.big", str_only_res.output_bytes) as arc:
+        str_txt = arc.read_entry("lang/lotr.str").decode("utf-8")
+        assert '  "Gondor Sword"\nEnd\n\n' in str_txt
+
     # Disk patch with pluggable custom EntryStage + FormatConfigStage
     disk_res = pipeline.transform_archive(
         src_big,
@@ -493,10 +524,10 @@ def test_pipeline_chained_stages_and_transforms_composition(tmp_path: Path) -> N
         assert wpn is not None
         wpn.set_value("AttackRange", "30")
 
-    def rename_str(doc: ini.StrDocument) -> None:
+    def rename_str(doc: strings.StrDocument) -> None:
         first = doc[0]
-        assert isinstance(first, ini.StrEntry)
-        first[0] = ini.StatementNode('"Reforged Sword"')
+        assert isinstance(first, strings.StrEntry)
+        first[0] = strings.StatementNode('"Reforged Sword"')
 
     fmt_opts = ini.FormatOptions(
         normalize_end_tokens=True,
@@ -562,14 +593,14 @@ def test_pipeline_chained_stages_and_transforms_composition(tmp_path: Path) -> N
         editor.edit_str(
             "lang/lotr.str",
             rename_str,
-            format_options=ini.FormatOptions(normalize_comments=True),
+            format_options=strings.StrFormatOptions(normalize_comments=True),
         )
         editor.apply_stage(
             pipeline.IniAstStage(mutator=add_attack_range), filter_pattern="*.ini"
         )
         editor.apply_stage(
             pipeline.FormatConfigStage(
-                options=ini.FormatOptions(normalize_end_tokens=True)
+                str_options=strings.StrFormatOptions(normalize_end_tokens=True)
             ),
             filter_pattern="*.str",
         )

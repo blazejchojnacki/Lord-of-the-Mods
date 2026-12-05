@@ -1,6 +1,6 @@
 """
 @file tests/python/ini/conftest.py
-@brief Shared Pytest fixtures for SAGE INI, INC, and STR test suites.
+@brief Shared Pytest fixtures for SAGE INI and INC test suites.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -76,26 +76,6 @@ def sample_inc_file(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return inc_path
-
-
-@pytest.fixture
-def sample_str_file(tmp_path: Path) -> Path:
-    """Create a temporary valid .str localization file on disk."""
-    str_path = tmp_path / "lotr.str"
-    str_path.write_text(
-        "; Localization file comment\n"
-        "\n"
-        "; Hero tooltip\n"
-        "OBJECT:GondorAragorn ; inline hdr\n"
-        '    "Aragorn, Son of Arathorn" ; text cmt\n'
-        "End ; end cmt\n"
-        "\n"
-        "GUI:StartButton\n"
-        '    "Start Game"\n'
-        "END\n",
-        encoding="utf-8",
-    )
-    return str_path
 
 
 @pytest.fixture

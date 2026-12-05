@@ -23,11 +23,9 @@ def test_scan_ini_across_files_and_directories(
     ini_mod_directory: Path,
 ) -> None:
     """Verify scan_ini across missing paths, single files, warnings, fatal parse errors, and directory trees."""
-    # scan_ini on missing path
     with pytest.raises(ini.IniParseError, match="Target path does not exist"):
         ini.scan_ini(tmp_path / "nonexistent_dir")
 
-    # scan_ini on single file (non-strict and strict)
     single_scan = ini.scan_ini(sample_ini_file, strict=True)
     assert single_scan == {sample_ini_file: []}
 
@@ -59,18 +57,16 @@ def test_scan_ini_across_files_and_directories(
     with pytest.raises(ini.IniParseError, match="treated as error"):
         ini.scan_ini(warn_file, warn_as_error=True)
 
-    # scan_ini on directory
+    # scan_ini on directory discovers .ini and .inc only (ignoring .str and .txt)
     dir_scan = ini.scan_ini(ini_mod_directory, strict=True)
-    assert len(dir_scan) == 3
+    assert len(dir_scan) == 2
     assert all(errs == [] for errs in dir_scan.values())
 
 
-def test_inspect_ini_across_ini_str_and_buffers(
+def test_inspect_ini_across_ini_and_buffers(
     sample_ini_file: Path,
-    sample_str_file: Path,
 ) -> None:
-    """Verify inspect_ini report fields including schemas and warnings across .ini, .str, and Buffer inputs."""
-    # inspect_ini on .ini (contains CommentNode, IncludeNode, ScriptNode, ConstructLevel)
+    """Verify inspect_ini report fields including schemas and warnings across .ini and Buffer inputs."""
     ini_report = ini.inspect_ini(sample_ini_file, strict=True)
     assert ini_report.file_type == ".ini"
     assert ini_report.start_level == 0
@@ -91,13 +87,6 @@ def test_inspect_ini_across_ini_str_and_buffers(
     )
     assert buf_report.block_counts == {"Armor": 1, "Weapon": 1}
     assert buf_report.schemas == ["SingleLevel", "Weapon"]
-
-    # inspect_ini on .str (contains CommentNode and StrEntry)
-    str_report = ini.inspect_ini(sample_str_file, strict=True)
-    assert str_report.file_type == ".str"
-    assert str_report.block_counts == {"OBJECT": 1, "GUI": 1}
-    assert str_report.schemas == ["StrSchema"]
-    assert str_report.warnings == []
 
     # inspect_ini on file with standalone statement (no recognized schema)
     no_block_report = ini.inspect_ini(
