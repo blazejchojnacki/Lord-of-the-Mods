@@ -9,15 +9,13 @@
 
 #pragma once
 
+#include <core/exceptions.hpp>
+#include <core/sage_limits.hpp>
+#include <core/stable_vector.hpp>
 #include <core/string_utils.hpp>
 
 #include <algorithm>
-#include <array>
-#include <compare>
 #include <cstddef>
-#include <initializer_list>
-#include <iterator>
-#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -37,273 +35,16 @@ namespace lotm::ini {
         using std::runtime_error::runtime_error;
     };
 
-    /**
-     * @brief Heap-stable sequence container that preserves element memory addresses across
-     *        reallocations, insertions, and in-place replacements.
-     */
-    template <typename T>
-    class StableVector {
-    public:
-        using value_type = T;
-        using size_type = std::size_t;
-        using difference_type = std::ptrdiff_t;
-        using reference = T&;
-        using const_reference = const T&;
-        using pointer = T*;
-        using const_pointer = const T*;
-
-        template <bool IsConst>
-        class Iterator {
-        public:
-            using VecIter = std::conditional_t<
-                IsConst,
-                typename std::vector<std::unique_ptr<T>>::const_iterator,
-                typename std::vector<std::unique_ptr<T>>::iterator
-            >;
-            using iterator_category = std::random_access_iterator_tag;
-            using iterator_concept = std::random_access_iterator_tag;
-            using value_type = T;
-            using difference_type = std::ptrdiff_t;
-            using pointer = std::conditional_t<IsConst, const T*, T*>;
-            using reference = std::conditional_t<IsConst, const T&, T&>;
-
-            Iterator() noexcept = default;
-            explicit Iterator(VecIter it) noexcept : it_(it) {}
-
-            template <bool WasConst, typename = std::enable_if_t<IsConst && !WasConst>>
-            Iterator(const Iterator<WasConst>& other) noexcept : it_(other.base()) {}
-
-            [[nodiscard]] VecIter base() const noexcept { return it_; }
-
-            [[nodiscard]] reference operator*() const noexcept { return **it_; }
-            [[nodiscard]] pointer operator->() const noexcept { return it_->get(); }
-            [[nodiscard]] reference operator[](difference_type n) const noexcept { return *it_[n]; }
-
-            Iterator& operator++() noexcept { ++it_; return *this; }
-            Iterator operator++(int) noexcept { Iterator tmp = *this; ++it_; return tmp; }
-            Iterator& operator--() noexcept { --it_; return *this; }
-            Iterator operator--(int) noexcept { Iterator tmp = *this; --it_; return tmp; }
-
-            Iterator& operator+=(difference_type n) noexcept { it_ += n; return *this; }
-            Iterator& operator-=(difference_type n) noexcept { it_ -= n; return *this; }
-
-            [[nodiscard]] friend Iterator operator+(Iterator it, difference_type n) noexcept { return Iterator(it.it_ + n); }
-            [[nodiscard]] friend Iterator operator+(difference_type n, Iterator it) noexcept { return Iterator(it.it_ + n); }
-            [[nodiscard]] friend Iterator operator-(Iterator it, difference_type n) noexcept { return Iterator(it.it_ - n); }
-            [[nodiscard]] friend difference_type operator-(const Iterator& a, const Iterator& b) noexcept { return a.it_ - b.it_; }
-
-            [[nodiscard]] friend bool operator==(const Iterator& a, const Iterator& b) noexcept { return a.it_ == b.it_; }
-            [[nodiscard]] friend auto operator<=>(const Iterator& a, const Iterator& b) noexcept { return a.it_ <=> b.it_; }
-
-        private:
-            VecIter it_{};
-        };
-
-        using iterator = Iterator<false>;
-        using const_iterator = Iterator<true>;
-        using reverse_iterator = std::reverse_iterator<iterator>;
-        using const_reverse_iterator = std::reverse_iterator<const_iterator>;
-
-        StableVector() = default;
-        ~StableVector() = default;
-
-        StableVector(std::initializer_list<T> init) {
-            elements_.reserve(init.size());
-            for (const auto& item : init) {
-                elements_.push_back(std::make_unique<T>(item));
-            }
-        }
-
-        StableVector(std::vector<T> vec) {
-            elements_.reserve(vec.size());
-            for (auto& item : vec) {
-                elements_.push_back(std::make_unique<T>(std::move(item)));
-            }
-        }
-
-        StableVector(const StableVector& other) {
-            elements_.reserve(other.elements_.size());
-            for (const auto& ptr : other.elements_) {
-                elements_.push_back(std::make_unique<T>(*ptr));
-            }
-        }
-
-        StableVector& operator=(const StableVector& other) {
-            if (this != &other) {
-                retire_active();
-                elements_.reserve(other.elements_.size());
-                for (const auto& ptr : other.elements_) {
-                    elements_.push_back(std::make_unique<T>(*ptr));
-                }
-            }
-            return *this;
-        }
-
-        StableVector(StableVector&& other) noexcept = default;
-
-        StableVector& operator=(StableVector&& other) noexcept {
-            if (this != &other) {
-                retire_active();
-                for (auto& ptr : other.retired_) {
-                    if (ptr) {
-                        retired_.push_back(std::move(ptr));
-                    }
-                }
-                other.retired_.clear();
-                elements_ = std::move(other.elements_);
-            }
-            return *this;
-        }
-
-        [[nodiscard]] size_type size() const noexcept { return elements_.size(); }
-        [[nodiscard]] bool empty() const noexcept { return elements_.empty(); }
-        void reserve(size_type n) { elements_.reserve(n); }
-
-        void clear() {
-            retire_active();
-        }
-
-        void push_back(const T& value) {
-            elements_.push_back(std::make_unique<T>(value));
-        }
-
-        void push_back(T&& value) {
-            elements_.push_back(std::make_unique<T>(std::move(value)));
-        }
-
-        template <typename... Args>
-        reference emplace_back(Args&&... args) {
-            return *elements_.emplace_back(std::make_unique<T>(std::forward<Args>(args)...));
-        }
-
-        void replace_at(size_type index, T value) {
-            if (elements_[index]) {
-                retired_.push_back(std::move(elements_[index]));
-            }
-            elements_[index] = std::make_unique<T>(std::move(value));
-        }
-
-        void erase_at(size_type index) {
-            if (elements_[index]) {
-                retired_.push_back(std::move(elements_[index]));
-            }
-            elements_.erase(elements_.begin() + static_cast<difference_type>(index));
-        }
-
-        void assign_from(std::vector<T> vec) {
-            retire_active();
-            elements_.reserve(vec.size());
-            for (auto& item : vec) {
-                elements_.push_back(std::make_unique<T>(std::move(item)));
-            }
-        }
-
-        [[nodiscard]] reference operator[](size_type index) noexcept { return *elements_[index]; }
-        [[nodiscard]] const_reference operator[](size_type index) const noexcept { return *elements_[index]; }
-
-        [[nodiscard]] reference front() noexcept { return *elements_.front(); }
-        [[nodiscard]] const_reference front() const noexcept { return *elements_.front(); }
-        [[nodiscard]] reference back() noexcept { return *elements_.back(); }
-        [[nodiscard]] const_reference back() const noexcept { return *elements_.back(); }
-
-        [[nodiscard]] iterator begin() noexcept { return iterator(elements_.begin()); }
-        [[nodiscard]] iterator end() noexcept { return iterator(elements_.end()); }
-        [[nodiscard]] const_iterator begin() const noexcept { return const_iterator(elements_.begin()); }
-        [[nodiscard]] const_iterator end() const noexcept { return const_iterator(elements_.end()); }
-        [[nodiscard]] const_iterator cbegin() const noexcept { return const_iterator(elements_.cbegin()); }
-        [[nodiscard]] const_iterator cend() const noexcept { return const_iterator(elements_.cend()); }
-
-        [[nodiscard]] reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
-        [[nodiscard]] reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
-        [[nodiscard]] const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
-        [[nodiscard]] const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
-        [[nodiscard]] const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(cend()); }
-        [[nodiscard]] const_reverse_iterator crend() const noexcept { return const_reverse_iterator(cbegin()); }
-
-        [[nodiscard]] bool operator==(const StableVector& other) const {
-            if (elements_.size() != other.elements_.size()) {
-                return false;
-            }
-            for (size_type i = 0; i < elements_.size(); ++i) {
-                if (!(*elements_[i] == *other.elements_[i])) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-    private:
-        void retire_active() {
-            retired_.reserve(retired_.size() + elements_.size());
-            for (auto& ptr : elements_) {
-                if (ptr) {
-                    retired_.push_back(std::move(ptr));
-                }
-            }
-            elements_.clear();
-        }
-
-        std::vector<std::unique_ptr<T>> elements_{};
-        std::vector<std::unique_ptr<T>> retired_{};
-    };
-
-    /**
-     * @brief CRTP mixin providing standard sequence operations over an underlying StableVector member.
-     */
-    template <typename Derived, typename ElementT>
-    struct SequenceMixin {
-        using value_type = ElementT;
-        using size_type = std::size_t;
-        using iterator = typename StableVector<ElementT>::iterator;
-        using const_iterator = typename StableVector<ElementT>::const_iterator;
-
-        [[nodiscard]] std::size_t size() const noexcept { return storage().size(); }
-        [[nodiscard]] bool empty() const noexcept { return storage().empty(); }
-
-        void append(ElementT item) { storage().push_back(std::move(item)); }
-
-        [[nodiscard]] ElementT& operator[](std::size_t index) noexcept { return storage()[index]; }
-        [[nodiscard]] const ElementT& operator[](std::size_t index) const noexcept { return storage()[index]; }
-
-        [[nodiscard]] iterator begin() noexcept { return storage().begin(); }
-        [[nodiscard]] iterator end() noexcept { return storage().end(); }
-        [[nodiscard]] const_iterator begin() const noexcept { return storage().begin(); }
-        [[nodiscard]] const_iterator end() const noexcept { return storage().end(); }
-        [[nodiscard]] const_iterator cbegin() const noexcept { return storage().cbegin(); }
-        [[nodiscard]] const_iterator cend() const noexcept { return storage().cend(); }
-
-        [[nodiscard]] constexpr bool operator==(const SequenceMixin&) const noexcept = default;
-
-    private:
-        [[nodiscard]] constexpr StableVector<ElementT>& storage() noexcept {
-            auto& self = static_cast<Derived&>(*this);
-            if constexpr (requires { (self.items); }) {
-                return self.items;
-            }
-            else {
-                return self.entries;
-            }
-        }
-
-        [[nodiscard]] constexpr const StableVector<ElementT>& storage() const noexcept {
-            const auto& self = static_cast<const Derived&>(*this);
-            if constexpr (requires { (self.items); }) {
-                return self.items;
-            }
-            else {
-                return self.entries;
-            }
-        }
-    };
+    using lotm::core::StableVector;
+    using lotm::core::SequenceMixin;
 
     inline constexpr std::string_view LEVEL_INDENT = "    ";
     inline constexpr std::string_view DEFAULT_END = "End";
     inline constexpr std::size_t MAX_INI_DEPTH = 16;
-    inline constexpr std::size_t MAX_INI_FILE_SIZE = 64ULL * 1024ULL * 1024ULL;
+    inline constexpr std::size_t MAX_INI_FILE_SIZE = lotm::core::MAX_TEXT_FILE_SIZE;
 
-    // Legacy 32-bit SAGE Engine string buffer limits for AST builders
-    inline constexpr std::size_t SAGE_MAX_BLOCK_NAME_LEN = 256;
-    inline constexpr std::size_t SAGE_MAX_IDENTIFIER_LEN = 512;
+    using lotm::core::SAGE_MAX_BLOCK_NAME_LEN;
+    using lotm::core::SAGE_MAX_IDENTIFIER_LEN;
 
     /**
      * @brief Configurable serialization rules for AST printing and formatting.
@@ -323,7 +64,8 @@ namespace lotm::ini {
     };
 
     /**
-     * @brief Validates string lengths against legacy SAGE engine buffer limits.
+     * @brief Validates string lengths against legacy SAGE engine buffer limits,
+     *        translating core BoundsError into IniParseError.
      * @throws IniParseError if bounds are exceeded.
      */
     inline void validate_sage_bounds(
@@ -331,21 +73,11 @@ namespace lotm::ini {
         std::string_view identifier = "",
         std::string_view class_token = ""
     ) {
-        std::string_view clean_class = class_token;
-        while (!clean_class.empty() && (clean_class.back() == '=' || clean_class.back() == ' ')) {
-            clean_class.remove_suffix(1);
+        try {
+            lotm::core::validate_sage_bounds(name, identifier, class_token);
         }
-        if (clean_class.size() > SAGE_MAX_BLOCK_NAME_LEN) {
-            throw IniParseError("Security abort: Block class length (" + std::to_string(clean_class.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")");
-        }
-        if (name.size() > SAGE_MAX_BLOCK_NAME_LEN) {
-            throw IniParseError("Security abort: Block name length (" + std::to_string(name.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")");
-        }
-        if (identifier.size() > SAGE_MAX_IDENTIFIER_LEN) {
-            throw IniParseError("Security abort: Identifier length (" + std::to_string(identifier.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")");
+        catch (const lotm::core::BoundsError& err) {
+            throw IniParseError(err.what());
         }
     }
 
