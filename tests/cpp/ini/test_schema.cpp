@@ -282,19 +282,17 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
     STATIC_REQUIRE(object_idx_opt.has_value());
     STATIC_REQUIRE(army_idx_opt.has_value());
     STATIC_REQUIRE_FALSE(find_builtin_group_index(SchemaGroup{}).has_value());
-    STATIC_REQUIRE_FALSE(find_builtin_group_index(STR_DELIMITER_GROUP).has_value());
 
     constexpr std::size_t single_idx = *single_idx_opt;
     constexpr std::size_t object_idx = *object_idx_opt;
     constexpr std::size_t army_idx = *army_idx_opt;
 
-    SECTION("Default empty group, built-in INI groups, and built-in STR group") {
+    SECTION("Default empty group and built-in INI groups") {
         const DelimiterGroup empty_grp;
         CHECK(empty_grp.empty());
         CHECK(empty_grp.size() == 0);
         CHECK(empty_grp.origin() == SchemaOrigin::Empty);
         CHECK_FALSE(empty_grp.is_static());
-        CHECK_FALSE(empty_grp.is_str_schema());
         CHECK_FALSE(empty_grp.schema_index().has_value());
         CHECK(empty_grp.optional_levels().empty());
         CHECK_FALSE(empty_grp.is_optional_level(0));
@@ -310,14 +308,13 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
 
         REQUIRE(DelimiterGroup::builtin_count() == INI_DELIMITER_GROUPS.size());
         CHECK(find_builtin_group_index(schema_tables::G_OBJECT) == object_idx);
-        CHECK_FALSE(find_builtin_group_index(STR_DELIMITER_GROUP).has_value());
+        CHECK_FALSE(find_builtin_group_index(SchemaGroup{}).has_value());
 
         const DelimiterGroup g_object = DelimiterGroup::from_builtin(object_idx);
         CHECK_FALSE(g_object.empty());
         CHECK(g_object.size() == schema_tables::G_OBJECT.size());
         CHECK(g_object.origin() == SchemaOrigin::BuiltinIni);
         CHECK(g_object.is_static());
-        CHECK_FALSE(g_object.is_str_schema());
         REQUIRE(g_object.schema_index().has_value());
         CHECK(*g_object.schema_index() == object_idx);
         CHECK(g_object.levels().data() == INI_DELIMITER_GROUPS[object_idx].data());
@@ -327,18 +324,6 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
         CHECK_FALSE(g_object == DelimiterGroup::from_builtin(single_idx));
 
         CHECK_THROWS_AS(DelimiterGroup::from_builtin(DelimiterGroup::builtin_count()), std::out_of_range);
-
-        const DelimiterGroup str_grp = DelimiterGroup::from_str_schema();
-        CHECK(str_grp.size() == STR_DELIMITER_GROUP.size());
-        CHECK(str_grp.origin() == SchemaOrigin::BuiltinStr);
-        CHECK(str_grp.is_static());
-        CHECK(str_grp.is_str_schema());
-        CHECK_FALSE(str_grp.schema_index().has_value());
-        CHECK(str_grp.optional_levels().empty());
-        CHECK(str_grp[0].size() == STR_DELIMITER_LEVEL.size());
-        CHECK(str_grp.levels().data() == STR_DELIMITER_GROUP.data());
-        CHECK(str_grp == DelimiterGroup::from_str_schema());
-        CHECK_FALSE(str_grp == g_object);
     }
 
     SECTION("Optional-level depth mapping on G_OBJECT and all built-in groups") {
@@ -400,7 +385,6 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
 
         CHECK(custom.origin() == SchemaOrigin::Custom);
         CHECK_FALSE(custom.is_static());
-        CHECK_FALSE(custom.is_str_schema());
         CHECK_FALSE(custom.schema_index().has_value());
         REQUIRE(custom.size() == 3);
         CHECK(custom.optional_levels() == std::vector<std::size_t>{ 1 });
@@ -647,7 +631,7 @@ TEST_CASE("First-character rule bucketing and indexed SchemaLevel matching", "[i
         CHECK(match_delimiter_rule(lex_line("Key = Unmatched").line_tokens, custom[0]) == nullptr);
     }
 
-    SECTION("Indexed matching matches raw-span matching across all built-in INI and STR levels") {
+    SECTION("Indexed matching matches raw-span matching across all built-in INI levels") {
         auto verify_level_parity = [](const SchemaLevel& level) {
             CHECK(level.is_indexed());
             for (const auto& rule : level.rules) {
@@ -668,7 +652,6 @@ TEST_CASE("First-character rule bucketing and indexed SchemaLevel matching", "[i
                 verify_level_parity(level);
             }
         }
-        verify_level_parity(DelimiterGroup::from_str_schema()[0]);
     }
 }
 
@@ -680,7 +663,7 @@ TEST_CASE("DelimiterGroup canonical PascalCase names, custom names, and validati
     constexpr auto army_idx = find_builtin_group_index(schema_tables::G_ARMY_SUMMARY_DESCRIPTION).value();
     constexpr auto linear_idx = find_builtin_group_index(schema_tables::G_LINEAR_CAMPAIGN).value();
 
-    SECTION("Built-in INI and STR schemas expose non-empty unique PascalCase names") {
+    SECTION("Built-in INI schemas expose non-empty unique PascalCase names") {
         CHECK(DelimiterGroup{}.name().empty());
         CHECK(DelimiterGroup::from_builtin(single_idx).name() == "SingleLevel");
         CHECK(DelimiterGroup::from_builtin(object_idx).name() == "Object");
@@ -688,7 +671,6 @@ TEST_CASE("DelimiterGroup canonical PascalCase names, custom names, and validati
         CHECK(DelimiterGroup::from_builtin(fx_list_idx).name() == "FXList");
         CHECK(DelimiterGroup::from_builtin(army_idx).name() == "ArmySummaryDescription");
         CHECK(DelimiterGroup::from_builtin(linear_idx).name() == "LinearCampaign");
-        CHECK(DelimiterGroup::from_str_schema().name() == "StrSchema");
 
         std::vector<std::string_view> seen;
         seen.reserve(DelimiterGroup::builtin_count());

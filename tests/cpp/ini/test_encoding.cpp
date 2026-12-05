@@ -20,21 +20,16 @@ namespace fs = std::filesystem;
 TEST_CASE("UTF-8 BOM stripping, Windows-1252 fallback, and binary span constructor", "[ini][encoding]") {
     TempDirFixture temp;
 
-    SECTION("Strips UTF-8 BOM in .ini, .inc, and .str files from memory and disk") {
+    SECTION("Strips UTF-8 BOM in .ini and .inc files from memory and disk") {
         const std::string bom_ini = "\xEF\xBB\xBFWeapon GondorSword\n    Damage = 40\nEnd\n";
         const fs::path ini_path = temp.write_file("bom_weapon.ini", bom_ini);
 
         ConstructFile cf_disk{ ini_path.string(), true };
         REQUIRE(cf_disk.size() == 1);
-        CHECK(std::get<ConstructLevel>(std::get<AstNode>(cf_disk[0]))._class == "Weapon");
+        CHECK(std::get<ConstructLevel>(cf_disk[0])._class == "Weapon");
 
         ConstructFile cf_mem{ "bom_mem.ini", true, bom_ini };
         REQUIRE(cf_mem.size() == 1);
-
-        const std::string bom_str = "\xEF\xBB\xBFOBJECT:GondorSword\n    \"Sword\"\nEnd\n";
-        const StrDocument str_doc = StrParser::parse_file("bom.str", true, bom_str);
-        REQUIRE(str_doc.entries.size() == 1);
-        CHECK(std::get<StrEntry>(str_doc.entries[0]).category == "OBJECT");
     }
 
     SECTION("ConstructFile std::span<const uint8_t> constructor handles valid UTF-8, Windows-1252, and empty buffers") {
@@ -53,15 +48,15 @@ TEST_CASE("UTF-8 BOM stripping, Windows-1252 fallback, and binary span construct
 
         // 2. Windows-1252 bytes: 0x80 (€, 3-byte UTF-8), 0x81 (C1 2-byte UTF-8),
         //    0x93/0x94 (“”, 3-byte UTF-8), 0xE9 (é, >= 0xA0 2-byte UTF-8)
-        const std::string cp1252_str =
-            "OBJECT:Hero\n"
-            "    \"\x93H\xE9ro\x94 \x80\x81\"\n"
+        const std::string cp1252_ini =
+            "Weapon HeroSword\n"
+            "    DisplayName = \"\x93H\xE9ro\x94 \x80\x81\"\n"
             "End\n";
         const std::span<const std::uint8_t> cp1252_span(
-            reinterpret_cast<const std::uint8_t*>(cp1252_str.data()),
-            cp1252_str.size()
+            reinterpret_cast<const std::uint8_t*>(cp1252_ini.data()),
+            cp1252_ini.size()
         );
-        ConstructFile cf_cp1252{ "cp1252.str", true, cp1252_span };
+        ConstructFile cf_cp1252{ "cp1252.ini", true, cp1252_span };
         REQUIRE(cf_cp1252.size() == 1);
         const std::string printed = cf_cp1252.print();
         CHECK(printed.find("\xE2\x80\x9C" "H\xC3\xA9ro" "\xE2\x80\x9D \xE2\x82\xAC\xC2\x81") != std::string::npos);
@@ -76,6 +71,7 @@ TEST_CASE("UTF-8 BOM stripping, Windows-1252 fallback, and binary span construct
         CHECK(cf_empty_named.errors.empty());
 
         CHECK_THROWS_AS(ConstructFile("unsupported.ext", true, empty_span), IniParseError);
+        CHECK_THROWS_AS(ConstructFile("moved.str", true, empty_span), IniParseError);
     }
 
     SECTION("UTF-8 validator rejects malformed, overlong, surrogate, and truncated sequences via CP1252 fallback") {

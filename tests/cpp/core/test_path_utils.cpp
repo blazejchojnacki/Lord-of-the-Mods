@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/core/test_path_utils.cpp
- * @brief Unit tests for lotm::core UTF-8 path conversion, glob matching, and NTFS security helpers.
+ * @brief Unit tests for lotm::core UTF-8 path conversion, glob matching, wildcard matching, and NTFS security helpers.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -8,8 +8,10 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+
 #include <core/path_utils.hpp>
 #include <core/string_utils.hpp>
+
 #include <filesystem>
 #include <string>
 
@@ -31,6 +33,11 @@ TEST_CASE("ASCII character classification, case conversion, trimming, and compar
         STATIC_REQUIRE(is_ascii_alpha('z'));
         STATIC_REQUIRE_FALSE(is_ascii_alpha('0'));
         STATIC_REQUIRE_FALSE(is_ascii_alpha('_'));
+
+        STATIC_REQUIRE(is_ascii_digit('0'));
+        STATIC_REQUIRE(is_ascii_digit('9'));
+        STATIC_REQUIRE_FALSE(is_ascii_digit('a'));
+        STATIC_REQUIRE_FALSE(is_ascii_digit('_'));
 
         STATIC_REQUIRE(to_lower_ascii_char('A') == 'a');
         STATIC_REQUIRE(to_lower_ascii_char('Z') == 'z');
@@ -55,11 +62,20 @@ TEST_CASE("ASCII character classification, case conversion, trimming, and compar
         STATIC_REQUIRE(ends_with_ci("lotr.str", ".STR"));
         STATIC_REQUIRE_FALSE(ends_with_ci(".in", ".ini"));
         STATIC_REQUIRE_FALSE(ends_with_ci("weapon.inc", ".ini"));
+
+        STATIC_REQUIRE(matches_wildcard_ci("ModuleTag_01", "moduletag_*"));
+        STATIC_REQUIRE(matches_wildcard_ci("ModuleTag_01", "ModuleTag_??"));
+        STATIC_REQUIRE(matches_wildcard_ci("GondorHero", "*hero**"));
+        STATIC_REQUIRE(matches_wildcard_ci("", "*"));
+        STATIC_REQUIRE_FALSE(matches_wildcard_ci("ModuleTag_01", "ModuleTag_?"));
+        STATIC_REQUIRE_FALSE(matches_wildcard_ci("Gondor/Hero", "Gondor\\Hero"));
     }
 
-    SECTION("Runtime to_lower_ascii string conversion") {
+    SECTION("Runtime to_lower_ascii and matches_wildcard_ci checks") {
         REQUIRE(to_lower_ascii("Data\\INI\\Weapon_01.INI") == "data\\ini\\weapon_01.ini");
         REQUIRE(to_lower_ascii("") == "");
+        REQUIRE(matches_wildcard_ci("W3DScriptedModelDraw", "w3d*draw"));
+        REQUIRE_FALSE(matches_wildcard_ci("W3DScriptedModelDraw", "w3d*body"));
     }
 }
 

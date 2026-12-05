@@ -12,7 +12,7 @@
 
 using namespace lotm::ini;
 
-TEST_CASE("Iterative serialization covers all AST and STR node variations", "[ini][serializer]") {
+TEST_CASE("Iterative serialization covers all INI/INC AST node variations", "[ini][serializer]") {
     SECTION("ConstructLevel, ScriptNode, IncludeNode, DefineNode, StatementNode, and CommentNode serialization") {
         ConstructLevel root_block{ "Object", "GondorTower", "", "; line 1\n  ; line 2", "; root hdr", "End", "; root end" };
         root_block.append(CommentNode{ "; inner standalone" });
@@ -59,31 +59,6 @@ TEST_CASE("Iterative serialization covers all AST and STR node variations", "[in
 
         const ScriptNode standalone_scr{ "BeginScript", "", "", "", "", "",{ "x = 1" } };
         CHECK(standalone_scr.print(1, ".ini") == "    BeginScript\n        x = 1\n");
-    }
-
-    SECTION("StrEntry and StrDocument serialization") {
-        StrEntry e1{ "OBJECT", "GondorArcher", "; lead cmt", "; hdr cmt", "End", "; end cmt",{
-            CommentNode{ "; inside str" },
-            StatementNode{ "\"Gondor Archer\"", "; text cmt" }
-        } };
-        CHECK(e1.print() ==
-            "; lead cmt\n"
-            "OBJECT:GondorArcher ; hdr cmt\n"
-            "    ; inside str\n"
-            "    \"Gondor Archer\" ; text cmt\n"
-            "End ; end cmt\n"
-        );
-
-        StrEntry e2_unclosed{ "GUI", "", "", "", "", "",{
-            StatementNode{ "\"No Identifier\"", "" }
-        } };
-        CHECK(e2_unclosed.print() ==
-            "GUI\n"
-            "    \"No Identifier\"\n"
-        );
-
-        StrDocument doc{ "test.str",{ e1, CommentNode{ "; doc cmt" } },{} };
-        CHECK(doc.print() == e1.print() + "\n; doc cmt\n\n");
     }
 }
 
@@ -197,28 +172,5 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
             "\tEndScript ; scr end\n"
             "End ; root end\n\n";
         CHECK(formatted == expected);
-    }
-
-    SECTION("FormatOptions applies to StrEntry and StrDocument including blank line coalescing") {
-        StrEntry e1{ "OBJECT", "GondorSword", "// lead", "// hdr", "END", "// end",{
-            CommentNode{ "//   inner" },
-            StatementNode{ "\"Sword\"", "// text" }
-        } };
-        StrDocument doc{ "test.str",{ e1, CommentNode{ "// tail" } },{} };
-
-        FormatOptions opts;
-        opts.normalize_end_tokens = true;
-        opts.normalize_header_spacing = true;
-        opts.normalize_comments = true;
-        opts.coalesce_blank_lines = true;
-
-        const std::string expected =
-            "; lead\n"
-            "OBJECT:GondorSword ; hdr\n"
-            "    ; inner\n"
-            "    \"Sword\" ; text\n"
-            "End ; end\n\n"
-            "; tail\n\n";
-        CHECK(doc.print(opts) == expected);
     }
 }

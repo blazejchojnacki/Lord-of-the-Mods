@@ -49,16 +49,16 @@ TEST_CASE("AST types, node operations, and SerializableNodeRef conversions", "[i
     }
 
     SECTION("IncludeNode::clean_path normalizes slashes and strips quotes/whitespace") {
-        const IncludeNode empty_inc{ "   	 \"\" '' 	 " };
+        const IncludeNode empty_inc{ "   \t \"\" '' \t " };
         CHECK(empty_inc.clean_path().empty());
 
-        const IncludeNode win_inc{ " 	 \"..\\data\\ini\\includes\\weapon.inc\"  " };
+        const IncludeNode win_inc{ " \t \"..\\data\\ini\\includes\\weapon.inc\"  " };
         CHECK(win_inc.clean_path() == "../data/ini/includes/weapon.inc");
 
         const IncludeNode single_quote_inc{ "'sub\\path\\macros.inc'" };
         CHECK(single_quote_inc.clean_path() == "sub/path/macros.inc");
 
-        CHECK(win_inc == IncludeNode{ " 	 \"..\\data\\ini\\includes\\weapon.inc\"  " });
+        CHECK(win_inc == IncludeNode{ " \t \"..\\data\\ini\\includes\\weapon.inc\"  " });
     }
 
     SECTION("ConstructLevel constructors, rule-of-five, iterators, and indexing") {
@@ -110,51 +110,6 @@ TEST_CASE("AST types, node operations, and SerializableNodeRef conversions", "[i
         CHECK(move_assigned == lvl);
     }
 
-    SECTION("StrEntry and StrDocument container protocols and equality") {
-        StrEntry entry{ "OBJECT", "GondorSoldier" };
-        CHECK(entry.empty());
-        CHECK(entry.size() == 0);
-
-        entry.append(CommentNode{ "; localized cmt" });
-        entry.append(StatementNode{ "\"Gondor Soldier\"", "" });
-        REQUIRE(entry.size() == 2);
-        CHECK_FALSE(entry.empty());
-
-        entry[1] = StatementNode{ "\"Gondor Infantry\"", "; updated" };
-        const StrEntry& const_entry = entry;
-        CHECK(std::get<StatementNode>(const_entry[1]).text == "\"Gondor Infantry\"");
-
-        std::size_t entry_iter_count = 0;
-        for (auto it = entry.begin(); it != entry.end(); ++it) { ++entry_iter_count; }
-        for (auto it = const_entry.begin(); it != const_entry.end(); ++it) { ++entry_iter_count; }
-        for (auto it = const_entry.cbegin(); it != const_entry.cend(); ++it) { ++entry_iter_count; }
-        CHECK(entry_iter_count == 6);
-
-        StrDocument doc{ "lotr.str" };
-        CHECK(doc.empty());
-        CHECK(doc.size() == 0);
-
-        doc.append(CommentNode{ "; doc header" });
-        doc.append(entry);
-        REQUIRE(doc.size() == 2);
-        CHECK_FALSE(doc.empty());
-
-        doc[0] = CommentNode{ "; updated doc header" };
-        const StrDocument& const_doc = doc;
-        CHECK(std::get<CommentNode>(const_doc[0]).text == "; updated doc header");
-
-        std::size_t doc_iter_count = 0;
-        for (auto it = doc.begin(); it != doc.end(); ++it) { ++doc_iter_count; }
-        for (auto it = const_doc.begin(); it != const_doc.end(); ++it) { ++doc_iter_count; }
-        for (auto it = const_doc.cbegin(); it != const_doc.cend(); ++it) { ++doc_iter_count; }
-        CHECK(doc_iter_count == 6);
-
-        StrDocument doc_copy = doc;
-        CHECK(doc_copy == doc);
-        doc_copy.name = "other.str";
-        CHECK_FALSE(doc_copy == doc);
-    }
-
     SECTION("to_serializable_ref conversion overloads") {
         const AstNode ast_cmt = CommentNode{ "; c" };
         const AstNode ast_stmt = StatementNode{ "x = 1" };
@@ -169,24 +124,6 @@ TEST_CASE("AST types, node operations, and SerializableNodeRef conversions", "[i
         CHECK(std::holds_alternative<const DefineNode*>(to_serializable_ref(ast_def)));
         CHECK(std::holds_alternative<const ScriptNode*>(to_serializable_ref(ast_scr)));
         CHECK(std::holds_alternative<const ConstructLevel*>(to_serializable_ref(ast_lvl)));
-
-        const StrChildNode str_child_cmt = CommentNode{ "; sc" };
-        const StrChildNode str_child_stmt = StatementNode{ "\"Localized\"" };
-        CHECK(std::holds_alternative<const CommentNode*>(to_serializable_ref(str_child_cmt)));
-        CHECK(std::holds_alternative<const StatementNode*>(to_serializable_ref(str_child_stmt)));
-
-        const StrDocEntry doc_entry_str = StrEntry{ "OBJECT", "GondorFighter" };
-        const StrDocEntry doc_entry_cmt = CommentNode{ "; dc" };
-        const StrDocEntry doc_entry_stmt = StatementNode{ "orphan" };
-        CHECK(std::holds_alternative<const StrEntry*>(to_serializable_ref(doc_entry_str)));
-        CHECK(std::holds_alternative<const CommentNode*>(to_serializable_ref(doc_entry_cmt)));
-        CHECK(std::holds_alternative<const StatementNode*>(to_serializable_ref(doc_entry_stmt)));
-
-        const RootItem root_ast = ast_stmt;
-        const RootItem root_str = StrEntry{ "GUI", "Start" };
-        CHECK(std::holds_alternative<const StatementNode*>(to_serializable_ref(root_ast)));
-        CHECK(std::holds_alternative<const StatementNode*>(to_serializable_ref(root_ast)));
-        CHECK(std::holds_alternative<const StrEntry*>(to_serializable_ref(root_str)));
     }
 }
 
@@ -393,177 +330,4 @@ TEST_CASE("AST queries support zero-allocation class/identifier matching and con
     CHECK(const_hero->find_all("AnimationState", std::nullopt, std::nullopt, true).size() == 2);
     CHECK(const_hero->find_all("Draw").size() == 1);
     CHECK(const_hero->find_all("Missing").empty());
-}
-
-TEST_CASE("StrEntry and StrDocument fluent query, mutation, quoting, and validation", "[ini][str][query]") {
-    const std::string sample_str =
-        "; Top-level document comment\n"
-        "\n"
-        "; Lead comment\n"
-        "OBJECT:GondorHero ; header cmt\n"
-        "    ; inner comment\n"
-        "    \"Initial \\\"Aragorn\\\"\\nLine 2\" ; inline cmt\n"
-        "End\n"
-        "OBJECT:GondorHero\n"
-        "    \"Overridden Aragorn\" ; override cmt\n"
-        "End\n"
-        "OBJECT:GondorArcher\n"
-        "    \"Gondor Archer\"\n"
-        "End\n"
-        "GUI:StartLabel\n"
-        "    \"Start Label\"\n"
-        "End\n"
-        "GUI:EmptyEntry\n"
-        "    ; comment only, no text statement\n"
-        "End\n";
-
-    StrDocument doc = StrParser::parse_file("lotr.str", true, sample_str);
-
-    SECTION("StrEntry get_text and set_text handle quoting, escaping, multi-statement override, and empty entries") {
-        StrEntry raw_entry{ "OBJECT", "RawSample" };
-        CHECK_FALSE(raw_entry.get_text().has_value());
-
-        raw_entry.append(CommentNode{ "; only comment" });
-        CHECK_FALSE(raw_entry.get_text().has_value());
-
-        raw_entry.append(StatementNode{ "UnquotedRaw", "" });
-        CHECK(raw_entry.get_text() == "UnquotedRaw");
-
-        raw_entry.append(StatementNode{ "\"First\"", "" });
-        raw_entry.append(StatementNode{ "\"Second \\\"Quoted\\\"\"", "; keep inline" });
-        CHECK(raw_entry.get_text() == "Second \"Quoted\"");
-
-        raw_entry.set_text("Updated \"King\"\\nElessar");
-        CHECK(raw_entry.get_text() == "Updated \"King\"\\nElessar");
-        CHECK(std::get<StatementNode>(raw_entry[3]).text == "\"Updated \\\"King\\\"\\nElessar\"");
-        CHECK(std::get<StatementNode>(raw_entry[3]).comment == "; keep inline");
-
-        // Appending when entry has no statement nodes
-        StrEntry comment_only{ "GUI", "Title" };
-        comment_only.append(CommentNode{ "; header note" });
-        comment_only.set_text("");
-        CHECK(comment_only.get_text() == "");
-        REQUIRE(comment_only.size() == 2);
-        CHECK(std::get<StatementNode>(comment_only[1]).text == "\"\"");
-
-        CHECK_THROWS_AS(raw_entry.set_text("Line1\nLine2"), std::invalid_argument);
-        CHECK_THROWS_AS(raw_entry.set_text("Line1\rLine2"), std::invalid_argument);
-    }
-
-    SECTION("StrDocument find_entry and find_all support combined keys, split args, category queries, and const overloads") {
-        const StrDocument& const_doc = doc;
-
-        const StrEntry* by_key = const_doc.find_entry("object:gondorhero");
-        REQUIRE(by_key != nullptr);
-        CHECK(by_key->get_text() == "Initial \"Aragorn\"\\nLine 2");
-
-        StrEntry* by_split = doc.find_entry("OBJECT", "  gondorarcher  ");
-        REQUIRE(by_split != nullptr);
-        CHECK(by_split->get_text() == "Gondor Archer");
-        CHECK(const_doc.find_entry("OBJECT", "GondorArcher") == by_split);
-
-        const StrEntry* by_category = const_doc.find_entry("GUI");
-        REQUIRE(by_category != nullptr);
-        CHECK(by_category->identifier == "StartLabel");
-        CHECK(const_doc.find_entry("GUI:") == nullptr);
-
-        CHECK(const_doc.find_entry("") == nullptr);
-        CHECK(const_doc.find_entry("   ") == nullptr);
-        CHECK(const_doc.find_entry(":GondorHero") == nullptr);
-        CHECK(const_doc.find_entry("   ", "GondorHero") == nullptr);
-        CHECK(const_doc.find_entry("OBJECT:Missing") == nullptr);
-        CHECK(doc.find_entry("UNKNOWN:Key") == nullptr);
-
-        const auto const_all_obj = const_doc.find_all("OBJECT");
-        const auto mut_all_obj = doc.find_all("OBJECT");
-        REQUIRE(const_all_obj.size() == 3);
-        REQUIRE(mut_all_obj.size() == 3);
-        CHECK(const_all_obj[0] == mut_all_obj[0]);
-
-        CHECK(const_doc.find_all("OBJECT:GondorHero").size() == 2);
-        CHECK(doc.find_all("OBJECT", "GondorHero").size() == 2);
-        CHECK(const_doc.find_all("   ").empty());
-        CHECK(const_doc.find_all(":Missing").empty());
-    }
-
-    SECTION("StrDocument get_text and set_text follow SAGE last-wins precedence, preserve comments, and validate inputs") {
-        CHECK(doc.get_text("object:gondorhero") == "Overridden Aragorn");
-        CHECK(doc.get_text("OBJECT:GondorArcher") == "Gondor Archer");
-        CHECK(doc.get_text("GUI:StartLabel") == "Start Label");
-        CHECK_FALSE(doc.get_text("GUI").has_value());
-        CHECK_FALSE(doc.get_text("GUI:").has_value());
-        CHECK_FALSE(doc.get_text("GUI:EmptyEntry").has_value());
-        CHECK_FALSE(doc.get_text("OBJECT").has_value());
-        CHECK_FALSE(doc.get_text("OBJECT:Missing").has_value());
-        CHECK_FALSE(doc.get_text("   ").has_value());
-
-        // In-place update modifies only the last duplicate and preserves its inline comment
-        doc.set_text("OBJECT:GondorHero", "King \"Aragorn\"");
-        CHECK(doc.get_text("OBJECT:GondorHero") == "King \"Aragorn\"");
-        const auto dups = doc.find_all("OBJECT:GondorHero");
-        REQUIRE(dups.size() == 2);
-        CHECK(dups[0]->get_text() == "Initial \"Aragorn\"\\nLine 2");
-        CHECK(dups[1]->get_text() == "King \"Aragorn\"");
-        CHECK(std::get<StatementNode>((*dups[1])[0]).comment == "; override cmt");
-
-        // Updating an existing comment-only entry appends a StatementNode without removing its comment
-        doc.set_text("GUI:EmptyEntry", "Now Filled");
-        CHECK(doc.get_text("GUI:EmptyEntry") == "Now Filled");
-        const StrEntry* filled_entry = doc.find_entry("GUI:EmptyEntry");
-        REQUIRE(filled_entry != nullptr);
-        REQUIRE(filled_entry->size() == 2);
-        CHECK(std::holds_alternative<CommentNode>((*filled_entry)[0]));
-
-        // Appending brand-new entries (including long localized descriptions >512 bytes)
-        const std::string long_desc(1024, 'L');
-        doc.set_text("TOOLTIP:LongDescription", long_desc);
-        CHECK(doc.get_text("TOOLTIP:LongDescription") == long_desc);
-
-        doc.set_text("CREDITS:EndCredits", "End Credits");
-        CHECK(doc.get_text("CREDITS:EndCredits") == "End Credits");
-        const StrEntry* credits = doc.find_entry("CREDITS:EndCredits");
-        REQUIRE(credits != nullptr);
-        CHECK(credits->identifier == "EndCredits");
-
-        // Validation guards on bare keys, category, identifier, text newlines, and 32-bit SAGE bounds
-        CHECK_THROWS_AS(doc.set_text("", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("   ", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text(":NoCategory", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("CREDITS", "End Credits"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("CREDITS:", "End Credits"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("CREDITS:   ", "End Credits"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("Bad Category:Id", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("Bad=Category:Id", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("Bad\nCat:Id", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("OBJECT:Bad\nId", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("OBJECT:Bad\rId", "Text"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("OBJECT:GoodId", "Line1\nLine2"), std::invalid_argument);
-        CHECK_THROWS_AS(doc.set_text("OBJECT:GoodId", "Line1\rLine2"), std::invalid_argument);
-
-        const std::string overlong_cat(SAGE_MAX_BLOCK_NAME_LEN + 1, 'C');
-        const std::string overlong_ident(SAGE_MAX_IDENTIFIER_LEN + 1, 'I');
-        CHECK_THROWS_AS(doc.set_text(overlong_cat + ":GoodId", "Text"), IniParseError);
-        CHECK_THROWS_AS(doc.set_text("OBJECT:" + overlong_ident, "Text"), IniParseError);
-    }
-
-    SECTION("StrDocument remove_entry removes first or all matches while preserving comments") {
-        CHECK_FALSE(doc.remove_entry(""));
-        CHECK_FALSE(doc.remove_entry("   ", std::nullopt, true));
-        CHECK_FALSE(doc.remove_entry("OBJECT:Missing"));
-        CHECK_FALSE(doc.remove_entry("OBJECT:Missing", std::nullopt, true));
-
-        // Remove first duplicate only
-        CHECK(doc.remove_entry("OBJECT:GondorHero", std::nullopt, false));
-        CHECK(doc.find_all("OBJECT:GondorHero").size() == 1);
-        CHECK(doc.get_text("OBJECT:GondorHero") == "Overridden Aragorn");
-
-        // Remove all remaining entries in category OBJECT
-        CHECK(doc.remove_entry("OBJECT", std::nullopt, true));
-        CHECK(doc.find_all("OBJECT").empty());
-
-        // Remove single split entry and verify leading CommentNode remains intact
-        CHECK(doc.remove_entry("GUI", "EmptyEntry", false));
-        CHECK(doc.find_entry("GUI", "EmptyEntry") == nullptr);
-        CHECK(std::holds_alternative<CommentNode>(doc[0]));
-    }
 }
