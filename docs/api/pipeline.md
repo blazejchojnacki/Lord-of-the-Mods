@@ -1,9 +1,9 @@
 # Lord-of-the-Mods
 # `lotm.pipeline` — Zero-Copy Archive-to-AST Pipeline API
 
-[← Back to Python API Reference](../python-api.md) | [`lotm.big`](big.md) | [`lotm.ini`](ini.md) | [`lotm.workspace`](workspace.md)
+[← Back to Python API Reference](../python-api.md) | [`lotm.big`](big.md) | [`lotm.ini`](ini.md) | [`lotm.strings`](strings.md) | [`lotm.workspace`](workspace.md)
 
-The `lotm.pipeline` package bridges `lotm.big` and `lotm.ini` so `.ini`, `.inc`, and `.str` entries can be parsed zero-copy from a `BigArchive` or `BigOverlay`, mutated or formatted in AST form, and repacked into memory, disk, or standalone delta patch `.big` archives.
+The `lotm.pipeline` package bridges `lotm.big`, `lotm.ini`, and `lotm.strings` so `.ini`, `.inc`, and `.str` entries can be parsed zero-copy from a `BigArchive` or `BigOverlay`, mutated or formatted in AST form, and repacked into memory, disk, or standalone delta patch `.big` archives.
 
 ## Public Exports & Type Aliases
 
@@ -49,12 +49,12 @@ class ArchiveEditor:
 
 ### Opening & Mutating ASTs
 * **`open_ini(entry_name: str, *, strict: bool = False) -> ConstructFile`**: Parses a `.ini` or `.inc` entry zero-copy into a cached `ConstructFile` AST. Repeated calls for the same case-insensitive path return the same live AST instance. If raw bytes were previously staged via `put_bytes()`, parses those staged bytes instead of the base archive.
-* **`open_str(entry_name: str, *, strict: bool = False) -> StrDocument`**: Parses a `.str` localization entry zero-copy into a cached `StrDocument` AST with the same caching and staged-override semantics.
+* **`open_str(entry_name: str, *, strict: bool = False) -> StrDocument`**: Parses a `.str` localization entry zero-copy via `lotm.strings` into a cached `StrDocument` AST with the same caching and staged-override semantics.
 * **`edit_ini(entry_name: str, mutator: Callable[[ConstructFile], None], *, strict: bool = False, format_options: FormatOptions | None = None) -> ConstructFile`**: Opens (or retrieves) the cached `ConstructFile`, invokes `mutator(doc)` in-place, and records optional `FormatOptions` for serialization.
-* **`edit_str(entry_name: str, mutator: Callable[[StrDocument], None], *, strict: bool = False, format_options: FormatOptions | None = None) -> StrDocument`**: Opens (or retrieves) the cached `StrDocument`, invokes `mutator(doc)` in-place, and records optional `FormatOptions`.
+* **`edit_str(entry_name: str, mutator: Callable[[StrDocument], None], *, strict: bool = False, format_options: StrFormatOptions | None = None) -> StrDocument`**: Opens (or retrieves) the cached `StrDocument`, invokes `mutator(doc)` in-place, and records optional `StrFormatOptions`.
 
 ### Batch Formatting, Stages & Raw Overrides
-* **`format_entries(filter_pattern: str = "*", *, strict: bool = False, options: FormatOptions | None = None) -> list[str]`**: Loads and applies `FormatOptions` to all active (non-removed) `.ini`, `.inc`, and `.str` entries matching `filter_pattern` (including newly staged additions). Returns canonical formatted entry names.
+* **`format_entries(filter_pattern: str = "*", *, strict: bool = False, options: FormatOptions | None = None, str_options: StrFormatOptions | None = None) -> list[str]`**: Loads and applies `FormatOptions` (for `.ini`/`.inc`) and `StrFormatOptions` (for `.str`, projecting shared fields from `options` when `str_options` is `None`) to all active entries matching `filter_pattern`. Returns canonical formatted entry names.
 * **`apply_stage(stage: EntryStage, *, filter_pattern: str = "*", strict: bool = False) -> list[str]`**: Applies a pluggable `EntryStage` to all active entries matching both `filter_pattern` and `stage.matches(entry_name)`, composing cleanly on top of previously staged AST or raw edits. Returns canonical transformed entry names.
 * **`put_bytes(entry_name: str, data: Buffer) -> None`**: Stages a raw binary or text payload, replacing an existing entry or adding a new one (raises `ValueError` if `entry_name` is empty).
 * **`remove(entry_name: str) -> bool`**: Marks `entry_name` as removed from full-archive outputs. Returns `True` if the entry existed and was active prior to removal.
@@ -66,8 +66,8 @@ class ArchiveEditor:
 * **`save_patch(output_file, progress_callback=None) -> TransformResult`**: Writes a standalone BIG4 delta patch atomically to `output_file`.
 
 ```python
-from lotm.ini import FormatOptions
 from lotm.pipeline import ArchiveEditor
+from lotm.strings import StrFormatOptions
 
 with ArchiveEditor("01_ini.big") as editor:
     doc = editor.open_ini("data/ini/weapon.ini", strict=True)
@@ -78,7 +78,7 @@ with ArchiveEditor("01_ini.big") as editor:
     editor.edit_str(
         "lang/lotr.str",
         lambda str_doc: str_doc.set_text("OBJECT:GondorSword", "Forged Gondor Sword"),
-        format_options=FormatOptions(normalize_end_tokens=True),
+        format_options=StrFormatOptions(normalize_end_tokens=True),
     )
     editor.put_bytes("data/ini/new_spell.ini", b"SpecialPower SpellTest\nEnd\n")
     editor.remove("data/ini/deprecated.inc")
@@ -103,9 +103,9 @@ class EntryStage(Protocol):
 ### Built-In Stages
 All built-in stages are frozen dataclasses implementing `EntryStage`:
 
-* **`IniAstStage(mutator, extensions=(".ini", ".inc"), format_options=None)`**: Parses matching `.ini`/`.inc` payloads zero-copy into a `ConstructFile`, invokes `mutator(doc)`, and serializes to UTF-8 `bytes` with optional `format_options`.
-* **`StrAstStage(mutator, format_options=None)`**: Parses matching `.str` payloads zero-copy into a `StrDocument`, invokes `mutator(doc)`, and serializes to UTF-8 `bytes` with optional `format_options`.
-* **`FormatConfigStage(options=None, extensions=(".ini", ".inc", ".str"))`**: Parses matching `.ini`, `.inc`, or `.str` payloads zero-copy and serializes them with `options` (defaulting to `FormatOptions()`) into UTF-8 `bytes`.
+* **`IniAstStage(mutator, extensions=(".ini", ".inc"), format_options=None)`**: Parses matching `.ini`/`.inc` payloads zero-copy into a `ConstructFile`, invokes `mutator(doc)`, and serializes to UTF-8 `bytes` with optional `FormatOptions`.
+* **`StrAstStage(mutator, format_options=None)`**: Parses matching `.str` payloads zero-copy into a `StrDocument`, invokes `mutator(doc)`, and serializes to UTF-8 `bytes` with optional `StrFormatOptions`.
+* **`FormatConfigStage(options=None, str_options=None, extensions=(".ini", ".inc", ".str"))`**: Parses matching `.ini`, `.inc`, or `.str` payloads zero-copy and serializes them with `options` / `str_options` into UTF-8 `bytes`.
 
 ---
 
@@ -121,6 +121,7 @@ def transform_archive(
     stages: Sequence[EntryStage] | None = None,
     filter_pattern: str | None = None,
     format_options: FormatOptions | None = None,
+    str_format_options: StrFormatOptions | None = None,
     strict: bool = False,
     patch_only: bool = False,
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
@@ -129,7 +130,7 @@ def transform_archive(
 
 Executes an archive-to-AST transformation pipeline in a single call:
 1. Applies any per-entry `transforms` (`{entry_name: mutator_fn}`) via `edit_ini()`.
-2. Applies `stages` in order (scoped by `filter_pattern or "*"`). If `stages` is omitted and `filter_pattern` or `format_options` (without `transforms`) is provided, runs `format_entries()`.
+2. Applies `stages` in order (scoped by `filter_pattern or "*"`). If `stages` is omitted and `filter_pattern`, `format_options`, or `str_format_options` (without `transforms`) is provided, runs `format_entries()`.
 3. Writes atomically to `output_file` when provided, or returns serialized bytes in `TransformResult.output_bytes` when `output_file` is `None`.
 
 ```python

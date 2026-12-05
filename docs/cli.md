@@ -1,7 +1,7 @@
 # Lord-of-the-Mods
 # Command-Line Interface (CLI)
 
-`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, as well as scan, format, and inspect SAGE `.ini`, `.inc`, and `.str` configuration files.
+`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, scan, format, and inspect SAGE `.ini` and `.inc` configuration files, and check, fix, and inspect SAGE `.str` localization files.
 
 ## 1. Quick Reference
 
@@ -11,9 +11,12 @@
 | `lotm big unpack <archive> [-o <out_dir>] [-f <pattern>] [--safe]` | Extract an archive into a target directory |
 | `lotm big diff <base.big> <target.big> [-o <patch.big>]` | Compare two archives and generate a delta patch |
 | `lotm big overlay <archive1> <archive2> ...` | Emulate SAGE load-order and preview virtual file tree |
-| `lotm ini scan <target> [-o <report>] [--strict] [--show-warnings] [--warn-as-error]` | Scan `.ini`, `.inc`, and `.str` files for structural errors and style warnings |
-| `lotm ini format <file> [-o <out>] [--strict] [flags]` | Format a configuration file with normalized indentation and optional style rules |
+| `lotm ini scan <target> [-o <report>] [--strict] [--show-warnings] [--warn-as-error]` | Scan `.ini` and `.inc` files for structural errors and style warnings |
+| `lotm ini format <file> [-o <out>] [--strict] [flags]` | Format a `.ini` or `.inc` file with normalized indentation and optional style rules |
 | `lotm ini inspect <file> [--strict] [--show-warnings] [--warn-as-error]` | Display detected schemas, AST block breakdown, macro counts, and diagnostics |
+| `lotm strings check <target> [--syntax] [--format] [--diff] [-o <report>] [flags]` | Read-only syntax and formatting check for `.str` files or directories |
+| `lotm strings fix <target> [-o <out>] [--strict] [--dry-run] [--diff] [flags]` | Format one or more `.str` files in-place or to a destination path |
+| `lotm strings inspect <file> [--strict]` | Display `.str` entry counts, category breakdown, and structural errors |
 | `python -m lotm ...` | Fallback umbrella module execution |
 | `lotm-big ...` | Domain alias shortcut for BIG operations |
 
@@ -85,14 +88,14 @@ lotm big overlay "03_mod.big" "01_patch.big" -f "*.dds"
 
 ## 6. Scanning Configuration Files (`lotm ini scan`)
 
-Scans a single `.ini`, `.inc`, or `.str` file—or recursively scans an entire directory tree—for delimiter mismatches, negative nesting levels, unclosed blocks at EOF, and orphaned `.str` statements.
+Scans a single `.ini` or `.inc` file—or recursively scans an entire directory tree—for delimiter mismatches, negative nesting levels, and unclosed blocks at EOF.
 
 ```cmd
 lotm ini scan "mod_workspace/data/ini" -o "scan_report.txt" --strict
 ```
 
 **Options:**
-* `target`: Path to a `.ini`, `.inc`, or `.str` file, or a directory to scan recursively (Positional, Required).
+* `target`: Path to a `.ini` or `.inc` file, or a directory to scan recursively (Positional, Required).
 * `-o`, `--output`: Optional destination file path to save the diagnostic scan report.
 * `--strict`: Exit with a non-zero error code (`1`) if any structural or delimiter errors are detected.
 * `--show-warnings`: Include style warnings (such as missing `=` delimiters) in the scan report.
@@ -102,14 +105,14 @@ lotm ini scan "mod_workspace/data/ini" -o "scan_report.txt" --strict
 
 ## 7. Formatting Configuration Files (`lotm ini format`)
 
-Parses a SAGE `.ini`, `.inc`, or `.str` file into its AST representation and serializes it back with normalized 4-space block indentation while preserving all inline comments, standalone comments, `#define` macros, and `#include` directives. Optional style flags allow normalizing delimiters, closing tokens, headers, statement spacing, comments, and blank lines.
+Parses a SAGE `.ini` or `.inc` file into its AST representation and serializes it back with normalized 4-space block indentation while preserving all inline comments, standalone comments, `#define` macros, and `#include` directives. Optional style flags allow normalizing delimiters, closing tokens, headers, statement spacing, comments, and blank lines.
 
 ```cmd
 lotm ini format "mod_workspace/data/ini/weapon.ini" -o "weapon_formatted.ini" --strict --canonical
 ```
 
 **Options:**
-* `file`: Path to the source `.ini`, `.inc`, or `.str` file (Positional, Required).
+* `file`: Path to the source `.ini` or `.inc` file (Positional, Required).
 * `-o`, `--output`: Destination file path (Default: overwrites `file` in-place).
 * `--strict`: Abort formatting and exit with a non-zero status code if any structural errors exist in the input file.
 * `--enforce-equals`: Emit canonical `=` for delimiters that canonically expect `=`.
@@ -124,14 +127,70 @@ lotm ini format "mod_workspace/data/ini/weapon.ini" -o "weapon_formatted.ini" --
 
 ## 8. Inspecting Configuration Files (`lotm ini inspect`)
 
-Parses a configuration or localization file and prints a structural summary report detailing the recognized starting nesting level, detected PascalCase schemas, `#define` count, `#include` count, top-level block frequency breakdown, and any non-strict errors or style warnings.
+Parses a `.ini` or `.inc` configuration file and prints a structural summary report detailing the recognized starting nesting level, detected PascalCase schemas, `#define` count, `#include` count, top-level block frequency breakdown, and any non-strict errors or style warnings.
 
 ```cmd
 lotm ini inspect "mod_workspace/data/ini/object/gondor/aragorn.ini" --show-warnings
 ```
 
 **Options:**
-* `file`: Path to the `.ini`, `.inc`, or `.str` file to inspect (Positional, Required).
+* `file`: Path to the `.ini` or `.inc` file to inspect (Positional, Required).
 * `--strict`: Fail with a non-zero status code if the file contains structural errors.
 * `--show-warnings`: Display style warnings detected while parsing the file.
 * `--warn-as-error`: Display style warnings and fail with a non-zero status code if any are present.
+
+---
+
+## 9. Checking Localization Files (`lotm strings check`)
+
+Runs a strictly read-only syntax and/or formatting check on a single `.str` file or directory tree. Exits with code `0` when all checked files are clean and code `1` when syntax errors or formatting changes are detected.
+
+```cmd
+lotm strings check "mod_workspace/lang" --syntax --format --canonical --diff
+```
+
+**Options:**
+* `target`: Path to a `.str` file or directory to check (Positional, Required).
+* `--no-recursive`: Only check `.str` files directly inside `target` when `target` is a directory.
+* `--syntax`: Check for structural and `<Category>:<Identifier>` header errors (enabled by default unless only format flags are passed).
+* `--format`: Check whether files match formatted output.
+* `--diff`: Print unified diffs for files that would be reformatted (implies `--format`).
+* `-o`, `--output`: Optional destination file path to write the check report atomically.
+* `--normalize-ends`: Normalize closing keywords (`END`, `end`) to `"End"`.
+* `--normalize-headers`: Collapse redundant whitespace in entry category and identifier headers.
+* `--normalize-comments`: Normalize comment prefixes (`//` or `;`) to canonical `; `.
+* `--coalesce-blank-lines`: Collapse runs of multiple consecutive blank lines into a single blank line.
+* `--canonical`: Enable all `.str` style normalization rules at once.
+
+---
+
+## 10. Formatting Localization Files (`lotm strings fix`)
+
+Formats a single `.str` file or directory tree atomically in-place (or to an explicit `-o` path for a single file).
+
+```cmd
+lotm strings fix "mod_workspace/lang" --canonical --dry-run --diff
+```
+
+**Options:**
+* `target`: Path to a `.str` file or directory to format (Positional, Required).
+* `--no-recursive`: Only fix `.str` files directly inside `target` when `target` is a directory.
+* `-o`, `--output`: Destination file path (only valid when fixing a single `.str` file).
+* `--strict`: Abort if any structural parse errors exist in an input file.
+* `--dry-run`: Preview how many files would change without modifying disk.
+* `--diff`: Print unified diffs for files that change.
+* `--normalize-ends`, `--normalize-headers`, `--normalize-comments`, `--coalesce-blank-lines`, `--canonical`: Style normalization toggles matching `lotm strings check`.
+
+---
+
+## 11. Inspecting Localization Files (`lotm strings inspect`)
+
+Parses a `.str` localization file and prints entry counts, a sorted category frequency breakdown, and any non-strict structural errors.
+
+```cmd
+lotm strings inspect "mod_workspace/lang/lotr.str" --strict
+```
+
+**Options:**
+* `file`: Path to the `.str` file to inspect (Positional, Required).
+* `--strict`: Fail with a non-zero status code if the file contains structural errors.
