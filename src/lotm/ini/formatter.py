@@ -10,11 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
-import tempfile
 from collections.abc import Buffer
-from pathlib import Path
 
 from lotm._core import ini as _ini
+from lotm._io import write_atomic_text
 
 ConstructFile = _ini.ConstructFile
 FormatOptions = _ini.FormatOptions
@@ -113,19 +112,5 @@ def format_ini(
     formatted = doc.print(effective_opts)
 
     if output_path is not None:
-        dest = Path(output_path)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{dest.name}.", suffix=".lotm_tmp", dir=str(dest.parent)
-        )
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-                handle.write(formatted)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_path, dest)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        write_atomic_text(output_path, formatted)
     return formatted

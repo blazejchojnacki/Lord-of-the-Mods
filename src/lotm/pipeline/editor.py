@@ -12,7 +12,6 @@ from __future__ import annotations
 import fnmatch
 import logging
 import os
-import tempfile
 from collections.abc import Buffer, Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import Self, TypeAlias
 
 from lotm._core import big as _big
+from lotm._io import write_atomic_bytes
 from lotm.big import pack_to_memory
 from lotm.big._paths import _normalize_entry_path, _to_big_path
 from lotm.ini import ConstructFile, FormatOptions, StrDocument, parse_ini, parse_str
@@ -65,32 +65,6 @@ def _matches_glob(entry_name: str, pattern: str | None) -> bool:
     return fnmatch.fnmatchcase(
         _normalize_entry_path(entry_name), _normalize_entry_path(pattern)
     )
-
-
-def _write_atomic_bytes(output_file: str | os.PathLike[str], data: bytes) -> Path:
-    """Write `data` atomically to `output_file` via a sibling temporary file."""
-    dest = Path(output_file)
-    if dest.exists() and dest.is_dir():
-        raise ValueError(f"Target output path cannot be a directory: {dest}")
-    if not dest.parent.is_dir():
-        raise FileNotFoundError(
-            f"Target output directory '{dest.parent}' does not exist."
-        )
-
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{dest.name}.", suffix=".lotm_tmp", dir=str(dest.parent)
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, dest)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return dest
 
 
 class ArchiveEditor:
@@ -419,7 +393,7 @@ class ArchiveEditor:
         """Write a standalone BIG4 patch containing modified and added entries atomically to disk."""
         _, modified, added, removed = self._collect_staged_payloads()
         patch_bytes = self.to_patch_memory(progress_callback=progress_callback)
-        dest = _write_atomic_bytes(output_file, patch_bytes)
+        dest = write_atomic_bytes(output_file, patch_bytes)
         logger.info(
             "Wrote pipeline delta patch to %s (%d bytes)",
             dest.resolve(),
@@ -469,7 +443,7 @@ class ArchiveEditor:
         """Write the full merged BIG4 archive atomically to `output_file`."""
         _, modified, added, removed = self._collect_staged_payloads()
         archive_bytes = self.to_memory(progress_callback=progress_callback)
-        dest = _write_atomic_bytes(output_file, archive_bytes)
+        dest = write_atomic_bytes(output_file, archive_bytes)
         logger.info(
             "Wrote transformed archive to %s (%d bytes)",
             dest.resolve(),
