@@ -33,6 +33,7 @@ Serialization and style normalization configuration for `.str` files (default va
 * **`normalize_header_spacing: bool = False`** — Collapse extra internal whitespace in entry category and identifier headers.
 * **`normalize_comments: bool = False`** — Normalize comment prefixes (`//` or `;`) to canonical `; `.
 * **`coalesce_blank_lines: bool = False`** — Collapse runs of multiple consecutive blank lines into a single blank line.
+* **`StrFormatOptions.canonical(*, indent: str = "    ") -> StrFormatOptions`** — Preset factory enabling all `.str` style normalization rules at once.
 
 ---
 
@@ -47,17 +48,18 @@ def parse_str(
     file_content: str | Buffer | None = None,
 ) -> StrDocument
 ```
-Parses a SAGE `.str` localization file into a flat `StrDocument` AST. When `file_content` is `None`, the file is memory-mapped from disk via Win32 `CreateFileMappingW`. Binary `Buffer` inputs (`bytes`, `bytearray`, `memoryview`) are ingested zero-copy with automatic UTF-8 BOM stripping and Windows-1252 fallback.
+Parses a SAGE `.str` localization file into a flat `StrDocument` AST. When `file_content` is `None`, the file is memory-mapped from disk via Win32 `CreateFileMappingW`. Binary `Buffer` inputs (`bytes`, `bytearray`, `memoryview`) are ingested zero-copy with automatic encoding detection (`utf-8`, `utf-8-sig`, `cp1252`, `utf-16-le`, `utf-16-be`) recorded on `StrDocument.source_encoding`.
 
 ```python
 from lotm.strings import parse_str
 
 doc = parse_str("lang/lotr.str", strict=True)
+print(doc.source_encoding)
 print(doc.get_text("OBJECT:GondorAragorn"))
 doc.set_text("CUSTOM_MOD:HeroTitle", "King Elessar")
 ```
 
-### `format_str(file_path, output_path=None, *, strict=False, file_content=None, options=None, ...) -> str`
+### `format_str(file_path, output_path=None, *, strict=False, file_content=None, options=None, encoding=None, ...) -> str`
 ```python
 def format_str(
     file_path: str | os.PathLike[str],
@@ -66,13 +68,14 @@ def format_str(
     strict: bool = False,
     file_content: str | Buffer | None = None,
     options: StrFormatOptions | None = None,
+    encoding: str | None = None,
     normalize_end_tokens: bool = False,
     normalize_header_spacing: bool = False,
     normalize_comments: bool = False,
     coalesce_blank_lines: bool = False,
 ) -> str
 ```
-Parses and serializes a `.str` file. Individual boolean flags are OR-merged onto `options` when both are provided. When `output_path` is specified, writes atomically via a temporary sibling file (`.lotm_tmp`), `os.fsync`, and `os.replace`.
+Parses and serializes a `.str` file. Individual boolean flags are OR-merged onto `options` when both are provided. When `output_path` is specified, writes atomically via a temporary sibling file (`.lotm_tmp`), `os.fsync`, and `os.replace`, preserving the detected `source_encoding` by default (or using `encoding` if provided) and emitting a `UserWarning` before falling back to UTF-8 if characters cannot be represented in the target legacy codec.
 
 ### `check_str_format(file_path, *, strict=False, file_content=None, options=None, ...) -> tuple[bool, str]`
 ```python
@@ -108,9 +111,11 @@ Type aliases exported by `lotm.strings`:
 * **`StrChildNode`**: `CommentNode | StatementNode`
 * **`StrDocEntry`**: `StrEntry | CommentNode | StatementNode`
 
-`StrDocument` and `StrEntry` implement `len()`, indexing (`node[i]`), item assignment (`node[i] = ...`), iteration (`for child in node:`), `.append(child)`, and `==`. Indexing and iteration return live internal references (`nb::rv_policy::reference_internal`) backed by `StableVector` storage so Python references stay valid across mutations and removals.
+`StrDocument` and `StrEntry` implement `len()`, indexing (`node[i]`), item assignment (`node[i] = ...`), item deletion (`del node[i]`), iteration (`for child in node:`), `.append(child)`, `.insert(index, child)`, `.pop(index=-1)`, `.move(from_index, to_index)`, `.clear()`, `.clone()`, and `==`. Indexing and iteration return live internal references (`nb::rv_policy::reference_internal`) backed by `StableVector` storage so Python references stay valid across mutations, positional inserts/moves, and removals.
 
-### `StrDocument` Query & Mutation Methods
+### `StrDocument` Attributes, Query & Mutation Methods
+* **`name: str`**, **`source_encoding: str`** (read-only detected codec name), **`entries: list[StrDocEntry]`**, **`errors: list[str]`**.
+* **`clone() -> StrDocument`**: Returns an independent deep copy of the document and all entries.
 * **`find_entry(category_or_key, identifier=None) -> StrEntry | None`**: Returns the unique matching `StrEntry` by `"CATEGORY:Identifier"` key or split `(category, identifier)` arguments, supporting case-insensitive `*` and `?` wildcards (e.g., `"GUI:Start*"`, `"*:GondorArcher"`). Raises **`StrAmbiguousMatchError`** if two or more entries match.
 * **`find_all(category_or_key, identifier=None) -> list[StrEntry]`**: Returns all matching `StrEntry` blocks in document order, supporting case-insensitive `*` and `?` wildcards and category-wide queries.
 * **`get_text(key, default=None) -> str | None`**: Returns the unquoted localized text (unescaping `\"` while preserving literal `\n` sequences) of the last matching entry using SAGE last-wins override precedence.
@@ -118,7 +123,7 @@ Type aliases exported by `lotm.strings`:
 * **`remove(target_or_targets) -> bool | int`**: Removes a single top-level AST node reference (`StrEntry`, `CommentNode`, or `StatementNode`, returning `bool`) or a sequence of node references returned by `find_all()` (returning the `int` count removed) using exact C++ object identity.
 
 ### `StrEntry` & Leaf Nodes
-* **`StrEntry`**: Localization entry exposing `category`, `identifier`, `comment`, `header_comment`, `end_token`, `end_comment`, `items`, `get_text(default=None)`, `set_text(text)`, and `print(options=None)`.
+* **`StrEntry`**: Localization entry exposing `category`, `identifier`, `comment`, `header_comment`, `end_token`, `end_comment`, `items`, `clone()`, `get_text(default=None)`, `set_text(text)`, and `print(options=None)`.
 * **`StatementNode`**: Localized string line or orphaned statement (`text`, `comment`).
 * **`CommentNode`**: Standalone or entry-internal comment (`text`).
 

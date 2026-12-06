@@ -27,9 +27,9 @@ print(lotm.__all__)  # ['__version__', 'big', 'ini', 'pipeline', 'strings', 'wor
 | Submodule | Reference | Scope |
 |---|---|---|
 | `lotm.big` | [BIG4 Archive API](api/big.md) | Packing, unpacking, in-memory reading/streaming, overwrite scanning, transactional `safe_mode`, archive diffing, delta patching, and SAGE load-order overlays. |
-| `lotm.ini` | [INI / INC Configuration API](api/ini.md) | Lossless `.ini` and `.inc` AST parsing, `DelimiterGroup` schemas, `FormatOptions` formatting, diagnostics, `#include` sandboxing, and fluent queries/mutations. |
-| `lotm.strings` | [STR Localization API](api/strings.md) | Flexible `<Category>:<Identifier>` `.str` AST parsing, wildcard queries, pointer-identity removal, `StrFormatOptions` formatting, diff checking, and diagnostics. |
-| `lotm.pipeline` | [Archive-to-AST Pipeline API](api/pipeline.md) | Zero-copy `ArchiveEditor` sessions, pluggable `EntryStage` transformations, and one-shot `transform_archive()` repacking or delta patching. |
+| `lotm.ini` | [INI / INC Configuration API](api/ini.md) | Lossless `.ini` and `.inc` AST parsing, `DelimiterGroup` schemas, `IniFormatOptions` formatting, encoding preservation, diagnostics, `#include` sandboxing, and fluent queries/mutations. |
+| `lotm.strings` | [STR Localization API](api/strings.md) | Flexible `<Category>:<Identifier>` `.str` AST parsing, wildcard queries, pointer-identity removal, `StrFormatOptions` formatting, encoding preservation, diff checking, and diagnostics. |
+| `lotm.pipeline` | [Archive-to-AST Pipeline API](api/pipeline.md) | Zero-copy `ArchiveEditor` sessions with interactive dirty tracking and encoding preservation, pluggable `EntryStage` transformations, and one-shot `transform_archive()` repacking or delta patching. |
 | `lotm.workspace` | [Workspace Indexing & Diagnostics API](api/workspace.md) | Cross-file disk and `BigOverlay` indexing, `#include`/`#define` graphs, construct and `.str` usage tracing, and patch-aware workspace diagnostics. |
 
 ---
@@ -68,7 +68,7 @@ print(lotm.__all__)  # ['__version__', 'big', 'ini', 'pipeline', 'strings', 'wor
 ## End-to-End Quick Start
 
 ```python
-from lotm.ini import FormatOptions
+from lotm.ini import IniFormatOptions
 from lotm.pipeline import ArchiveEditor
 from lotm.strings import StrFormatOptions
 from lotm.workspace import analyze_workspace
@@ -86,9 +86,9 @@ with ArchiveEditor("02_mod.big") as editor:
     editor.edit_str(
         "lang/lotr.str",
         lambda str_doc: str_doc.set_text("OBJECT:GondorSword", "Forged Gondor Sword"),
-        format_options=StrFormatOptions(normalize_end_tokens=True),
+        format_options=StrFormatOptions.canonical(),
     )
-    editor.format_entries("*.ini", options=FormatOptions(normalize_end_tokens=True))
+    editor.format_entries("*.ini", options=IniFormatOptions.canonical())
     editor.save_patch("03_balance_patch.big")
 ```
 
