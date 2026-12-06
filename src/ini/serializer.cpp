@@ -74,7 +74,7 @@ namespace lotm::ini {
             return detail::collapse_whitespace(part);
         }
 
-        [[nodiscard]] std::string select_effective_class(const ConstructLevel& node, const FormatOptions& options) {
+        [[nodiscard]] std::string select_effective_class(const ConstructLevel& node, const IniFormatOptions& options) {
             if (!options.enforce_equals) {
                 return node._class;
             }
@@ -93,7 +93,7 @@ namespace lotm::ini {
         std::span<const SerializableNodeRef> items,
         int start_level,
         [[maybe_unused]] std::string_view file_type,
-        const FormatOptions& options
+        const IniFormatOptions& options
     ) {
         std::string output;
         constexpr std::string_view sep = " ";
@@ -285,7 +285,7 @@ namespace lotm::ini {
     std::string ScriptNode::print(
         int level,
         std::string_view file_type,
-        const FormatOptions& options
+        const IniFormatOptions& options
     ) const {
         const SerializableNodeRef ref{ this };
         return serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, level, file_type, options);
@@ -294,13 +294,13 @@ namespace lotm::ini {
     std::string ConstructLevel::print(
         int level,
         std::string_view file_type,
-        const FormatOptions& options
+        const IniFormatOptions& options
     ) const {
         const SerializableNodeRef ref{ this };
         return serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, level, file_type, options);
     }
 
-    std::string ConstructFile::print(const FormatOptions& options) const {
+    std::string ConstructFile::print(const IniFormatOptions& options) const {
         std::string output;
 
         const std::string_view file_type = name.size() >= 4

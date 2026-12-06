@@ -198,8 +198,8 @@ namespace lotm::python {
             return out;
                 });
 
-        nb::class_<lotm::ini::FormatOptions>(sub, "FormatOptions", "Configurable serialization rules for AST printing and formatting")
-            .def("__init__", [](lotm::ini::FormatOptions* t,
+        nb::class_<lotm::ini::IniFormatOptions>(sub, "IniFormatOptions", "Configurable serialization rules for INI/INC AST printing and formatting")
+            .def("__init__", [](lotm::ini::IniFormatOptions* t,
                 std::string indent,
                 bool enforce_equals,
                 bool normalize_end_tokens,
@@ -207,7 +207,7 @@ namespace lotm::python {
                 bool normalize_statement_equals,
                 bool normalize_comments,
                 bool coalesce_blank_lines) {
-                    new (t) lotm::ini::FormatOptions{
+                    new (t) lotm::ini::IniFormatOptions{
                         std::move(indent),
                         enforce_equals,
                         normalize_end_tokens,
@@ -224,25 +224,29 @@ namespace lotm::python {
                 nb::arg("normalize_statement_equals") = false,
                 nb::arg("normalize_comments") = false,
                 nb::arg("coalesce_blank_lines") = false)
-            .def_rw("indent", &lotm::ini::FormatOptions::indent, "Indentation string per nesting level")
-            .def_rw("enforce_equals", &lotm::ini::FormatOptions::enforce_equals,
+            .def_static("canonical", &lotm::ini::IniFormatOptions::canonical,
+                nb::kw_only(),
+                nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
+                "Returns an IniFormatOptions preset enabling all INI/INC style normalization rules")
+            .def_rw("indent", &lotm::ini::IniFormatOptions::indent, "Indentation string per nesting level")
+            .def_rw("enforce_equals", &lotm::ini::IniFormatOptions::enforce_equals,
                 "Emit canonical '=' for delimiters that canonically expect '='")
-            .def_rw("normalize_end_tokens", &lotm::ini::FormatOptions::normalize_end_tokens,
+            .def_rw("normalize_end_tokens", &lotm::ini::IniFormatOptions::normalize_end_tokens,
                 "Normalize End/END/end to 'End' and endscript to 'EndScript'")
-            .def_rw("normalize_header_spacing", &lotm::ini::FormatOptions::normalize_header_spacing,
+            .def_rw("normalize_header_spacing", &lotm::ini::IniFormatOptions::normalize_header_spacing,
                 "Collapse redundant internal whitespace in block and script headers")
-            .def_rw("normalize_statement_equals", &lotm::ini::FormatOptions::normalize_statement_equals,
+            .def_rw("normalize_statement_equals", &lotm::ini::IniFormatOptions::normalize_statement_equals,
                 "Normalize spacing around '=' in key-value statements to 'Key = Value'")
-            .def_rw("normalize_comments", &lotm::ini::FormatOptions::normalize_comments,
+            .def_rw("normalize_comments", &lotm::ini::IniFormatOptions::normalize_comments,
                 "Normalize comment prefixes ('//' or ';') to canonical '; '")
-            .def_rw("coalesce_blank_lines", &lotm::ini::FormatOptions::coalesce_blank_lines,
+            .def_rw("coalesce_blank_lines", &lotm::ini::IniFormatOptions::coalesce_blank_lines,
                 "Collapse runs of multiple consecutive blank lines into a single blank line")
-            .def("__eq__", [](const lotm::ini::FormatOptions& self, const lotm::ini::FormatOptions& other) {
+            .def("__eq__", [](const lotm::ini::IniFormatOptions& self, const lotm::ini::IniFormatOptions& other) {
             return self == other;
                 })
-            .def("__repr__", [](const lotm::ini::FormatOptions& self) {
+            .def("__repr__", [](const lotm::ini::IniFormatOptions& self) {
             auto b = [](bool v) { return v ? "True" : "False"; };
-            return "<FormatOptions enforce_equals=" + std::string{ b(self.enforce_equals) } +
+            return "<IniFormatOptions enforce_equals=" + std::string{ b(self.enforce_equals) } +
                 " normalize_end_tokens=" + std::string{ b(self.normalize_end_tokens) } +
                 " normalize_header_spacing=" + std::string{ b(self.normalize_header_spacing) } +
                 " normalize_statement_equals=" + std::string{ b(self.normalize_statement_equals) } +
@@ -326,8 +330,8 @@ namespace lotm::python {
             .def("print", [](const lotm::ini::ScriptNode& self,
                 int level,
                 std::string_view file_type,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
+                const std::optional<lotm::ini::IniFormatOptions>& options) {
+                    const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
                     nb::gil_scoped_release release;
                     return self.print(level, file_type, opts);
                 },
@@ -399,11 +403,13 @@ namespace lotm::python {
         bind_ast_query_methods(cls_construct_level);
 
         cls_construct_level
+            .def("clone", &lotm::ini::ConstructLevel::clone,
+                "Returns a deep copy of this ConstructLevel and all nested children")
             .def("print", [](const lotm::ini::ConstructLevel& self,
                 int level,
                 std::string_view file_type,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
+                const std::optional<lotm::ini::IniFormatOptions>& options) {
+                    const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
                     nb::gil_scoped_release release;
                     return self.print(level, file_type, opts);
                 },
@@ -475,6 +481,9 @@ namespace lotm::python {
                 nb::arg("name"), nb::arg("strict"), nb::arg("file_buffer"),
                 "Initializes and parses a configuration document from a Python memoryview or bytes buffer")
             .def_rw("name", &lotm::ini::ConstructFile::name, "File path or document name")
+            .def_prop_ro("source_encoding",
+                [](const lotm::ini::ConstructFile& self) { return self.source_encoding; },
+                "Detected character encoding of the parsed source ('utf-8', 'utf-8-sig', 'cp1252', 'utf-16-le', 'utf-16-be')")
             .def_rw("delimiters", &lotm::ini::ConstructFile::delimiters, "Active and observed schema delimiter groups")
             .def_rw("active_group", &lotm::ini::ConstructFile::active_group,
                 "Index of the currently active DelimiterGroup in delimiters, or None")
@@ -484,6 +493,8 @@ namespace lotm::python {
             .def_rw("current_level", &lotm::ini::ConstructFile::current_level, "Current parser nesting level")
             .def_rw("errors", &lotm::ini::ConstructFile::errors, "Accumulated non-strict parsing warnings and errors")
             .def_rw("warnings", &lotm::ini::ConstructFile::warnings, "Accumulated style warnings")
+            .def("clone", &lotm::ini::ConstructFile::clone,
+                "Returns a deep copy of this ConstructFile and all nested nodes")
             .def("construct", [](lotm::ini::ConstructFile& self, bool preserve_metadata) {
             nb::gil_scoped_release release;
             self.construct(preserve_metadata);
@@ -511,8 +522,8 @@ namespace lotm::python {
 
         cls_construct_file
             .def("print", [](const lotm::ini::ConstructFile& self,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
+                const std::optional<lotm::ini::IniFormatOptions>& options) {
+                    const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
                     nb::gil_scoped_release release;
                     return self.print(opts);
                 },

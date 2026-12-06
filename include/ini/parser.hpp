@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <core/encoding.hpp>
 #include "ini/lexer.hpp"
 #include "ini/schema.hpp"
 #include "ini/ast.hpp"
@@ -38,7 +39,7 @@ namespace lotm::ini {
         std::span<const SerializableNodeRef> items,
         int start_level = 0,
         std::string_view file_type = ".ini",
-        const FormatOptions& options = {}
+        const IniFormatOptions& options = {}
     );
 
     /**
@@ -66,6 +67,7 @@ namespace lotm::ini {
     class ConstructFile : public SequenceMixin<ConstructFile, AstNode> {
     public:
         std::string name{};
+        std::string source_encoding{ "utf-8" };
         std::vector<DelimiterGroup> delimiters{};
         std::optional<std::size_t> active_group{};
         int start_level{ 0 };
@@ -90,6 +92,25 @@ namespace lotm::ini {
             bool is_strict,
             std::span<const uint8_t> buffer
         );
+
+        /**
+         * @brief Returns a deep copy of this ConstructFile with clean transient parser state.
+         */
+        [[nodiscard]] ConstructFile clone() const {
+            ConstructFile copy;
+            copy.name = name;
+            copy.source_encoding = source_encoding;
+            copy.delimiters = delimiters;
+            copy.active_group = active_group;
+            copy.start_level = start_level;
+            copy.strict = strict;
+            copy.file_content = file_content;
+            copy.items = items;
+            copy.current_level = current_level;
+            copy.errors = errors;
+            copy.warnings = warnings;
+            return copy;
+        }
 
         void construct(bool preserve_metadata = false);
         void construct_with_metadata();
@@ -132,7 +153,7 @@ namespace lotm::ini {
             std::optional<std::string_view> block_identifier = std::nullopt
         );
 
-        [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
+        [[nodiscard]] std::string print(const IniFormatOptions& options = {}) const;
 
         [[nodiscard]] bool operator==(const ConstructFile& other) const noexcept {
             return name == other.name &&
@@ -150,7 +171,11 @@ namespace lotm::ini {
         std::vector<ContextFrame> context_stack_{};
         bool user_supplied_delimiters_{ false };
 
-        void construct_from_utf8_view(std::string_view content_view, bool preserve_metadata = false);
+        void construct_from_utf8_view(
+            std::string_view content_view,
+            bool preserve_metadata = false,
+            lotm::core::TextEncoding detected_encoding = lotm::core::TextEncoding::Utf8
+        );
         void append_to_active_context(AstNode node);
 
         template <typename NodeT>

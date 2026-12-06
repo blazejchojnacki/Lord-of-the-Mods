@@ -47,11 +47,11 @@ namespace lotm::ini {
     using lotm::core::SAGE_MAX_IDENTIFIER_LEN;
 
     /**
-     * @brief Configurable serialization rules for AST printing and formatting.
+     * @brief Configurable serialization rules for INI/INC AST printing and formatting.
      *
      * Default values guarantee 100% lossless roundtrip output matching original tokens.
      */
-    struct FormatOptions {
+    struct IniFormatOptions {
         std::string indent{ LEVEL_INDENT };
         bool enforce_equals{ false };
         bool normalize_end_tokens{ false };
@@ -60,7 +60,24 @@ namespace lotm::ini {
         bool normalize_comments{ false };
         bool coalesce_blank_lines{ false };
 
-        [[nodiscard]] bool operator==(const FormatOptions&) const = default;
+        /**
+         * @brief Returns a preset enabling all INI/INC style normalization rules.
+         */
+        [[nodiscard]] static IniFormatOptions canonical(
+            std::string indent_unit = std::string{ LEVEL_INDENT }
+        ) {
+            return IniFormatOptions{
+                std::move(indent_unit),
+                true,
+                true,
+                true,
+                true,
+                true,
+                true
+            };
+        }
+
+        [[nodiscard]] bool operator==(const IniFormatOptions&) const = default;
     };
 
     /**
@@ -182,7 +199,7 @@ namespace lotm::ini {
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const FormatOptions& options = {}
+            const IniFormatOptions& options = {}
         ) const;
 
         [[nodiscard]] bool operator==(const ScriptNode&) const = default;
@@ -236,6 +253,8 @@ namespace lotm::ini {
         ConstructLevel(ConstructLevel&&) noexcept;
         ConstructLevel& operator=(ConstructLevel&&) noexcept;
 
+        [[nodiscard]] ConstructLevel clone() const { return *this; }
+
         [[nodiscard]] ConstructLevel* find_block(
             std::string_view block_class,
             std::optional<std::string_view> block_name = std::nullopt,
@@ -277,7 +296,7 @@ namespace lotm::ini {
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const FormatOptions& options = {}
+            const IniFormatOptions& options = {}
         ) const;
 
         [[nodiscard]] bool operator==(const ConstructLevel& other) const {

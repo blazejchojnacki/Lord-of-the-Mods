@@ -41,15 +41,18 @@ namespace lotm::ini::detail {
     }
 
     /**
-     * @brief Ensures a raw file view is valid UTF-8, transcoding legacy Windows-1252 if necessary,
+     * @brief Ensures a raw file view is valid UTF-8, detecting BOM/UTF-16/CP1252,
      *        and translating core exceptions into IniParseError.
      */
     [[nodiscard]] inline std::string_view prepare_utf8_view(
         std::string_view raw_view,
-        std::string& transcoded_storage
+        std::string& transcoded_storage,
+        lotm::core::TextEncoding* detected_encoding = nullptr
     ) {
         try {
-            return lotm::core::prepare_utf8_view(raw_view, transcoded_storage, MAX_INI_FILE_SIZE);
+            return lotm::core::prepare_utf8_view(
+                raw_view, transcoded_storage, MAX_INI_FILE_SIZE, detected_encoding
+            );
         }
         catch (const lotm::core::CoreError& err) {
             throw IniParseError(err.what());

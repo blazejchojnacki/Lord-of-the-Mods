@@ -18,7 +18,7 @@ from lotm.ini.diagnostics import (
     _scan_file_diagnostics,
     inspect_ini,
 )
-from lotm.ini.formatter import format_ini
+from lotm.ini.formatter import IniFormatOptions, format_ini
 from lotm.ini.parser import IniParseError
 
 EXIT_SUCCESS = 0
@@ -94,17 +94,23 @@ def _handle_format(args: argparse.Namespace) -> int:
     source_path = Path(args.file)
     dest_path = Path(args.output) if args.output else source_path
 
-    canonical = bool(args.canonical)
+    if args.canonical:
+        opts = IniFormatOptions.canonical()
+    else:
+        opts = IniFormatOptions(
+            enforce_equals=bool(args.enforce_equals),
+            normalize_end_tokens=bool(args.normalize_ends),
+            normalize_header_spacing=bool(args.normalize_headers),
+            normalize_statement_equals=bool(args.normalize_equals),
+            normalize_comments=bool(args.normalize_comments),
+            coalesce_blank_lines=bool(args.coalesce_blank_lines),
+        )
+
     format_ini(
         source_path,
         output_path=dest_path,
         strict=args.strict,
-        enforce_equals=canonical or args.enforce_equals,
-        normalize_end_tokens=canonical or args.normalize_ends,
-        normalize_header_spacing=canonical or args.normalize_headers,
-        normalize_statement_equals=canonical or args.normalize_equals,
-        normalize_comments=canonical or args.normalize_comments,
-        coalesce_blank_lines=canonical or args.coalesce_blank_lines,
+        options=opts,
     )
 
     if args.output:
