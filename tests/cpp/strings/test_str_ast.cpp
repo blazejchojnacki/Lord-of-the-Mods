@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/strings/test_str_ast.cpp
- * @brief Unit tests for StrEntry, StrDocument, wildcard queries, pointer-identity removal, and StrFormatOptions.
+ * @brief Unit tests for StrEntry, StrDocument, wildcard queries, pointer-identity removal, positional mutations, clone(), and StrFormatOptions.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -21,8 +21,8 @@
 
 using namespace lotm::strings;
 
-TEST_CASE("StrEntry and StrDocument container protocols, equality, and bounds", "[strings][ast]") {
-    SECTION("StrEntry and StrDocument container sequence operations and equality") {
+TEST_CASE("StrEntry and StrDocument container protocols, positional mutations, clone, equality, and bounds", "[strings][ast]") {
+    SECTION("StrEntry and StrDocument container sequence operations, positional mutations, clone, and equality") {
         StrEntry entry{ "OBJECT", "GondorSoldier" };
         CHECK(entry.empty());
         CHECK(entry.size() == 0);
@@ -32,9 +32,24 @@ TEST_CASE("StrEntry and StrDocument container protocols, equality, and bounds", 
         REQUIRE(entry.size() == 2);
         CHECK_FALSE(entry.empty());
 
+        entry.insert(1, CommentNode{ "; inserted mid" });
+        REQUIRE(entry.size() == 3);
+        const StrChildNode* mid_ptr = &entry[1];
+        entry.move(1, 0);
+        CHECK(&entry[0] == mid_ptr);
+        const StrChildNode popped_child = entry.pop(0);
+        CHECK(std::get<CommentNode>(popped_child).text == "; inserted mid");
+        REQUIRE(entry.size() == 2);
+
         entry[1] = StatementNode{ "\"Gondor Infantry\"", "; updated" };
         const StrEntry& const_entry = entry;
         CHECK(std::get<StatementNode>(const_entry[1]).text == "\"Gondor Infantry\"");
+
+        StrEntry cloned_entry = entry.clone();
+        CHECK(cloned_entry == entry);
+        cloned_entry.set_text("Mutated Clone");
+        CHECK(entry.get_text() == "Gondor Infantry");
+        CHECK(cloned_entry.get_text() == "Mutated Clone");
 
         std::size_t entry_iter_count = 0;
         for (auto it = entry.begin(); it != entry.end(); ++it) { ++entry_iter_count; }
@@ -45,11 +60,18 @@ TEST_CASE("StrEntry and StrDocument container protocols, equality, and bounds", 
         StrDocument doc{ "lotr.str" };
         CHECK(doc.empty());
         CHECK(doc.size() == 0);
+        CHECK(doc.source_encoding == "utf-8");
 
         doc.append(CommentNode{ "; doc header" });
         doc.append(entry);
         REQUIRE(doc.size() == 2);
         CHECK_FALSE(doc.empty());
+
+        const StrDocEntry* entry_ptr = &doc[1];
+        doc.move(1, 0);
+        CHECK(&doc[0] == entry_ptr);
+        doc.move(0, 1);
+        CHECK(&doc[1] == entry_ptr);
 
         doc[0] = CommentNode{ "; updated doc header" };
         const StrDocument& const_doc = doc;
@@ -61,10 +83,15 @@ TEST_CASE("StrEntry and StrDocument container protocols, equality, and bounds", 
         for (auto it = const_doc.cbegin(); it != const_doc.cend(); ++it) { ++doc_iter_count; }
         CHECK(doc_iter_count == 6);
 
-        StrDocument doc_copy = doc;
+        StrDocument doc_copy = doc.clone();
         CHECK(doc_copy == doc);
+        CHECK(doc_copy.source_encoding == doc.source_encoding);
         doc_copy.name = "other.str";
         CHECK_FALSE(doc_copy == doc);
+
+        doc_copy.clear();
+        CHECK(doc_copy.empty());
+        CHECK(doc.size() == 2);
     }
 
     SECTION("validate_str_bounds and StrEntry constructor enforce 32-bit SAGE limits via StrSecurityError") {
@@ -294,19 +321,21 @@ TEST_CASE("StrEntry and StrDocument serialization with lossless and StrFormatOpt
         CHECK(doc.print() == e1.print() + "\n// doc cmt\n\norphan // s\n\n");
     }
 
-    SECTION("StrFormatOptions normalizes indent, end tokens, headers, comments, and blank lines") {
+    SECTION("StrFormatOptions and StrFormatOptions::canonical() normalize indent, end tokens, headers, comments, and blank lines") {
         StrEntry messy{ "OBJECT", "  Gondor   Sword  ", "// lead", "// hdr", "end", "// end",{
             CommentNode{ "//   inner" },
             StatementNode{ "\"Sword\"", "// text" }
         } };
         StrDocument doc{ "test.str",{ messy, CommentNode{ "// tail" }, StatementNode{ "orphan", "// s" } },{} };
 
-        StrFormatOptions opts;
-        opts.indent = "  ";
-        opts.normalize_end_tokens = true;
-        opts.normalize_header_spacing = true;
-        opts.normalize_comments = true;
-        opts.coalesce_blank_lines = true;
+        const StrFormatOptions default_canonical = StrFormatOptions::canonical();
+        CHECK(default_canonical.indent == LEVEL_INDENT);
+        CHECK(default_canonical.normalize_end_tokens);
+        CHECK(default_canonical.normalize_header_spacing);
+        CHECK(default_canonical.normalize_comments);
+        CHECK(default_canonical.coalesce_blank_lines);
+
+        const StrFormatOptions opts = StrFormatOptions::canonical("  ");
         CHECK(opts == opts);
         CHECK_FALSE(opts == StrFormatOptions{});
 

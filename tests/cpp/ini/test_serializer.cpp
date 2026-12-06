@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/ini/test_serializer.cpp
- * @brief Unit tests for iterative serialization and FormatOptions rules in lotm::ini.
+ * @brief Unit tests for iterative serialization and IniFormatOptions rules in lotm::ini.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -62,10 +62,10 @@ TEST_CASE("Iterative serialization covers all INI/INC AST node variations", "[in
     }
 }
 
-TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments, ends, and blank lines", "[ini][serializer][format_options]") {
-    SECTION("Default FormatOptions equals lossless serialization") {
-        const FormatOptions defaults{};
-        const FormatOptions copy = defaults;
+TEST_CASE("IniFormatOptions rules normalize indentation, equals, headers, comments, ends, and blank lines", "[ini][serializer][format_options]") {
+    SECTION("Default IniFormatOptions and IniFormatOptions::canonical() preset") {
+        const IniFormatOptions defaults{};
+        const IniFormatOptions copy = defaults;
         CHECK(defaults == copy);
         CHECK(defaults.indent == LEVEL_INDENT);
         CHECK_FALSE(defaults.enforce_equals);
@@ -74,6 +74,16 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
         CHECK_FALSE(defaults.normalize_statement_equals);
         CHECK_FALSE(defaults.normalize_comments);
         CHECK_FALSE(defaults.coalesce_blank_lines);
+
+        const IniFormatOptions canon = IniFormatOptions::canonical();
+        CHECK(canon.indent == LEVEL_INDENT);
+        CHECK(canon.enforce_equals);
+        CHECK(canon.normalize_end_tokens);
+        CHECK(canon.normalize_header_spacing);
+        CHECK(canon.normalize_statement_equals);
+        CHECK(canon.normalize_comments);
+        CHECK(canon.coalesce_blank_lines);
+        CHECK_FALSE(canon == defaults);
     }
 
     SECTION("Optional '=' records warnings, preserves lossless output by default, and enforces '=' when requested") {
@@ -112,7 +122,7 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
         CHECK(lossless.find("        Color = FCurve\n") != std::string::npos);
 
         // enforce_equals=true restores canonical '=' on Draw, AnimationState, AddEmotion OVERRIDE, and Size FCurve
-        FormatOptions eq_opts;
+        IniFormatOptions eq_opts;
         eq_opts.enforce_equals = true;
         const std::string enforced = doc.print(eq_opts);
         CHECK(enforced.find("    Draw = W3DScriptedModelDraw ModuleTag_Draw\n") != std::string::npos);
@@ -125,7 +135,7 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
         CHECK(enforced.find("    Behavior = AIUpdateInterface ModuleTag_AI\n") != std::string::npos);
     }
 
-    SECTION("Full canonical FormatOptions across ConstructFile, ConstructLevel, ScriptNode, and statements") {
+    SECTION("Full canonical IniFormatOptions across ConstructFile, ConstructLevel, ScriptNode, and statements") {
         const std::string raw_ini =
             "//   leading line 1\n"
             ";   leading line 2\n"
@@ -145,14 +155,7 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
 
         ConstructFile doc{ "canonical.ini", true, raw_ini };
 
-        FormatOptions opts;
-        opts.indent = "\t";
-        opts.enforce_equals = true;
-        opts.normalize_end_tokens = true;
-        opts.normalize_header_spacing = true;
-        opts.normalize_statement_equals = true;
-        opts.normalize_comments = true;
-        opts.coalesce_blank_lines = true;
+        const IniFormatOptions opts = IniFormatOptions::canonical("\t");
 
         const std::string formatted = doc.print(opts);
         const std::string expected =

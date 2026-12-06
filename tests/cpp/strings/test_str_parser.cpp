@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/strings/test_str_parser.cpp
- * @brief Unit tests for flexible <Category>:<Identifier> StrParser, encoding fallback, I/O errors, and error recovery.
+ * @brief Unit tests for flexible <Category>:<Identifier> StrParser, encoding detection/fallback, I/O errors, and error recovery.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -85,6 +85,30 @@ namespace {
         std::FILE* handle_{ nullptr };
     };
 
+    [[nodiscard]] std::string make_utf16_bytes(std::string_view ascii_text, bool big_endian) {
+        std::string out;
+        out.reserve(2 + ascii_text.size() * 2);
+        if (big_endian) {
+            out.push_back(static_cast<char>(0xFE));
+            out.push_back(static_cast<char>(0xFF));
+        }
+        else {
+            out.push_back(static_cast<char>(0xFF));
+            out.push_back(static_cast<char>(0xFE));
+        }
+        for (const char c : ascii_text) {
+            if (big_endian) {
+                out.push_back('\0');
+                out.push_back(c);
+            }
+            else {
+                out.push_back(c);
+                out.push_back('\0');
+            }
+        }
+        return out;
+    }
+
 } // namespace
 
 TEST_CASE("StrParser parses arbitrary <Category>:<Identifier> entries, comments, and encodings", "[strings][parser]") {
@@ -115,6 +139,7 @@ TEST_CASE("StrParser parses arbitrary <Category>:<Identifier> entries, comments,
 
         const StrDocument doc = StrParser::parse_file(utf8_path, true);
         CHECK(doc.errors.empty());
+        CHECK(doc.source_encoding == "utf-8");
         REQUIRE(doc.entries.size() == 4);
         CHECK(std::holds_alternative<CommentNode>(doc.entries[0]));
         CHECK(std::holds_alternative<StrEntry>(doc.entries[1]));
@@ -136,7 +161,19 @@ TEST_CASE("StrParser parses arbitrary <Category>:<Identifier> entries, comments,
         REQUIRE(custom.items.size() == 4);
     }
 
-    SECTION("parse_buffer handles UTF-8 BOM, Windows-1252 fallback, and empty buffers") {
+    SECTION("parse_buffer detects UTF-8-SIG, Windows-1252, UTF-16LE, UTF-16BE, and empty buffers") {
+        const std::string bom_utf8 =
+            "\xEF\xBB\xBFOBJECT:Hero\n"
+            "    \"H\xC3\xA9ro\"\n"
+            "End\n";
+        const std::span<const std::uint8_t> bom_utf8_span(
+            reinterpret_cast<const std::uint8_t*>(bom_utf8.data()),
+            bom_utf8.size()
+        );
+        const StrDocument doc_utf8_sig = StrParser::parse_buffer("utf8sig.str", bom_utf8_span, true);
+        CHECK(doc_utf8_sig.source_encoding == "utf-8-sig");
+        CHECK(doc_utf8_sig.get_text("OBJECT:Hero") == "H\xC3\xA9ro");
+
         const std::string bom_cp1252 =
             "\xEF\xBB\xBFOBJECT:Hero\n"
             "    \"\x93H\xE9ro\x94 \x80\"\n"
@@ -147,12 +184,32 @@ TEST_CASE("StrParser parses arbitrary <Category>:<Identifier> entries, comments,
         );
         const StrDocument doc = StrParser::parse_buffer("cp1252.str", raw_span, true);
         CHECK(doc.errors.empty());
+        CHECK(doc.source_encoding == "cp1252");
         REQUIRE(doc.entries.size() == 1);
         CHECK(doc.get_text("OBJECT:Hero") == "\xE2\x80\x9C" "H\xC3\xA9ro" "\xE2\x80\x9D \xE2\x82\xAC");
+
+        const std::string utf16le_payload = make_utf16_bytes("OBJECT:Unit\n    \"Sword\"\nEnd\n", false);
+        const std::span<const std::uint8_t> le_span(
+            reinterpret_cast<const std::uint8_t*>(utf16le_payload.data()),
+            utf16le_payload.size()
+        );
+        const StrDocument doc_le = StrParser::parse_buffer("le.str", le_span, true);
+        CHECK(doc_le.source_encoding == "utf-16-le");
+        CHECK(doc_le.get_text("OBJECT:Unit") == "Sword");
+
+        const std::string utf16be_payload = make_utf16_bytes("OBJECT:Unit\n    \"Shield\"\nEnd\n", true);
+        const std::span<const std::uint8_t> be_span(
+            reinterpret_cast<const std::uint8_t*>(utf16be_payload.data()),
+            utf16be_payload.size()
+        );
+        const StrDocument doc_be = StrParser::parse_buffer("be.str", be_span, true);
+        CHECK(doc_be.source_encoding == "utf-16-be");
+        CHECK(doc_be.get_text("OBJECT:Unit") == "Shield");
 
         const StrDocument empty_doc = StrParser::parse_buffer("empty.str", {}, true);
         CHECK(empty_doc.empty());
         CHECK(empty_doc.errors.empty());
+        CHECK(empty_doc.source_encoding == "utf-8");
     }
 }
 

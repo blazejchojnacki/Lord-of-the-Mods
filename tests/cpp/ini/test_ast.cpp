@@ -331,3 +331,50 @@ TEST_CASE("AST queries support zero-allocation class/identifier matching and con
     CHECK(const_hero->find_all("Draw").size() == 1);
     CHECK(const_hero->find_all("Missing").empty());
 }
+
+TEST_CASE("ConstructLevel and ConstructFile positional mutations and deep clone()", "[ini][ast][mutation]") {
+    ConstructFile doc{
+        "clone_mut.ini",
+        true,
+        "Weapon FirstSword\n"
+        "    Damage = 10\n"
+        "    AttackRange = 20\n"
+        "End\n"
+        "Weapon SecondSword\n"
+        "    Damage = 30\n"
+        "End\n"
+    };
+
+    REQUIRE(doc.size() == 2);
+    const AstNode* first_ptr = &doc[0];
+    doc.insert(1, CommentNode{ "; mid separator" });
+    REQUIRE(doc.size() == 3);
+    CHECK(&doc[0] == first_ptr);
+
+    doc.move(0, 2);
+    CHECK(&doc[2] == first_ptr);
+    CHECK(std::get<ConstructLevel>(doc[2]).name == "FirstSword");
+
+    const AstNode popped_sep = doc.pop(0);
+    CHECK(std::get<CommentNode>(popped_sep).text == "; mid separator");
+    REQUIRE(doc.size() == 2);
+
+    ConstructLevel& first_lvl = std::get<ConstructLevel>(doc[1]);
+    first_lvl.insert(0, StatementNode{ "Radius = 5", "" });
+    first_lvl.move(0, 2);
+    CHECK(std::get<StatementNode>(first_lvl[2]).text == "Radius = 5");
+
+    ConstructLevel cloned_lvl = first_lvl.clone();
+    CHECK(cloned_lvl == first_lvl);
+    cloned_lvl.set_value("Damage", "999");
+    CHECK(first_lvl.get_value("Damage") == "10");
+    CHECK(cloned_lvl.get_value("Damage") == "999");
+
+    ConstructFile cloned_doc = doc.clone();
+    CHECK(cloned_doc == doc);
+    CHECK(cloned_doc.source_encoding == doc.source_encoding);
+    CHECK(cloned_doc.delimiters == doc.delimiters);
+    cloned_doc.clear();
+    CHECK(cloned_doc.empty());
+    CHECK(doc.size() == 2);
+}
