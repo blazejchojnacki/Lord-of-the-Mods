@@ -1,6 +1,6 @@
 """
 @file src/lotm/ini/formatter.py
-@brief Formatting and atomic serialization utilities for SAGE .ini, .inc, and .str files.
+@brief Formatting and atomic serialization utilities for SAGE .ini and .inc files.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -16,7 +16,7 @@ from lotm._core import ini as _ini
 from lotm._io import write_atomic_text
 
 ConstructFile = _ini.ConstructFile
-FormatOptions = _ini.FormatOptions
+IniFormatOptions = _ini.IniFormatOptions
 IniParseError = _ini.IniParseError
 
 
@@ -26,7 +26,8 @@ def format_ini(
     *,
     strict: bool = False,
     file_content: str | Buffer | None = None,
-    options: FormatOptions | None = None,
+    options: IniFormatOptions | None = None,
+    encoding: str | None = None,
     enforce_equals: bool = False,
     normalize_end_tokens: bool = False,
     normalize_header_spacing: bool = False,
@@ -35,7 +36,7 @@ def format_ini(
     coalesce_blank_lines: bool = False,
 ) -> str:
     """
-    Parse and format a SAGE .ini, .inc, or .str file with configurable serialization rules.
+    Parse and format a SAGE .ini or .inc file with configurable serialization rules.
 
     Parameters
     ----------
@@ -47,13 +48,17 @@ def format_ini(
         If True, raises IniParseError if structural errors are encountered.
     file_content : str | Buffer | None, default=None
         Optional in-memory string or binary buffer protocol object.
-    options : FormatOptions | None, default=None
-        Optional pre-configured FormatOptions instance. Individual boolean keyword toggles
-        are OR-merged onto `options` when supplied.
+    options : IniFormatOptions | None, default=None
+        Optional pre-configured IniFormatOptions instance. Individual boolean keyword
+        toggles are OR-merged onto `options` when supplied.
+    encoding : str | None, default=None
+        Target encoding when writing `output_path`. Defaults to preserving the detected
+        `source_encoding` of the parsed document, falling back to UTF-8 with a warning if
+        characters cannot be encoded in the original legacy codec.
     enforce_equals : bool, default=False
         If True, emits canonical `=` for delimiters that canonically expect `=`.
     normalize_end_tokens : bool, default=False
-        If True, normalizes block and entry closing keywords (`END`, `end`, `ENd`) to
+        If True, normalizes block closing keywords (`END`, `end`, `ENd`) to
         canonical `"End"` and script closures to `"EndScript"`.
     normalize_header_spacing : bool, default=False
         If True, normalizes whitespace in block headers (`_class`, `name`, `identifier`,
@@ -84,7 +89,7 @@ def format_ini(
     True
     """
     doc = ConstructFile(os.fspath(file_path), strict, file_content)
-    effective_opts = FormatOptions(
+    effective_opts = IniFormatOptions(
         indent=options.indent if options is not None else _ini.LEVEL_INDENT,
         enforce_equals=bool(options.enforce_equals if options is not None else False)
         or enforce_equals,
@@ -112,5 +117,6 @@ def format_ini(
     formatted = doc.print(effective_opts)
 
     if output_path is not None:
-        write_atomic_text(output_path, formatted)
+        target_encoding = encoding if encoding is not None else doc.source_encoding
+        write_atomic_text(output_path, formatted, encoding=target_encoding)
     return formatted

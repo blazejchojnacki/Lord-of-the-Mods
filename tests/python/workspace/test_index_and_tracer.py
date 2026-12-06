@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lotm import big, ini, workspace
+from lotm import big, strings, workspace
 from lotm.workspace.tracer import (
     _extract_construct_tokens,
     _split_statement_key_value,
@@ -399,7 +399,7 @@ def test_workspace_index_overlays_and_str_parse_errors(tmp_path: Path) -> None:
         'GUI\n    "Bare Header"\nEnd\n',
         encoding="utf-8",
     )
-    overlong_ident = "I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 5)
+    overlong_ident = "I" * (strings.SAGE_MAX_IDENTIFIER_LEN + 5)
     (err_ws / "lang" / "fatal_bounds.str").write_text(
         f'OBJECT:{overlong_ident}\n    "TooLong"\nEnd\n',
         encoding="utf-8",
@@ -413,7 +413,7 @@ def test_workspace_index_overlays_and_str_parse_errors(tmp_path: Path) -> None:
         "lang/fatal_bounds.str",
     }
 
-    with pytest.raises(ini.IniParseError):
+    with pytest.raises(strings.StrError):
         workspace.index_workspace(err_ws, strict=True)
 
 

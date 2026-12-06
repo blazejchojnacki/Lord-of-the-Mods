@@ -1,6 +1,6 @@
 /**
  * @file include/ini/schema.hpp
- * @brief Compile-time .rodata delimiter group and level tables for SAGE .ini, .inc, and .str schemas.
+ * @brief Compile-time .rodata delimiter group and level tables for SAGE .ini and .inc schemas.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -740,7 +740,7 @@ namespace lotm::ini {
             }
         }
         return true;
-    }(), "All built-in INI schema group names must be non-empty and unique.");
+        }(), "All built-in INI schema group names must be non-empty and unique.");
 
     /**
      * @brief Resolves the built-in index of a compile-time schema group table without hardcoding numeric offsets.
@@ -754,84 +754,6 @@ namespace lotm::ini {
         }
         return std::nullopt;
     }
-
-    /**
-     * @brief Unified compile-time .rodata rule level for SAGE .str category delimiters.
-     */
-    inline constexpr auto STR_DELIMITER_LEVEL = compile_static_rules(std::to_array<std::string_view>({
-        "LETTER",
-        "NUMBER",
-        "TIME",
-        "Color",
-        "Team",
-        "MSG",
-        "GUI",
-        "APT",
-        "URL",
-        "TOOLTIP",
-        "MOTD",
-        "ERROR",
-        "Buddy",
-        "QM",
-        "FTP",
-        "FtpError",
-        "WOL",
-        "CHAT",
-        "LAN",
-        "Network",
-        "INI",
-        "SIDE",
-        "KEYBOARD",
-        "MapTransfer",
-        "CAMPAIGN",
-        "DOZER",
-        "UPGRADE",
-        "Mouse",
-        "SCRIPT",
-        "SCIENCE",
-        "CONTROLBAR",
-        "RADAR",
-        "OBJECT",
-        "CampaignName",
-        "MAP",
-        "DIALOGEVENT",
-        "Audio",
-        "LABEL",
-        "MESSAGE",
-        "ThingTemplate",
-        "CREDITS",
-        "STAT",
-        "LW",
-        "LWScenario",
-        "LWA",
-        "WOTR",
-        "WOTRTutorial",
-        "WOTRSCRIPT",
-        "BANNERUI",
-        "SUBTITLE",
-        "BONUSROUND",
-        "FESL",
-        "APPDATA",
-        "RULE",
-        "VALUE",
-        "CAH",
-        "CreateAHero",
-        "WIZARD",
-        "STRATEGICHUD",
-        "HUD",
-        "CP",  // seems unused in AotR10
-        "Award",
-        "CLAN",
-        "Version"
-        }));
-
-    /**
-     * @brief Single-level compile-time .rodata group wrapping STR_DELIMITER_LEVEL.
-     */
-    inline constexpr auto BUILTIN_STR_DELIMITER_GROUP = std::to_array<SchemaLevel>({ STR_DELIMITER_LEVEL });
-    inline constexpr std::array<SchemaLevel, 1> STR_DELIMITER_GROUP = BUILTIN_STR_DELIMITER_GROUP;
-    inline constexpr std::string_view STR_DELIMITER_GROUP_NAME = "StrSchema";
-    static_assert(!STR_DELIMITER_GROUP_NAME.empty(), "Built-in STR schema name must be non-empty.");
 
     namespace detail {
 
@@ -849,7 +771,7 @@ namespace lotm::ini {
                     }
                 }
             }
-            return validate_static_level(STR_DELIMITER_LEVEL);
+            return true;
         }
 
         static_assert(validate_builtin_schemas(), "All built-in schema tables must contain valid delimiter rules.");

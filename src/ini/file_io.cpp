@@ -1,6 +1,6 @@
 /**
  * @file src/ini/file_io.cpp
- * @brief Implementation of INI string joining helpers and structured file loading for lotm::ini.
+ * @brief Implementation of structured INI/INC and raw text file loading for lotm::ini.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -17,43 +17,6 @@
 #include <utility>
 
 namespace lotm::ini {
-    namespace detail {
-
-        std::string join_views(std::span<const std::string_view> tokens, std::string_view sep) {
-            if (tokens.empty()) {
-                return {};
-            }
-            std::size_t total_len = sep.size() * (tokens.size() - 1);
-            for (const auto tok : tokens) {
-                total_len += tok.size();
-            }
-            std::string result;
-            result.reserve(total_len);
-            for (std::size_t i = 0; i < tokens.size(); ++i) {
-                if (i > 0) {
-                    result.append(sep);
-                }
-                result.append(tokens[i]);
-            }
-            return result;
-        }
-
-        std::string combine_text_and_comment(std::string_view text, std::string_view comment) {
-            if (!text.empty() && !comment.empty()) {
-                std::string combined;
-                combined.reserve(text.size() + 1 + comment.size());
-                combined.append(text);
-                combined.push_back(' ');
-                combined.append(comment);
-                return combined;
-            }
-            if (!text.empty()) {
-                return std::string{ text };
-            }
-            return std::string{ comment };
-        }
-
-    } // namespace detail
 
     namespace {
         [[nodiscard]] std::string read_normalized_utf8_file(const std::filesystem::path& path) {

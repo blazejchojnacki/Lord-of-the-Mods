@@ -18,7 +18,7 @@ from lotm.ini.diagnostics import (
     _scan_file_diagnostics,
     inspect_ini,
 )
-from lotm.ini.formatter import format_ini
+from lotm.ini.formatter import IniFormatOptions, format_ini
 from lotm.ini.parser import IniParseError
 
 EXIT_SUCCESS = 0
@@ -94,17 +94,23 @@ def _handle_format(args: argparse.Namespace) -> int:
     source_path = Path(args.file)
     dest_path = Path(args.output) if args.output else source_path
 
-    canonical = bool(args.canonical)
+    if args.canonical:
+        opts = IniFormatOptions.canonical()
+    else:
+        opts = IniFormatOptions(
+            enforce_equals=bool(args.enforce_equals),
+            normalize_end_tokens=bool(args.normalize_ends),
+            normalize_header_spacing=bool(args.normalize_headers),
+            normalize_statement_equals=bool(args.normalize_equals),
+            normalize_comments=bool(args.normalize_comments),
+            coalesce_blank_lines=bool(args.coalesce_blank_lines),
+        )
+
     format_ini(
         source_path,
         output_path=dest_path,
         strict=args.strict,
-        enforce_equals=canonical or args.enforce_equals,
-        normalize_end_tokens=canonical or args.normalize_ends,
-        normalize_header_spacing=canonical or args.normalize_headers,
-        normalize_statement_equals=canonical or args.normalize_equals,
-        normalize_comments=canonical or args.normalize_comments,
-        coalesce_blank_lines=canonical or args.coalesce_blank_lines,
+        options=opts,
     )
 
     if args.output:
@@ -175,8 +181,8 @@ def register_subparser(
     """
     ini_parser = parent_subparsers.add_parser(
         "ini",
-        help="Parse, validate, format, and inspect SAGE .ini, .inc, and .str files.",
-        description="SAGE engine configuration (.ini, .inc, .str) utilities.",
+        help="Parse, validate, format, and inspect SAGE .ini and .inc files.",
+        description="SAGE engine configuration (.ini, .inc) utilities.",
     )
     subparsers = ini_parser.add_subparsers(dest="command", required=True)
 
@@ -186,7 +192,7 @@ def register_subparser(
     )
     scan_parser.add_argument(
         "target",
-        help="Path to a .ini/.inc/.str file or directory to scan recursively.",
+        help="Path to a .ini/.inc file or directory to scan recursively.",
     )
     scan_parser.add_argument(
         "-o",
@@ -213,7 +219,7 @@ def register_subparser(
 
     format_parser = subparsers.add_parser(
         "format",
-        help="Format a .ini, .inc, or .str file with normalized indentation.",
+        help="Format a .ini or .inc file with normalized indentation.",
     )
     format_parser.add_argument(
         "file",
@@ -273,7 +279,7 @@ def register_subparser(
     )
     inspect_parser.add_argument(
         "file",
-        help="Path to the .ini, .inc, or .str file to inspect.",
+        help="Path to the .ini or .inc file to inspect.",
     )
     inspect_parser.add_argument(
         "--strict",

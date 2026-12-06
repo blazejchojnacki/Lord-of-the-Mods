@@ -85,6 +85,22 @@ namespace lotm::python {
     }
 
     /**
+     * @brief Normalizes signed Python insert indices matching `list.insert` clamping semantics.
+     */
+    [[nodiscard]] inline std::size_t normalize_py_insert_index(Py_ssize_t index, std::size_t size) noexcept {
+        if (index < 0) {
+            index += static_cast<Py_ssize_t>(size);
+            if (index < 0) {
+                return 0;
+            }
+        }
+        if (static_cast<std::size_t>(index) > size) {
+            return size;
+        }
+        return static_cast<std::size_t>(index);
+    }
+
+    /**
      * @brief Builds a Python list of internal references to elements in a heap-stable container.
      */
     template <typename ContainerT, typename ElemT>
@@ -112,7 +128,8 @@ namespace lotm::python {
     }
 
     /**
-     * @brief Binds standard Python sequence methods (property, append, len, getitem, setitem, iter)
+     * @brief Binds standard Python sequence and positional mutation methods
+     *        (property, append, insert, pop, move, clear, len, getitem, setitem, delitem, iter)
      *        with internal reference semantics over a lotm::core::StableVector member.
      */
     template <typename ContainerT, typename ItemT, auto StorageMember>
@@ -136,6 +153,25 @@ namespace lotm::python {
             .def("append", [](ContainerT& self, ItemT item) {
             self.append(std::move(item));
                 }, nb::arg(item_arg_name), append_doc)
+            .def("insert", [](ContainerT& self, Py_ssize_t index, ItemT item) {
+            const std::size_t pos = normalize_py_insert_index(index, self.size());
+            (self.*StorageMember).insert_at(pos, std::move(item));
+                }, nb::arg("index"), nb::arg(item_arg_name),
+                    "Inserts a child node at index without reallocating or retiring existing siblings")
+            .def("pop", [](ContainerT& self, Py_ssize_t index) -> ItemT {
+            const std::size_t pos = normalize_py_index(index, self.size());
+            return (self.*StorageMember).pop_at(pos);
+                }, nb::arg("index") = -1,
+                    "Removes and returns a detached copy of the node at index")
+            .def("move", [](ContainerT& self, Py_ssize_t from_index, Py_ssize_t to_index) {
+            const std::size_t src = normalize_py_index(from_index, self.size());
+            const std::size_t dst = normalize_py_index(to_index, self.size());
+            (self.*StorageMember).move_element(src, dst);
+                }, nb::arg("from_index"), nb::arg("to_index"),
+                    "Moves a child node from from_index to to_index in-place while preserving proxy identity")
+            .def("clear", [](ContainerT& self) {
+            (self.*StorageMember).clear();
+                }, "Removes all child nodes from this container")
             .def("__len__", [](const ContainerT& self) { return self.size(); })
             .def("__getitem__", [](ContainerT& self, Py_ssize_t index) -> ItemT& {
             return (self.*StorageMember)[normalize_py_index(index, self.size())];
@@ -143,6 +179,9 @@ namespace lotm::python {
             .def("__setitem__", [](ContainerT& self, Py_ssize_t index, ItemT item) {
             (self.*StorageMember).replace_at(normalize_py_index(index, self.size()), std::move(item));
                 }, nb::arg("index"), nb::arg(item_arg_name))
+            .def("__delitem__", [](ContainerT& self, Py_ssize_t index) {
+            (self.*StorageMember).erase_at(normalize_py_index(index, self.size()));
+                }, nb::arg("index"))
             .def("__iter__", [](ContainerT& self) {
             return nb::make_iterator<nb::rv_policy::reference_internal>(
                 nb::type<ContainerT>(), "iterator", self.begin(), self.end()

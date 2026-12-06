@@ -9,7 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import codecs
 import fnmatch
+import hashlib
 import logging
 import os
 from collections.abc import Buffer, Callable, Mapping, Sequence
@@ -19,17 +21,78 @@ from pathlib import Path
 from typing import Self, TypeAlias
 
 from lotm._core import big as _big
-from lotm._io import write_atomic_bytes
+from lotm._io import encode_text_with_fallback, write_atomic_bytes
 from lotm.big import pack_to_memory
 from lotm.big._paths import _normalize_entry_path, _to_big_path
-from lotm.ini import ConstructFile, FormatOptions, StrDocument, parse_ini, parse_str
+from lotm.ini import ConstructFile, IniFormatOptions, parse_ini
+from lotm.strings import StrDocument, StrFormatOptions, parse_str
 
-from .stages import EntryStage
+from .stages import EntryStage, _resolve_str_format_options
 
 logger = logging.getLogger("lotm.pipeline.editor")
 
 ArchiveHandle: TypeAlias = _big.BigArchive | _big.BigOverlay
 ArchiveInput: TypeAlias = str | os.PathLike[str] | ArchiveHandle
+
+
+def _digest_bytes(data: bytes) -> bytes:
+    """Compute a compact 16-byte BLAKE2b digest for lightweight dirty-state checks."""
+    return hashlib.blake2b(data, digest_size=16).digest()
+
+
+def _encode_quiet(text: str, encoding: str) -> bytes:
+    """Encode `text` using `encoding` (with UTF-8 fallback) without emitting warnings."""
+    canonical = codecs.lookup(encoding).name
+    try:
+        if canonical == "utf-16-le":
+            return codecs.BOM_UTF16_LE + text.encode("utf-16-le")
+        if canonical == "utf-16-be":
+            return codecs.BOM_UTF16_BE + text.encode("utf-16-be")
+        return text.encode(canonical)
+    except UnicodeEncodeError:
+        return text.encode("utf-8")
+
+
+@dataclass
+class _OpenedIniEntry:
+    """Cached `.ini`/`.inc` AST state with lightweight BLAKE2b dirty-tracking metadata."""
+
+    canon_name: str
+    doc: ConstructFile
+    format_options: IniFormatOptions | None
+    encoding: str
+    initial_raw_hash: bytes | None
+    initial_print_hash: bytes | None
+    from_raw_override: bool = False
+    format_options_set: bool = False
+    encoding_overridden: bool = False
+
+    def render_text(self) -> str:
+        """Serialize the INI/INC AST with active format options."""
+        if self.format_options is None:
+            return self.doc.print()
+        return self.doc.print(self.format_options)
+
+
+@dataclass
+class _OpenedStrEntry:
+    """Cached `.str` AST state with lightweight BLAKE2b dirty-tracking metadata."""
+
+    canon_name: str
+    doc: StrDocument
+    format_options: StrFormatOptions | None
+    encoding: str
+    initial_raw_hash: bytes | None
+    initial_print_hash: bytes | None
+    from_raw_override: bool = False
+    format_options_set: bool = False
+    encoding_overridden: bool = False
+
+    def render_text(self) -> str:
+        """Serialize the STR AST with active format options."""
+        if self.format_options is None:
+            return self.doc.print()
+        return self.doc.print(self.format_options)
 
 
 @dataclass
@@ -67,12 +130,32 @@ def _matches_glob(entry_name: str, pattern: str | None) -> bool:
     )
 
 
+def _render_ast_bytes(
+    state: _OpenedIniEntry | _OpenedStrEntry,
+    *,
+    warn: bool = True,
+) -> bytes:
+    """Serialize an opened AST entry using its active format options and encoding."""
+    rendered = state.render_text()
+    if not warn:
+        return _encode_quiet(rendered, state.encoding)
+    payload, _ = encode_text_with_fallback(
+        rendered,
+        state.encoding,
+        context=state.canon_name,
+        stacklevel=4,
+    )
+    return payload
+
+
 class ArchiveEditor:
     """
-    Zero-copy archive session bridging `lotm.big` payloads and `lotm.ini` ASTs.
+    Zero-copy archive session bridging `lotm.big` payloads with `lotm.ini` and `lotm.strings` ASTs.
 
     Supports opening from a `.big` file path (managed automatically via context
     manager or `close()`) or borrowing an existing open `BigArchive` or `BigOverlay`.
+    Opening an entry via `open_ini()` or `open_str()` caches the AST without marking it
+    modified until it is mutated, explicitly formatted, or re-encoded.
 
     Parameters
     ----------
@@ -91,8 +174,8 @@ class ArchiveEditor:
         self._closed = False
         self._source_handle: ArchiveHandle
         self._base_entries_by_key: dict[str, tuple[str, int]] = {}
-        self._ini_asts: dict[str, tuple[str, ConstructFile, FormatOptions | None]] = {}
-        self._str_asts: dict[str, tuple[str, StrDocument, FormatOptions | None]] = {}
+        self._ini_asts: dict[str, _OpenedIniEntry] = {}
+        self._str_asts: dict[str, _OpenedStrEntry] = {}
         self._raw_overrides: dict[str, tuple[str, bytes]] = {}
         self._removed_keys: set[str] = set()
 
@@ -139,6 +222,7 @@ class ArchiveEditor:
         self.close()
 
     def _ensure_open(self) -> None:
+        """Raise `BigArchiveError` if this session or its underlying handle is closed."""
         if self._closed:
             raise _big.BigArchiveError("Cannot operate on a closed ArchiveEditor.")
         if self._source_handle.closed:
@@ -152,6 +236,198 @@ class ArchiveEditor:
         payload = self._source_handle.read_entry(resolved.name)
         return canonical_name, payload
 
+    def _is_ast_dirty(
+        self,
+        key: str,
+        state: _OpenedIniEntry | _OpenedStrEntry,
+    ) -> bool:
+        """Return True if an opened AST entry diverges from its source archive payload."""
+        if state.from_raw_override or key not in self._base_entries_by_key:
+            return True
+        if state.format_options_set or state.encoding_overridden:
+            encoded = _render_ast_bytes(state, warn=False)
+            return _digest_bytes(encoded) != state.initial_raw_hash
+        current_print_hash = _digest_bytes(state.doc.print().encode("utf-8"))
+        return current_print_hash != state.initial_print_hash
+
+    @property
+    def has_changes(self) -> bool:
+        """Return True if any entry has pending edits, additions, or removals."""
+        self._ensure_open()
+        if self._removed_keys or self._raw_overrides:
+            return True
+        for key, ini_state in self._ini_asts.items():
+            if self._is_ast_dirty(key, ini_state):
+                return True
+        return any(
+            self._is_ast_dirty(key, str_state)
+            for key, str_state in self._str_asts.items()
+        )
+
+    @property
+    def staged_entries(self) -> list[str]:
+        """Return sorted canonical names of all entries with pending edits, additions, or removals."""
+        self._ensure_open()
+        staged: set[str] = set()
+        for key, ini_state in self._ini_asts.items():
+            if self._is_ast_dirty(key, ini_state):
+                staged.add(ini_state.canon_name)
+        for key, str_state in self._str_asts.items():
+            if self._is_ast_dirty(key, str_state):
+                staged.add(str_state.canon_name)
+        for canon_name, _ in self._raw_overrides.values():
+            staged.add(canon_name)
+        for key in self._removed_keys:
+            if key in self._base_entries_by_key:
+                staged.add(_to_big_path(self._base_entries_by_key[key][0]))
+        return sorted(staged)
+
+    def is_staged(self, entry_name: str) -> bool:
+        """Return True if `entry_name` has pending edits, additions, or a removal marker."""
+        self._ensure_open()
+        key = _normalize_entry_path(entry_name)
+        if key in self._removed_keys or key in self._raw_overrides:
+            return True
+        if key in self._ini_asts:
+            return self._is_ast_dirty(key, self._ini_asts[key])
+        if key in self._str_asts:
+            return self._is_ast_dirty(key, self._str_asts[key])
+        return False
+
+    def discard(self, entry_name: str) -> bool:
+        """
+        Evict cached AST, staged byte overrides, format options, encoding override, and
+        removal marker for `entry_name`.
+
+        Returns
+        -------
+        bool
+            True if any cached or staged state existed for `entry_name`.
+        """
+        self._ensure_open()
+        key = _normalize_entry_path(entry_name)
+        existed = (
+            key in self._ini_asts
+            or key in self._str_asts
+            or key in self._raw_overrides
+            or key in self._removed_keys
+        )
+        self._ini_asts.pop(key, None)
+        self._str_asts.pop(key, None)
+        self._raw_overrides.pop(key, None)
+        self._removed_keys.discard(key)
+        return existed
+
+    def clear_staged(self) -> None:
+        """Discard all cached ASTs, staged byte overrides, and removal markers."""
+        self._ensure_open()
+        self._ini_asts.clear()
+        self._str_asts.clear()
+        self._raw_overrides.clear()
+        self._removed_keys.clear()
+
+    def set_format_options(
+        self,
+        entry_name: str,
+        options: IniFormatOptions | StrFormatOptions | None,
+    ) -> None:
+        """
+        Attach or clear serialization options for a `.ini`, `.inc`, or `.str` entry.
+
+        Parameters
+        ----------
+        entry_name : str
+            Virtual path to the configuration or localization entry.
+        options : IniFormatOptions | StrFormatOptions | None
+            `IniFormatOptions` for `.ini`/`.inc`, `StrFormatOptions` for `.str`, or `None`
+            to clear explicit formatting options.
+        """
+        self._ensure_open()
+        key = _normalize_entry_path(entry_name)
+        if key.endswith(".str"):
+            if options is not None and not isinstance(options, StrFormatOptions):
+                raise TypeError("Expected StrFormatOptions or None for .str entries.")
+            if key not in self._str_asts:
+                self.open_str(entry_name)
+            str_state = self._str_asts[key]
+            str_state.format_options = options
+            str_state.format_options_set = options is not None
+            return
+        if key.endswith((".ini", ".inc")):
+            if options is not None and not isinstance(options, IniFormatOptions):
+                raise TypeError(
+                    "Expected IniFormatOptions or None for .ini/.inc entries."
+                )
+            if key not in self._ini_asts:
+                self.open_ini(entry_name)
+            ini_state = self._ini_asts[key]
+            ini_state.format_options = options
+            ini_state.format_options_set = options is not None
+            return
+        raise ValueError(
+            f"Format options are only supported for .ini, .inc, and .str entries: {entry_name}"
+        )
+
+    def set_encoding(self, entry_name: str, encoding: str) -> None:
+        """
+        Override the output character encoding for a `.ini`, `.inc`, or `.str` entry.
+
+        Parameters
+        ----------
+        entry_name : str
+            Virtual path to the configuration or localization entry.
+        encoding : str
+            Python codec name (e.g. ``"utf-8"``, ``"utf-8-sig"``, ``"cp1252"``,
+            ``"utf-16-le"``).
+        """
+        self._ensure_open()
+        canonical = codecs.lookup(encoding).name
+        key = _normalize_entry_path(entry_name)
+        if key.endswith(".str"):
+            if key not in self._str_asts:
+                self.open_str(entry_name)
+            str_state = self._str_asts[key]
+            str_state.encoding = canonical
+            str_state.encoding_overridden = canonical != str_state.doc.source_encoding
+            return
+        if key.endswith((".ini", ".inc")):
+            if key not in self._ini_asts:
+                self.open_ini(entry_name)
+            ini_state = self._ini_asts[key]
+            ini_state.encoding = canonical
+            ini_state.encoding_overridden = canonical != ini_state.doc.source_encoding
+            return
+        raise ValueError(
+            f"Encoding overrides are only supported for .ini, .inc, and .str entries: {entry_name}"
+        )
+
+    def preview_entry_bytes(self, entry_name: str) -> bytes:
+        """
+        Render the effective bytes that will be written for `entry_name`.
+
+        Uses active format options and encoding when the entry has pending edits,
+        emitting a `UserWarning` if characters fall back to UTF-8.
+        """
+        self._ensure_open()
+        key = _normalize_entry_path(entry_name)
+        if key in self._removed_keys:
+            raise _big.BigArchiveError(
+                f"Entry '{entry_name}' has been marked for removal."
+            )
+        if key in self._ini_asts:
+            ini_state = self._ini_asts[key]
+            if self._is_ast_dirty(key, ini_state):
+                return _render_ast_bytes(ini_state, warn=True)
+            return self._read_source_bytes(entry_name)[1]
+        if key in self._str_asts:
+            str_state = self._str_asts[key]
+            if self._is_ast_dirty(key, str_state):
+                return _render_ast_bytes(str_state, warn=True)
+            return self._read_source_bytes(entry_name)[1]
+        if key in self._raw_overrides:
+            return self._raw_overrides[key][1]
+        return self._read_source_bytes(entry_name)[1]
+
     def _iter_active_entries(self) -> list[tuple[str, str]]:
         """Return `(normalized_key, entry_name)` for non-removed base and staged entries."""
         active: dict[str, str] = {
@@ -160,8 +436,8 @@ class ArchiveEditor:
             if key not in self._removed_keys
         }
         staged_names: list[tuple[str, str]] = [
-            *((k, v[0]) for k, v in self._ini_asts.items()),
-            *((k, v[0]) for k, v in self._str_asts.items()),
+            *((k, v.canon_name) for k, v in self._ini_asts.items()),
+            *((k, v.canon_name) for k, v in self._str_asts.items()),
             *((k, v[0]) for k, v in self._raw_overrides.items()),
         ]
         for key, canon_name in staged_names:
@@ -169,15 +445,15 @@ class ArchiveEditor:
         return list(active.items())
 
     def _read_current_bytes(self, key: str, entry_name: str) -> tuple[str, bytes]:
-        """Return staged bytes from AST caches or raw overrides, else source archive."""
+        """Return staged bytes from dirty AST caches or raw overrides, else source archive."""
         if key in self._ini_asts:
-            canon_name, ini_doc, opts = self._ini_asts[key]
-            rendered = ini_doc.print() if opts is None else ini_doc.print(opts)
-            return canon_name, rendered.encode("utf-8")
+            ini_state = self._ini_asts[key]
+            if self._is_ast_dirty(key, ini_state):
+                return ini_state.canon_name, _render_ast_bytes(ini_state, warn=True)
         if key in self._str_asts:
-            canon_name, str_doc, opts = self._str_asts[key]
-            rendered = str_doc.print() if opts is None else str_doc.print(opts)
-            return canon_name, rendered.encode("utf-8")
+            str_state = self._str_asts[key]
+            if self._is_ast_dirty(key, str_state):
+                return str_state.canon_name, _render_ast_bytes(str_state, warn=True)
         if key in self._raw_overrides:
             return self._raw_overrides[key]
         return self._read_source_bytes(entry_name)
@@ -187,21 +463,40 @@ class ArchiveEditor:
         Parse a `.ini` or `.inc` archive entry zero-copy into a cached `ConstructFile` AST.
 
         Subsequent calls for the same case-insensitive entry path return the same
-        mutable `ConstructFile` instance until committed.
+        mutable `ConstructFile` instance until committed or discarded. Opening an entry
+        does not mark it modified until mutated, formatted, or re-encoded.
         """
         self._ensure_open()
         key = _normalize_entry_path(entry_name)
         if key in self._ini_asts:
-            return self._ini_asts[key][1]
+            return self._ini_asts[key].doc
 
         if key in self._raw_overrides:
             canon_name, raw_buf = self._raw_overrides.pop(key)
             doc = parse_ini(canon_name, strict=strict, file_content=raw_buf)
+            state = _OpenedIniEntry(
+                canon_name=canon_name,
+                doc=doc,
+                format_options=None,
+                encoding=doc.source_encoding,
+                initial_raw_hash=None,
+                initial_print_hash=None,
+                from_raw_override=True,
+            )
         else:
             canon_name, raw_buf = self._read_source_bytes(entry_name)
             doc = parse_ini(canon_name, strict=strict, file_content=raw_buf)
+            state = _OpenedIniEntry(
+                canon_name=canon_name,
+                doc=doc,
+                format_options=None,
+                encoding=doc.source_encoding,
+                initial_raw_hash=_digest_bytes(raw_buf),
+                initial_print_hash=_digest_bytes(doc.print().encode("utf-8")),
+                from_raw_override=False,
+            )
 
-        self._ini_asts[key] = (canon_name, doc, None)
+        self._ini_asts[key] = state
         self._removed_keys.discard(key)
         return doc
 
@@ -210,21 +505,40 @@ class ArchiveEditor:
         Parse a `.str` localization archive entry zero-copy into a cached `StrDocument` AST.
 
         Subsequent calls for the same case-insensitive entry path return the same
-        mutable `StrDocument` instance until committed.
+        mutable `StrDocument` instance until committed or discarded. Opening an entry
+        does not mark it modified until mutated, formatted, or re-encoded.
         """
         self._ensure_open()
         key = _normalize_entry_path(entry_name)
         if key in self._str_asts:
-            return self._str_asts[key][1]
+            return self._str_asts[key].doc
 
         if key in self._raw_overrides:
             canon_name, raw_buf = self._raw_overrides.pop(key)
             doc = parse_str(canon_name, strict=strict, file_content=raw_buf)
+            state = _OpenedStrEntry(
+                canon_name=canon_name,
+                doc=doc,
+                format_options=None,
+                encoding=doc.source_encoding,
+                initial_raw_hash=None,
+                initial_print_hash=None,
+                from_raw_override=True,
+            )
         else:
             canon_name, raw_buf = self._read_source_bytes(entry_name)
             doc = parse_str(canon_name, strict=strict, file_content=raw_buf)
+            state = _OpenedStrEntry(
+                canon_name=canon_name,
+                doc=doc,
+                format_options=None,
+                encoding=doc.source_encoding,
+                initial_raw_hash=_digest_bytes(raw_buf),
+                initial_print_hash=_digest_bytes(doc.print().encode("utf-8")),
+                from_raw_override=False,
+            )
 
-        self._str_asts[key] = (canon_name, doc, None)
+        self._str_asts[key] = state
         self._removed_keys.discard(key)
         return doc
 
@@ -234,15 +548,15 @@ class ArchiveEditor:
         mutator: Callable[[ConstructFile], None],
         *,
         strict: bool = False,
-        format_options: FormatOptions | None = None,
+        format_options: IniFormatOptions | None = None,
     ) -> ConstructFile:
         """Open a `.ini`/`.inc` entry AST, run `mutator(doc)` in-place, and record format options."""
         doc = self.open_ini(entry_name, strict=strict)
         mutator(doc)
-        key = _normalize_entry_path(entry_name)
-        canon_name, _, prev_opts = self._ini_asts[key]
-        chosen_opts = format_options if format_options is not None else prev_opts
-        self._ini_asts[key] = (canon_name, doc, chosen_opts)
+        if format_options is not None:
+            state = self._ini_asts[_normalize_entry_path(entry_name)]
+            state.format_options = format_options
+            state.format_options_set = True
         return doc
 
     def edit_str(
@@ -251,15 +565,15 @@ class ArchiveEditor:
         mutator: Callable[[StrDocument], None],
         *,
         strict: bool = False,
-        format_options: FormatOptions | None = None,
+        format_options: StrFormatOptions | None = None,
     ) -> StrDocument:
         """Open a `.str` entry AST, run `mutator(doc)` in-place, and record format options."""
         doc = self.open_str(entry_name, strict=strict)
         mutator(doc)
-        key = _normalize_entry_path(entry_name)
-        canon_name, _, prev_opts = self._str_asts[key]
-        chosen_opts = format_options if format_options is not None else prev_opts
-        self._str_asts[key] = (canon_name, doc, chosen_opts)
+        if format_options is not None:
+            state = self._str_asts[_normalize_entry_path(entry_name)]
+            state.format_options = format_options
+            state.format_options_set = True
         return doc
 
     def format_entries(
@@ -267,11 +581,13 @@ class ArchiveEditor:
         filter_pattern: str = "*",
         *,
         strict: bool = False,
-        options: FormatOptions | None = None,
+        options: IniFormatOptions | None = None,
+        str_options: StrFormatOptions | None = None,
     ) -> list[str]:
-        """Load and apply `FormatOptions` to all matching `.ini`, `.inc`, and `.str` entries."""
+        """Load and apply formatting options to all matching `.ini`, `.inc`, and `.str` entries."""
         self._ensure_open()
-        opts = options if options is not None else FormatOptions()
+        ini_opts = options if options is not None else IniFormatOptions()
+        effective_str_opts = _resolve_str_format_options(options, str_options)
         formatted_names: list[str] = []
 
         for key, entry_name in self._iter_active_entries():
@@ -279,13 +595,17 @@ class ArchiveEditor:
                 continue
 
             if key.endswith(".str"):
-                str_doc = self.open_str(entry_name, strict=strict)
-                self._str_asts[key] = (self._str_asts[key][0], str_doc, opts)
-                formatted_names.append(self._str_asts[key][0])
+                self.open_str(entry_name, strict=strict)
+                str_state = self._str_asts[key]
+                str_state.format_options = effective_str_opts
+                str_state.format_options_set = True
+                formatted_names.append(str_state.canon_name)
             elif key.endswith((".ini", ".inc")):
-                ini_doc = self.open_ini(entry_name, strict=strict)
-                self._ini_asts[key] = (self._ini_asts[key][0], ini_doc, opts)
-                formatted_names.append(self._ini_asts[key][0])
+                self.open_ini(entry_name, strict=strict)
+                ini_state = self._ini_asts[key]
+                ini_state.format_options = ini_opts
+                ini_state.format_options_set = True
+                formatted_names.append(ini_state.canon_name)
 
         return formatted_names
 
@@ -341,27 +661,31 @@ class ArchiveEditor:
     def _collect_staged_payloads(
         self,
     ) -> tuple[list[tuple[str, bytes]], list[str], list[str], list[str]]:
-        """Build `(entry_name, utf8_or_raw_bytes)` pairs and classify modified, added, and removed entries."""
+        """Build `(entry_name, encoded_or_raw_bytes)` pairs for dirty entries and classify changes."""
         self._ensure_open()
         staged_by_key: dict[str, tuple[str, bytes]] = {}
         modified: list[str] = []
         added: list[str] = []
 
-        for key, (canon_name, ini_doc, opts) in self._ini_asts.items():
-            rendered = ini_doc.print() if opts is None else ini_doc.print(opts)
-            staged_by_key[key] = (canon_name, rendered.encode("utf-8"))
+        for key, ini_state in self._ini_asts.items():
+            if not self._is_ast_dirty(key, ini_state):
+                continue
+            payload = _render_ast_bytes(ini_state, warn=True)
+            staged_by_key[key] = (ini_state.canon_name, payload)
             if key in self._base_entries_by_key:
-                modified.append(canon_name)
+                modified.append(ini_state.canon_name)
             else:
-                added.append(canon_name)
+                added.append(ini_state.canon_name)
 
-        for key, (canon_name, str_doc, opts) in self._str_asts.items():
-            rendered = str_doc.print() if opts is None else str_doc.print(opts)
-            staged_by_key[key] = (canon_name, rendered.encode("utf-8"))
+        for key, str_state in self._str_asts.items():
+            if not self._is_ast_dirty(key, str_state):
+                continue
+            payload = _render_ast_bytes(str_state, warn=True)
+            staged_by_key[key] = (str_state.canon_name, payload)
             if key in self._base_entries_by_key:
-                modified.append(canon_name)
+                modified.append(str_state.canon_name)
             else:
-                added.append(canon_name)
+                added.append(str_state.canon_name)
 
         for key, (canon_name, buf) in self._raw_overrides.items():
             staged_by_key[key] = (canon_name, buf)
@@ -377,42 +701,12 @@ class ArchiveEditor:
         ]
         return list(staged_by_key.values()), sorted(modified), sorted(added), removed
 
-    def to_patch_memory(
+    def _pack_merged_memory(
         self,
+        staged_pairs: list[tuple[str, bytes]],
         progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
     ) -> bytes:
-        """Serialize only modified and added entries into a standalone BIG4 patch buffer."""
-        staged_pairs, _, _, _ = self._collect_staged_payloads()
-        return pack_to_memory(staged_pairs, progress_callback=progress_callback)
-
-    def save_patch(
-        self,
-        output_file: str | os.PathLike[str],
-        progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
-    ) -> TransformResult:
-        """Write a standalone BIG4 patch containing modified and added entries atomically to disk."""
-        _, modified, added, removed = self._collect_staged_payloads()
-        patch_bytes = self.to_patch_memory(progress_callback=progress_callback)
-        dest = write_atomic_bytes(output_file, patch_bytes)
-        logger.info(
-            "Wrote pipeline delta patch to %s (%d bytes)",
-            dest.resolve(),
-            len(patch_bytes),
-        )
-        return TransformResult(
-            modified_entries=modified,
-            added_entries=added,
-            removed_entries=removed,
-            output_bytes=None,
-            output_path=dest,
-        )
-
-    def to_memory(
-        self,
-        progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
-    ) -> bytes:
-        """Serialize the full merged archive (unchanged base entries + staged edits/additions) into memory."""
-        staged_pairs, _, _, _ = self._collect_staged_payloads()
+        """Merge `staged_pairs` onto untouched source entries and pack into BIG4 bytes."""
         staged_map = {
             _normalize_entry_path(name): (name, buf) for name, buf in staged_pairs
         }
@@ -435,14 +729,56 @@ class ArchiveEditor:
         merged.extend(staged_map.values())
         return pack_to_memory(merged, progress_callback=progress_callback)
 
+    def to_patch_memory(
+        self,
+        progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
+    ) -> bytes:
+        """Serialize only modified and added entries into a standalone BIG4 patch buffer."""
+        staged_pairs, _, _, _ = self._collect_staged_payloads()
+        return pack_to_memory(staged_pairs, progress_callback=progress_callback)
+
+    def save_patch(
+        self,
+        output_file: str | os.PathLike[str],
+        progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
+    ) -> TransformResult:
+        """Write a standalone BIG4 patch containing modified and added entries atomically to disk."""
+        staged_pairs, modified, added, removed = self._collect_staged_payloads()
+        patch_bytes = pack_to_memory(staged_pairs, progress_callback=progress_callback)
+        dest = write_atomic_bytes(output_file, patch_bytes)
+        logger.info(
+            "Wrote pipeline delta patch to %s (%d bytes)",
+            dest.resolve(),
+            len(patch_bytes),
+        )
+        return TransformResult(
+            modified_entries=modified,
+            added_entries=added,
+            removed_entries=removed,
+            output_bytes=None,
+            output_path=dest,
+        )
+
+    def to_memory(
+        self,
+        progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
+    ) -> bytes:
+        """Serialize the full merged archive (unchanged base entries + staged edits/additions) into memory."""
+        staged_pairs, _, _, _ = self._collect_staged_payloads()
+        return self._pack_merged_memory(
+            staged_pairs, progress_callback=progress_callback
+        )
+
     def save(
         self,
         output_file: str | os.PathLike[str],
         progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
     ) -> TransformResult:
         """Write the full merged BIG4 archive atomically to `output_file`."""
-        _, modified, added, removed = self._collect_staged_payloads()
-        archive_bytes = self.to_memory(progress_callback=progress_callback)
+        staged_pairs, modified, added, removed = self._collect_staged_payloads()
+        archive_bytes = self._pack_merged_memory(
+            staged_pairs, progress_callback=progress_callback
+        )
         dest = write_atomic_bytes(output_file, archive_bytes)
         logger.info(
             "Wrote transformed archive to %s (%d bytes)",
@@ -465,7 +801,8 @@ def transform_archive(
     transforms: Mapping[str, Callable[[ConstructFile], None]] | None = None,
     stages: Sequence[EntryStage] | None = None,
     filter_pattern: str | None = None,
-    format_options: FormatOptions | None = None,
+    format_options: IniFormatOptions | None = None,
+    str_format_options: StrFormatOptions | None = None,
     strict: bool = False,
     patch_only: bool = False,
     progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
@@ -486,8 +823,11 @@ def transform_archive(
         Optional ordered sequence of pluggable `EntryStage` transformations.
     filter_pattern : str | None, default=None
         Optional glob pattern for batch formatting or `EntryStage` application.
-    format_options : FormatOptions | None, default=None
-        Optional `FormatOptions` applied during AST serialization.
+    format_options : IniFormatOptions | None, default=None
+        Optional `IniFormatOptions` applied during INI/INC AST serialization (and projected
+        onto `.str` entries when `str_format_options` is `None`).
+    str_format_options : StrFormatOptions | None, default=None
+        Optional `StrFormatOptions` applied during `.str` AST serialization.
     strict : bool, default=False
         Whether to enforce strict structural parsing on `.ini`/`.inc`/`.str` entries.
     patch_only : bool, default=False
@@ -513,11 +853,21 @@ def transform_archive(
                     stage, filter_pattern=filter_pattern or "*", strict=strict
                 )
         elif filter_pattern is not None:
-            editor.format_entries(filter_pattern, strict=strict, options=format_options)
-        elif format_options is not None and not transforms:
-            editor.format_entries("*", strict=strict, options=format_options)
-
-        _, modified, added, removed = editor._collect_staged_payloads()
+            editor.format_entries(
+                filter_pattern,
+                strict=strict,
+                options=format_options,
+                str_options=str_format_options,
+            )
+        elif (
+            format_options is not None or str_format_options is not None
+        ) and not transforms:
+            editor.format_entries(
+                "*",
+                strict=strict,
+                options=format_options,
+                str_options=str_format_options,
+            )
 
         if output_file is not None:
             if patch_only:
@@ -526,10 +876,13 @@ def transform_archive(
                 )
             return editor.save(output_file, progress_callback=progress_callback)
 
+        staged_pairs, modified, added, removed = editor._collect_staged_payloads()
         payload = (
-            editor.to_patch_memory(progress_callback=progress_callback)
+            pack_to_memory(staged_pairs, progress_callback=progress_callback)
             if patch_only
-            else editor.to_memory(progress_callback=progress_callback)
+            else editor._pack_merged_memory(
+                staged_pairs, progress_callback=progress_callback
+            )
         )
         return TransformResult(
             modified_entries=modified,

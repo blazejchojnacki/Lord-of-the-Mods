@@ -25,7 +25,7 @@ def test_ini_cli_scan_clean_directory(
     assert rc == umbrella_cli.EXIT_SUCCESS
 
     stdout, stderr = capsys.readouterr()
-    assert "Scanned 3 file(s): 3 clean, 0 with errors." in stdout
+    assert "Scanned 2 file(s): 2 clean, 0 with errors." in stdout
     assert stderr == ""
 
 

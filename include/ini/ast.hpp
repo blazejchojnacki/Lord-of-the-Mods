@@ -13,6 +13,7 @@
 #include <core/sage_limits.hpp>
 #include <core/stable_vector.hpp>
 #include <core/string_utils.hpp>
+#include <core/text_utils.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -20,7 +21,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -28,7 +28,7 @@
 namespace lotm::ini {
 
     /**
-     * @brief Domain-specific exception thrown on structural INI/INC/STR parsing or security violations.
+     * @brief Domain-specific exception thrown on structural INI/INC parsing or security violations.
      */
     class IniParseError : public std::runtime_error {
     public:
@@ -47,11 +47,11 @@ namespace lotm::ini {
     using lotm::core::SAGE_MAX_IDENTIFIER_LEN;
 
     /**
-     * @brief Configurable serialization rules for AST printing and formatting.
+     * @brief Configurable serialization rules for INI/INC AST printing and formatting.
      *
      * Default values guarantee 100% lossless roundtrip output matching original tokens.
      */
-    struct FormatOptions {
+    struct IniFormatOptions {
         std::string indent{ LEVEL_INDENT };
         bool enforce_equals{ false };
         bool normalize_end_tokens{ false };
@@ -60,7 +60,24 @@ namespace lotm::ini {
         bool normalize_comments{ false };
         bool coalesce_blank_lines{ false };
 
-        [[nodiscard]] bool operator==(const FormatOptions&) const = default;
+        /**
+         * @brief Returns a preset enabling all INI/INC style normalization rules.
+         */
+        [[nodiscard]] static IniFormatOptions canonical(
+            std::string indent_unit = std::string{ LEVEL_INDENT }
+        ) {
+            return IniFormatOptions{
+                std::move(indent_unit),
+                true,
+                true,
+                true,
+                true,
+                true,
+                true
+            };
+        }
+
+        [[nodiscard]] bool operator==(const IniFormatOptions&) const = default;
     };
 
     /**
@@ -85,7 +102,7 @@ namespace lotm::ini {
      * @brief Checks case-insensitively whether a token matches the SAGE block closing keyword ("End").
      */
     [[nodiscard]] constexpr bool is_ini_end(std::string_view token) noexcept {
-        return lotm::core::iequals_ascii(token, "end");
+        return lotm::core::is_end_keyword(token);
     }
 
     /**
@@ -182,7 +199,7 @@ namespace lotm::ini {
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const FormatOptions& options = {}
+            const IniFormatOptions& options = {}
         ) const;
 
         [[nodiscard]] bool operator==(const ScriptNode&) const = default;
@@ -236,6 +253,8 @@ namespace lotm::ini {
         ConstructLevel(ConstructLevel&&) noexcept;
         ConstructLevel& operator=(ConstructLevel&&) noexcept;
 
+        [[nodiscard]] ConstructLevel clone() const { return *this; }
+
         [[nodiscard]] ConstructLevel* find_block(
             std::string_view block_class,
             std::optional<std::string_view> block_name = std::nullopt,
@@ -277,7 +296,7 @@ namespace lotm::ini {
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const FormatOptions& options = {}
+            const IniFormatOptions& options = {}
         ) const;
 
         [[nodiscard]] bool operator==(const ConstructLevel& other) const {
@@ -324,117 +343,7 @@ namespace lotm::ini {
     inline ConstructLevel& ConstructLevel::operator=(ConstructLevel&&) noexcept = default;
 
     /**
-     * @brief Child node variant allowed inside a localized .str entry.
-     */
-    using StrChildNode = std::variant<CommentNode, StatementNode>;
-
-    /**
-     * @brief Represents a single localized string entry inside a SAGE .str file.
-     */
-    struct StrEntry : SequenceMixin<StrEntry, StrChildNode> {
-        std::string category{};
-        std::string identifier{};
-        std::string comment{};
-        std::string header_comment{};
-        std::string end_token{ "End" };
-        std::string end_comment{};
-        StableVector<StrChildNode> items{};
-
-        StrEntry() = default;
-
-        explicit StrEntry(
-            std::string cat,
-            std::string ident,
-            std::string cmt = "",
-            std::string hdr_cmt = "",
-            std::string end_tok = "End",
-            std::string end_cmt = "",
-            StableVector<StrChildNode> itms = {}
-        )
-            : category(std::move(cat)),
-            identifier(std::move(ident)),
-            comment(std::move(cmt)),
-            header_comment(std::move(hdr_cmt)),
-            end_token(std::move(end_tok)),
-            end_comment(std::move(end_cmt)),
-            items(std::move(itms)) {
-            validate_sage_bounds(category, identifier);
-        }
-
-        [[nodiscard]] std::optional<std::string> get_text() const;
-        void set_text(std::string_view text);
-
-        [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
-
-        [[nodiscard]] bool operator==(const StrEntry&) const = default;
-    };
-
-    /**
-     * @brief Top-level entry variant for SAGE .str localization documents.
-     */
-    using StrDocEntry = std::variant<StrEntry, CommentNode, StatementNode>;
-
-    /**
-     * @brief Flat AST representation for SAGE .str localization files.
-     */
-    struct StrDocument : SequenceMixin<StrDocument, StrDocEntry> {
-        std::string name{};
-        StableVector<StrDocEntry> entries{};
-        std::vector<std::string> errors{};
-
-        StrDocument() = default;
-
-        explicit StrDocument(
-            std::string doc_name,
-            StableVector<StrDocEntry> doc_entries = {},
-            std::vector<std::string> doc_errors = {}
-        )
-            : name(std::move(doc_name)),
-            entries(std::move(doc_entries)),
-            errors(std::move(doc_errors)) {
-        }
-
-        [[nodiscard]] std::optional<std::string> get_text(std::string_view key) const;
-        void set_text(std::string_view key, std::string_view text);
-
-        [[nodiscard]] StrEntry* find_entry(
-            std::string_view category_or_key,
-            std::optional<std::string_view> identifier = std::nullopt
-        );
-
-        [[nodiscard]] const StrEntry* find_entry(
-            std::string_view category_or_key,
-            std::optional<std::string_view> identifier = std::nullopt
-        ) const;
-
-        [[nodiscard]] std::vector<StrEntry*> find_all(
-            std::string_view category,
-            std::optional<std::string_view> identifier = std::nullopt
-        );
-
-        [[nodiscard]] std::vector<const StrEntry*> find_all(
-            std::string_view category,
-            std::optional<std::string_view> identifier = std::nullopt
-        ) const;
-
-        bool remove_entry(
-            std::string_view category_or_key,
-            std::optional<std::string_view> identifier = std::nullopt,
-            bool all_occurrences = false
-        );
-
-        [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
-
-        [[nodiscard]] bool operator==(const StrDocument&) const = default;
-    };
-
-    /**
-     * @brief Top-level item variant stored in ConstructFile (supports both INI/INC AST nodes and STR entries).
-     */
-    using RootItem = std::variant<AstNode, StrEntry>;
-
-    /**
-     * @brief Non-owning pointer variant referencing any serializable AST node without copying.
+     * @brief Non-owning pointer variant referencing any serializable INI/INC AST node without copying.
      */
     using SerializableNodeRef = std::variant<
         const CommentNode*,
@@ -442,8 +351,7 @@ namespace lotm::ini {
         const IncludeNode*,
         const DefineNode*,
         const ScriptNode*,
-        const ConstructLevel*,
-        const StrEntry*
+        const ConstructLevel*
     >;
 
     /**
@@ -462,39 +370,6 @@ namespace lotm::ini {
         return std::visit([](const auto& concrete) -> SerializableNodeRef {
             return &concrete;
             }, node);
-    }
-
-    /**
-     * @brief Converts a StrChildNode reference into a non-owning SerializableNodeRef.
-     */
-    [[nodiscard]] inline SerializableNodeRef to_serializable_ref(const StrChildNode& node) noexcept {
-        return std::visit([](const auto& concrete) -> SerializableNodeRef {
-            return &concrete;
-            }, node);
-    }
-
-    /**
-     * @brief Converts a StrDocEntry reference into a non-owning SerializableNodeRef.
-     */
-    [[nodiscard]] inline SerializableNodeRef to_serializable_ref(const StrDocEntry& node) noexcept {
-        return std::visit([](const auto& concrete) -> SerializableNodeRef {
-            return &concrete;
-            }, node);
-    }
-
-    /**
-     * @brief Converts a RootItem reference into a non-owning SerializableNodeRef.
-     */
-    [[nodiscard]] inline SerializableNodeRef to_serializable_ref(const RootItem& item) noexcept {
-        return std::visit([](const auto& concrete) -> SerializableNodeRef {
-            using T = std::decay_t<decltype(concrete)>;
-            if constexpr (std::is_same_v<T, AstNode>) {
-                return to_serializable_ref(concrete);
-            }
-            else {
-                return &concrete;
-            }
-            }, item);
     }
 
 } // namespace lotm::ini

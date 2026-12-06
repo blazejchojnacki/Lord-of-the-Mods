@@ -1,46 +1,93 @@
 """
 @file src/lotm/ini/__init__.py
-@brief Unified public API for SAGE INI, INC, and STR configuration features.
+@brief Unified public API for SAGE INI and INC configuration features.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
-from lotm._core import ini
+from lotm._core.ini import (
+    DEFAULT_END as DEFAULT_END,
+)
+from lotm._core.ini import (
+    LEVEL_INDENT as LEVEL_INDENT,
+)
+from lotm._core.ini import (
+    MAX_INI_DEPTH as MAX_INI_DEPTH,
+)
+from lotm._core.ini import (
+    MAX_INI_FILE_SIZE as MAX_INI_FILE_SIZE,
+)
+from lotm._core.ini import (
+    SAGE_MAX_BLOCK_NAME_LEN as SAGE_MAX_BLOCK_NAME_LEN,
+)
+from lotm._core.ini import (
+    SAGE_MAX_IDENTIFIER_LEN as SAGE_MAX_IDENTIFIER_LEN,
+)
+from lotm._core.ini import (
+    CommentNode as CommentNode,
+)
+from lotm._core.ini import (
+    ConstructFile as ConstructFile,
+)
+from lotm._core.ini import (
+    ConstructLevel as ConstructLevel,
+)
+from lotm._core.ini import (
+    DefineNode as DefineNode,
+)
+from lotm._core.ini import (
+    DelimiterGroup as DelimiterGroup,
+)
+from lotm._core.ini import (
+    IncludeNode as IncludeNode,
+)
+from lotm._core.ini import (
+    IniFormatOptions as IniFormatOptions,
+)
+from lotm._core.ini import (
+    IniParseError as IniParseError,
+)
+from lotm._core.ini import (
+    ScriptNode as ScriptNode,
+)
+from lotm._core.ini import (
+    StatementNode as StatementNode,
+)
+from lotm._core.ini import (
+    load_file as load_file,
+)
+from lotm._core.ini import (
+    scan_file_for_errors as scan_file_for_errors,
+)
+from lotm._core.ini import (
+    validate_include as validate_include,
+)
 
-LEVEL_INDENT = ini.LEVEL_INDENT
-DEFAULT_END = ini.DEFAULT_END
-MAX_INI_DEPTH = ini.MAX_INI_DEPTH
-MAX_INI_FILE_SIZE = ini.MAX_INI_FILE_SIZE
-SAGE_MAX_BLOCK_NAME_LEN = ini.SAGE_MAX_BLOCK_NAME_LEN
-SAGE_MAX_IDENTIFIER_LEN = ini.SAGE_MAX_IDENTIFIER_LEN
-IniParseError = ini.IniParseError
-DelimiterGroup = ini.DelimiterGroup
-FormatOptions = ini.FormatOptions
-CommentNode = ini.CommentNode
-StatementNode = ini.StatementNode
-IncludeNode = ini.IncludeNode
-DefineNode = ini.DefineNode
-ScriptNode = ini.ScriptNode
-ConstructLevel = ini.ConstructLevel
-StrEntry = ini.StrEntry
-StrDocument = ini.StrDocument
-StrParser = ini.StrParser
-ConstructFile = ini.ConstructFile
-validate_include = ini.validate_include
-load_file = ini.load_file
-scan_file_for_errors = ini.scan_file_for_errors
-
-from .diagnostics import IniInspectionReport, inspect_ini, scan_ini
-from .formatter import format_ini
+from .diagnostics import (
+    IniInspectionReport as IniInspectionReport,
+)
+from .diagnostics import (
+    inspect_ini as inspect_ini,
+)
+from .diagnostics import (
+    scan_ini as scan_ini,
+)
+from .formatter import (
+    format_ini as format_ini,
+)
 from .parser import (
-    SUPPORTED_EXTENSIONS,
-    AstNode,
-    RootItem,
-    parse_ini,
-    parse_str,
-    recognize_structure,
+    SUPPORTED_EXTENSIONS as SUPPORTED_EXTENSIONS,
+)
+from .parser import (
+    AstNode as AstNode,
+)
+from .parser import (
+    parse_ini as parse_ini,
+)
+from .parser import (
+    recognize_structure as recognize_structure,
 )
 
 __all__ = [
@@ -57,21 +104,16 @@ __all__ = [
     "ConstructLevel",
     "DefineNode",
     "DelimiterGroup",
-    "FormatOptions",
     "IncludeNode",
+    "IniFormatOptions",
     "IniInspectionReport",
     "IniParseError",
-    "RootItem",
     "ScriptNode",
     "StatementNode",
-    "StrDocument",
-    "StrEntry",
-    "StrParser",
     "format_ini",
     "inspect_ini",
     "load_file",
     "parse_ini",
-    "parse_str",
     "recognize_structure",
     "scan_file_for_errors",
     "scan_ini",

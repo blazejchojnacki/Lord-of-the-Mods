@@ -18,10 +18,10 @@ from types import MappingProxyType
 from typing import Literal, TypeAlias
 
 from lotm.ini import (
+    AstNode,
     ConstructLevel,
     DefineNode,
     DelimiterGroup,
-    RootItem,
     ScriptNode,
     StatementNode,
 )
@@ -525,7 +525,7 @@ def _collect_referenced_construct_tokens(
 
     for doc in index.ini_documents.values():
         doc_is_root = doc.start_level == 0
-        stack: list[tuple[RootItem, int]] = [(item, 0) for item in reversed(doc.items)]
+        stack: list[tuple[AstNode, int]] = [(item, 0) for item in reversed(doc.items)]
         while stack:
             node, depth = stack.pop()
             if isinstance(node, StatementNode):
@@ -776,7 +776,7 @@ def _collect_missing_construct_references(
         entry = index.get_entry(entry_key)
         assert entry is not None
         doc_is_root = doc.start_level == 0
-        stack: list[tuple[RootItem, tuple[str, ...]]] = [
+        stack: list[tuple[AstNode, tuple[str, ...]]] = [
             (item, ()) for item in reversed(doc.items)
         ]
 

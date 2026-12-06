@@ -33,20 +33,19 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_FALSE(empty_cf.active_group.has_value());
 
         empty_cf.name = "virtual_buffer";
-        empty_cf.append(AstNode{ DefineNode{ "#define LEGACY_DEF 1", "" } });
-        empty_cf.append(AstNode{ ConstructLevel{ "Object", "GondorSoldier", "", "", "", "End", "" } });
-        empty_cf.append(RootItem{ AstNode{ CommentNode{ "; cmt" } } });
-        empty_cf.append(StrEntry{ "GUI", "Btn" });
-        REQUIRE(empty_cf.size() == 4);
+        empty_cf.append(DefineNode{ "#define LEGACY_DEF 1", "" });
+        empty_cf.append(ConstructLevel{ "Object", "GondorSoldier", "", "", "", "End", "" });
+        empty_cf.append(CommentNode{ "; cmt" });
+        REQUIRE(empty_cf.size() == 3);
         CHECK_FALSE(empty_cf.empty());
 
         const std::string printed_extless = empty_cf.print();
         CHECK(printed_extless.find("#define LEGACY_DEF 1\n") != std::string::npos);
         CHECK(printed_extless.find("Object GondorSoldier\n") != std::string::npos);
 
-        empty_cf[0] = AstNode{ StatementNode{ "Key = 2", "" } };
+        empty_cf[0] = StatementNode{ "Key = 2", "" };
         const ConstructFile& const_cf = empty_cf;
-        CHECK(std::get<StatementNode>(std::get<AstNode>(const_cf[0])).text == "Key = 2");
+        CHECK(std::get<StatementNode>(const_cf[0]).text == "Key = 2");
 
         ConstructFile copy_cf = empty_cf;
         CHECK(copy_cf == empty_cf);
@@ -57,13 +56,14 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         for (auto it = empty_cf.begin(); it != empty_cf.end(); ++it) { ++cnt; }
         for (auto it = const_cf.begin(); it != const_cf.end(); ++it) { ++cnt; }
         for (auto it = const_cf.cbegin(); it != const_cf.cend(); ++it) { ++cnt; }
-        CHECK(cnt == 12);
+        CHECK(cnt == 9);
         CHECK_FALSE(empty_cf.print().empty());
 
         ConstructFile no_name{ "", false };
         CHECK(no_name.empty());
 
         CHECK_THROWS_AS(ConstructFile("bad.ext", false, ""), IniParseError);
+        CHECK_THROWS_AS(ConstructFile("lotr.str", false, "OBJECT:Hero\nEnd\n"), IniParseError);
     }
 
     SECTION("Delimiterless valid INI/INC leaves delimiters empty and active_group nullopt") {
@@ -122,47 +122,47 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(meta_cf.active_group == 0);
         REQUIRE(meta_cf.size() == 8);
 
-        const auto& blk0 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[0]));
+        const auto& blk0 = std::get<ConstructLevel>(meta_cf[0]);
         CHECK(blk0._class == "CustomInner");
         CHECK(blk0.name == "MyBlock");
         CHECK(blk0.end_token == "ENd");
 
-        const auto& blk1 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[1]));
+        const auto& blk1 = std::get<ConstructLevel>(meta_cf[1]);
         CHECK(blk1._class == "Custom = Pair");
         CHECK(blk1.canonical_class == "Custom = Pair");
         CHECK(blk1.name == "PairName");
         CHECK(blk1.identifier == "PairTag");
         CHECK_FALSE(blk1.missing_equals);
 
-        const auto& blk2 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[2]));
+        const auto& blk2 = std::get<ConstructLevel>(meta_cf[2]);
         CHECK(blk2._class == "Custom Pair");
         CHECK(blk2.canonical_class == "Custom = Pair");
         CHECK(blk2.name == "NoEqPair");
         CHECK(blk2.missing_equals);
 
-        const auto& blk3 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[3]));
+        const auto& blk3 = std::get<ConstructLevel>(meta_cf[3]);
         CHECK(blk3._class == "Tag : Key");
         CHECK(blk3.canonical_class == "Tag : Key =");
         CHECK(blk3.name == "ColonVal");
 
-        const auto& blk4 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[4]));
+        const auto& blk4 = std::get<ConstructLevel>(meta_cf[4]);
         CHECK(blk4._class == "Height =");
         CHECK(blk4.canonical_class == "Height =");
         CHECK(blk4.name == "CustomCurve");
         CHECK(blk4.identifier == "CurveTag");
         CHECK_FALSE(blk4.missing_equals);
 
-        const auto& blk5 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[5]));
+        const auto& blk5 = std::get<ConstructLevel>(meta_cf[5]);
         CHECK(blk5._class == "AltInner");
         CHECK(blk5.name == "SwitchedBlock");
 
-        const auto& blk6 = std::get<ConstructLevel>(std::get<AstNode>(meta_cf[6]));
+        const auto& blk6 = std::get<ConstructLevel>(meta_cf[6]);
         CHECK(blk6._class == "CustomInner");
         CHECK(blk6.name == "ReturnedBlock");
 
         // Built-in G_OBJECT_L2 "Draw =" was NOT matched because user-supplied groups are isolated from built-ins
-        REQUIRE(std::holds_alternative<StatementNode>(std::get<AstNode>(meta_cf[7])));
-        CHECK(std::get<StatementNode>(std::get<AstNode>(meta_cf[7])).text == "Draw = W3DScriptedModelDraw ShouldStayStatement");
+        REQUIRE(std::holds_alternative<StatementNode>(meta_cf[7]));
+        CHECK(std::get<StatementNode>(meta_cf[7]).text == "Draw = W3DScriptedModelDraw ShouldStayStatement");
 
         // Custom DelimiterGroup with an optional level supports both wrapped and direct children, and rejects stacking
         ConstructFile opt_custom;
@@ -212,23 +212,6 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         REQUIRE(disk_meta.size() == 1);
         CHECK(disk_meta.active_group == 0);
 
-        // .str construct_with_metadata: auto-populated, caller-supplied default active_group, and out-of-range active_group
-        ConstructFile str_meta;
-        str_meta.name = "meta.str";
-        str_meta.file_content = "OBJECT:Hero\n    \"Aragorn\"\nEnd\n";
-        str_meta.construct_with_metadata();
-        REQUIRE(str_meta.size() == 1);
-        REQUIRE(str_meta.delimiters.size() == 1);
-        CHECK(str_meta.delimiters[0].is_str_schema());
-        CHECK(str_meta.active_group == 0);
-
-        str_meta.active_group.reset();
-        str_meta.construct_with_metadata();
-        CHECK(str_meta.active_group == 0);
-
-        str_meta.active_group = 5;
-        CHECK_THROWS_AS(str_meta.construct_with_metadata(), IniParseError);
-
         // Validation guards on user-supplied metadata for .ini/.inc
         ConstructFile bad_active;
         bad_active.name = "bad_active.ini";
@@ -247,23 +230,6 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         ConstructFile invalid_meta;
         invalid_meta.name = "invalid.ext";
         CHECK_THROWS_AS(invalid_meta.construct_with_metadata(), IniParseError);
-    }
-
-    SECTION("ConstructFile delegates .str files and preserves StrEntry, CommentNode, and StatementNode items") {
-        const std::string str_content =
-            "; top comment\n"
-            "\n"
-            "OrphanStmt\n"
-            "OBJECT:Hero\n"
-            "    \"Aragorn\"\n"
-            "End\n";
-        ConstructFile cf{ "lotr.str", false, str_content };
-        CHECK(cf.errors.size() == 1);
-        REQUIRE(cf.size() == 3);
-        REQUIRE(cf.delimiters.size() == 1);
-        CHECK(cf.delimiters[0].is_str_schema());
-        CHECK(cf.active_group == 0);
-        CHECK_FALSE(cf.print().empty());
     }
 
     SECTION("Optional module wrapper level (AddModule, ReplaceModule, InheritableModule) indents +1 when present and rejects stacking") {
@@ -429,7 +395,7 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(cf.errors.empty());
         CHECK(cf.warnings.empty());
         REQUIRE(cf.size() >= 2);
-        const auto& def_node = std::get<DefineNode>(std::get<AstNode>(cf[1]));
+        const auto& def_node = std::get<DefineNode>(cf[1]);
         CHECK(def_node.text == "#define DAMAGE_MACRO 100");
         CHECK(def_node.comment == "; macro cmt");
 
@@ -520,9 +486,9 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK(inc_cf.delimiters[0].schema_index() == object_idx);
         CHECK(inc_cf.delimiters[1].schema_index() == weapon_idx);
         CHECK(inc_cf.active_group == 0);
-        CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[0]))._class == "Draw =");
-        CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[1]))._class == "DamageNugget");
-        CHECK(std::get<ConstructLevel>(std::get<AstNode>(inc_cf[2]))._class == "Body =");
+        CHECK(std::get<ConstructLevel>(inc_cf[0])._class == "Draw =");
+        CHECK(std::get<ConstructLevel>(inc_cf[1])._class == "DamageNugget");
+        CHECK(std::get<ConstructLevel>(inc_cf[2])._class == "Body =");
     }
 
     SECTION("Handles negative level End and unclosed EOF in strict and non-strict modes") {
@@ -618,12 +584,7 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         CHECK_THROWS_AS(ScriptNode(invalid_257, ""), IniParseError);
         CHECK_THROWS_AS(ScriptNode("BeginScript", invalid_513), IniParseError);
 
-        // StrEntry
-        CHECK_NOTHROW(StrEntry{ valid_256, valid_512 });
-        CHECK_THROWS_AS(StrEntry(invalid_257, ""), IniParseError);
-        CHECK_THROWS_AS(StrEntry("GUI", invalid_513), IniParseError);
-
-        // Parser enforcement on INI blocks, BeginScript, StructuredValue blocks (FCurve/OVERRIDE), and STR entries
+        // Parser enforcement on INI blocks, BeginScript, and StructuredValue blocks (FCurve/OVERRIDE)
         const std::string overlong_ini_block = "Object " + invalid_257 + "\nEnd\n";
         CHECK_THROWS_AS(ConstructFile("bounds_block.ini", true, overlong_ini_block), IniParseError);
 
@@ -659,9 +620,6 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
             "    End\n"
             "End\n";
         CHECK_THROWS_AS(ConstructFile("bounds_override_cls.ini", true, overlong_override_class), IniParseError);
-
-        const std::string overlong_str = "OBJECT:" + invalid_513 + "\n    \"Text\"\nEnd\n";
-        CHECK_THROWS_AS(StrParser::parse_file("bounds.str", true, overlong_str), IniParseError);
     }
 }
 
@@ -687,9 +645,9 @@ TEST_CASE("ConstructFile detects closing End underflow below start_level in .inc
         CHECK(cf.errors[0].find("stray closing") != std::string::npos);
 
         REQUIRE(cf.size() == 3);
-        CHECK(std::get<ConstructLevel>(std::get<AstNode>(cf[0]))._class == "Draw =");
-        CHECK(std::get<StatementNode>(std::get<AstNode>(cf[1])).text == "End");
-        CHECK(std::get<ConstructLevel>(std::get<AstNode>(cf[2]))._class == "DamageNugget");
+        CHECK(std::get<ConstructLevel>(cf[0])._class == "Draw =");
+        CHECK(std::get<StatementNode>(cf[1]).text == "End");
+        CHECK(std::get<ConstructLevel>(cf[2])._class == "DamageNugget");
 
         REQUIRE(cf.delimiters.size() == 2);
         CHECK(cf.delimiters[0].schema_index() == object_idx);
@@ -762,9 +720,9 @@ TEST_CASE("Base-level group fallback skips already-tested built-in groups cleanl
     CHECK(cf.delimiters[2].schema_index() == weapon_idx);
     CHECK(cf.active_group == 0);
 
-    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[1])).text == "StandaloneTopA = 1");
-    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[3])).text == "StandaloneTopB = 2");
-    CHECK(std::get<StatementNode>(std::get<AstNode>(cf[5])).text == "StandaloneTopC = 3");
+    CHECK(std::get<StatementNode>(cf[1]).text == "StandaloneTopA = 1");
+    CHECK(std::get<StatementNode>(cf[3]).text == "StandaloneTopB = 2");
+    CHECK(std::get<StatementNode>(cf[5]).text == "StandaloneTopC = 3");
 
     const std::string printed = cf.print();
     ConstructFile reparsed{ "fallback_multi.ini", true, printed };

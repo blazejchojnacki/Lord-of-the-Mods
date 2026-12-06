@@ -32,26 +32,21 @@ def test_public_ini_exports_all_symbols() -> None:
         "SUPPORTED_EXTENSIONS",
         "IniParseError",
         "DelimiterGroup",
-        "FormatOptions",
+        "IniFormatOptions",
         "CommentNode",
         "StatementNode",
         "IncludeNode",
         "DefineNode",
         "ScriptNode",
         "ConstructLevel",
-        "StrEntry",
-        "StrDocument",
-        "StrParser",
         "ConstructFile",
         "AstNode",
-        "RootItem",
         "IniInspectionReport",
         "recognize_structure",
         "validate_include",
         "load_file",
         "scan_file_for_errors",
         "parse_ini",
-        "parse_str",
         "format_ini",
         "scan_ini",
         "inspect_ini",
@@ -69,5 +64,5 @@ def test_constants_and_exception_inheritance() -> None:
     assert ini.MAX_INI_FILE_SIZE == 64 * 1024 * 1024
     assert ini.SAGE_MAX_BLOCK_NAME_LEN == 256
     assert ini.SAGE_MAX_IDENTIFIER_LEN == 512
-    assert ini.SUPPORTED_EXTENSIONS == (".ini", ".inc", ".str")
+    assert ini.SUPPORTED_EXTENSIONS == (".ini", ".inc")
     assert issubclass(ini.IniParseError, ValueError)

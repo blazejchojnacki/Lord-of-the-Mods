@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/core/test_path_utils.cpp
- * @brief Unit tests for lotm::core UTF-8 path conversion, glob matching, and NTFS security helpers.
+ * @brief Unit tests for lotm::core UTF-8 path conversion, glob/wildcard matching, encoding detection, StableVector, and NTFS security helpers.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -8,10 +8,17 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <core/encoding.hpp>
+#include <core/exceptions.hpp>
 #include <core/path_utils.hpp>
+#include <core/stable_vector.hpp>
 #include <core/string_utils.hpp>
+
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <vector>
 
 using namespace lotm::core;
 
@@ -31,6 +38,11 @@ TEST_CASE("ASCII character classification, case conversion, trimming, and compar
         STATIC_REQUIRE(is_ascii_alpha('z'));
         STATIC_REQUIRE_FALSE(is_ascii_alpha('0'));
         STATIC_REQUIRE_FALSE(is_ascii_alpha('_'));
+
+        STATIC_REQUIRE(is_ascii_digit('0'));
+        STATIC_REQUIRE(is_ascii_digit('9'));
+        STATIC_REQUIRE_FALSE(is_ascii_digit('a'));
+        STATIC_REQUIRE_FALSE(is_ascii_digit('_'));
 
         STATIC_REQUIRE(to_lower_ascii_char('A') == 'a');
         STATIC_REQUIRE(to_lower_ascii_char('Z') == 'z');
@@ -55,12 +67,155 @@ TEST_CASE("ASCII character classification, case conversion, trimming, and compar
         STATIC_REQUIRE(ends_with_ci("lotr.str", ".STR"));
         STATIC_REQUIRE_FALSE(ends_with_ci(".in", ".ini"));
         STATIC_REQUIRE_FALSE(ends_with_ci("weapon.inc", ".ini"));
+
+        STATIC_REQUIRE(matches_wildcard_ci("ModuleTag_01", "moduletag_*"));
+        STATIC_REQUIRE(matches_wildcard_ci("ModuleTag_01", "ModuleTag_??"));
+        STATIC_REQUIRE(matches_wildcard_ci("GondorHero", "*hero**"));
+        STATIC_REQUIRE(matches_wildcard_ci("", "*"));
+        STATIC_REQUIRE_FALSE(matches_wildcard_ci("ModuleTag_01", "ModuleTag_?"));
+        STATIC_REQUIRE_FALSE(matches_wildcard_ci("Gondor/Hero", "Gondor\\Hero"));
     }
 
-    SECTION("Runtime to_lower_ascii string conversion") {
+    SECTION("Runtime to_lower_ascii and matches_wildcard_ci checks") {
         REQUIRE(to_lower_ascii("Data\\INI\\Weapon_01.INI") == "data\\ini\\weapon_01.ini");
         REQUIRE(to_lower_ascii("") == "");
+        REQUIRE(matches_wildcard_ci("W3DScriptedModelDraw", "w3d*draw"));
+        REQUIRE_FALSE(matches_wildcard_ci("W3DScriptedModelDraw", "w3d*body"));
     }
+}
+
+TEST_CASE("TextEncoding detection, UTF-16LE/BE decoding, and size limits", "[core][encoding]") {
+    SECTION("encoding_name maps every TextEncoding enumerator") {
+        STATIC_REQUIRE(encoding_name(TextEncoding::Utf8) == "utf-8");
+        STATIC_REQUIRE(encoding_name(TextEncoding::Utf8Sig) == "utf-8-sig");
+        STATIC_REQUIRE(encoding_name(TextEncoding::Cp1252) == "cp1252");
+        STATIC_REQUIRE(encoding_name(TextEncoding::Utf16Le) == "utf-16-le");
+        STATIC_REQUIRE(encoding_name(TextEncoding::Utf16Be) == "utf-16-be");
+
+        CHECK(encoding_name(TextEncoding::Utf8) == "utf-8");
+        CHECK(encoding_name(TextEncoding::Utf8Sig) == "utf-8-sig");
+        CHECK(encoding_name(TextEncoding::Cp1252) == "cp1252");
+        CHECK(encoding_name(TextEncoding::Utf16Le) == "utf-16-le");
+        CHECK(encoding_name(TextEncoding::Utf16Be) == "utf-16-be");
+    }
+
+    SECTION("prepare_utf8_view detects UTF-8, UTF-8-SIG, CP1252, UTF-16LE, and UTF-16BE") {
+        std::string storage;
+        TextEncoding enc = TextEncoding::Utf8;
+
+        const std::string_view plain = prepare_utf8_view("Plain ASCII", storage, MAX_TEXT_FILE_SIZE, &enc);
+        CHECK(plain == "Plain ASCII");
+        CHECK(enc == TextEncoding::Utf8);
+
+        storage.clear();
+        const std::string_view bom_utf8 = prepare_utf8_view("\xEF\xBB\xBF" "H\xC3\xA9ro", storage, MAX_TEXT_FILE_SIZE, &enc);
+        CHECK(bom_utf8 == "H\xC3\xA9ro");
+        CHECK(enc == TextEncoding::Utf8Sig);
+
+        storage.clear();
+        const std::string_view bom_cp1252 = prepare_utf8_view("\xEF\xBB\xBF\x93H\xE9ro\x94", storage, MAX_TEXT_FILE_SIZE, &enc);
+        CHECK(bom_cp1252 == "\xE2\x80\x9C" "H\xC3\xA9ro" "\xE2\x80\x9D");
+        CHECK(enc == TextEncoding::Cp1252);
+
+        storage.clear();
+        const std::string_view raw_cp1252 = prepare_utf8_view("Price \x80 10", storage, MAX_TEXT_FILE_SIZE, &enc);
+        CHECK(raw_cp1252 == "Price \xE2\x82\xAC 10");
+        CHECK(enc == TextEncoding::Cp1252);
+
+        // UTF-16LE BOM + ASCII 'A', U+00E9 (é), U+20AC (€), U+1F5E1 (surrogate pair)
+        const std::string utf16le_bytes(
+            "\xFF\xFE"
+            "A\x00"
+            "\xE9\x00"
+            "\xAC\x20"
+            "\x3D\xD8\xE1\xDD",
+            12
+        );
+        storage.clear();
+        const std::string_view from_le = prepare_utf8_view(utf16le_bytes, storage, MAX_TEXT_FILE_SIZE, &enc);
+        CHECK(enc == TextEncoding::Utf16Le);
+        CHECK(from_le == "A\xC3\xA9\xE2\x82\xAC\xF0\x9F\x97\xA1");
+
+        // UTF-16BE BOM + ASCII 'A', U+00E9 (é), U+20AC (€), U+1F5E1 (surrogate pair)
+        const std::string utf16be_bytes(
+            "\xFE\xFF"
+            "\x00" "A"
+            "\x00\xE9"
+            "\x20\xAC"
+            "\xD8\x3D\xDD\xE1",
+            12
+        );
+        storage.clear();
+        const std::string_view from_be = prepare_utf8_view(utf16be_bytes, storage, MAX_TEXT_FILE_SIZE, &enc);
+        CHECK(enc == TextEncoding::Utf16Be);
+        CHECK(from_be == "A\xC3\xA9\xE2\x82\xAC\xF0\x9F\x97\xA1");
+
+        CHECK_THROWS_AS(prepare_utf8_view("oversized", storage, 4, &enc), FileSizeLimitError);
+    }
+
+    SECTION("utf16_to_utf8 replaces lone surrogates and trailing odd bytes with U+FFFD") {
+        // Lone high surrogate followed by 'A', lone low surrogate, trailing lone high surrogate + odd byte
+        const std::string malformed_le(
+            "\x3D\xD8" "A\x00"
+            "\xE1\xDD"
+            "\x3D\xD8"
+            "Z",
+            9
+        );
+        const std::string decoded = utf16_to_utf8(malformed_le, false);
+        CHECK(decoded == "\xEF\xBF\xBD" "A" "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
+    }
+}
+
+TEST_CASE("StableVector positional mutations preserve element addresses and retire safely", "[core][stable_vector]") {
+    StableVector<std::string> vec;
+    vec.push_back("A");
+    vec.push_back("B");
+    vec.push_back("C");
+
+    const std::string* ptr_a = &vec[0];
+    const std::string* ptr_b = &vec[1];
+    const std::string* ptr_c = &vec[2];
+
+    // insert_at at front, middle, and clamped past end without invalidating existing pointers
+    vec.insert_at(0, "Start");
+    vec.insert_at(2, "Mid");
+    vec.insert_at(999, "End");
+    REQUIRE(vec.size() == 6);
+    CHECK(vec[0] == "Start");
+    CHECK(vec[1] == "A");
+    CHECK(vec[2] == "Mid");
+    CHECK(vec[3] == "B");
+    CHECK(vec[4] == "C");
+    CHECK(vec[5] == "End");
+    CHECK(&vec[1] == ptr_a);
+    CHECK(&vec[3] == ptr_b);
+    CHECK(&vec[4] == ptr_c);
+
+    // move_element preserves exact pointer identity across no-op, forward, and backward moves
+    vec.move_element(1, 1);
+    CHECK(&vec[1] == ptr_a);
+
+    vec.move_element(1, 4);
+    CHECK(vec[4] == "A");
+    CHECK(&vec[4] == ptr_a);
+    CHECK(&vec[2] == ptr_b);
+    CHECK(&vec[3] == ptr_c);
+
+    vec.move_element(4, 0);
+    CHECK(vec[0] == "A");
+    CHECK(&vec[0] == ptr_a);
+
+    // pop_at returns a detached copy while keeping the retired slot safely readable
+    const std::string popped = vec.pop_at(0);
+    CHECK(popped == "A");
+    CHECK(vec.size() == 5);
+    CHECK(*ptr_a == "A");
+
+    vec.clear();
+    CHECK(vec.empty());
+    CHECK(*ptr_b == "B");
+    CHECK(*ptr_c == "C");
 }
 
 TEST_CASE("UTF-8 path conversion roundtrip preserves non-ASCII characters", "[core][path_utils]") {

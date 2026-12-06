@@ -1,6 +1,6 @@
 /**
  * @file include/ini/parser.hpp
- * @brief Structural parser, iterative serializer, and chroot #include validator for SAGE .ini, .inc, and .str files.
+ * @brief Structural parser, iterative serializer, and chroot #include validator for SAGE .ini and .inc files.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <core/encoding.hpp>
 #include "ini/lexer.hpp"
 #include "ini/schema.hpp"
 #include "ini/ast.hpp"
@@ -38,11 +39,11 @@ namespace lotm::ini {
         std::span<const SerializableNodeRef> items,
         int start_level = 0,
         std::string_view file_type = ".ini",
-        const FormatOptions& options = {}
+        const IniFormatOptions& options = {}
     );
 
     /**
-     * @brief Recognizes the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file.
+     * @brief Recognizes the delimiter group and starting nesting depth of a SAGE .ini or .inc file.
      */
     [[nodiscard]] std::pair<std::optional<DelimiterGroup>, int> recognize_structure(
         std::string_view file_path,
@@ -61,30 +62,19 @@ namespace lotm::ini {
     );
 
     /**
-     * @brief Dedicated single-level parser for SAGE .str localization files.
+     * @brief Root AST representation of a fully parsed SAGE .ini or .inc configuration document.
      */
-    class StrParser {
-    public:
-        [[nodiscard]] static StrDocument parse_file(
-            std::string_view file_path,
-            bool strict = false,
-            std::optional<std::string_view> file_content = std::nullopt
-        );
-    };
-
-    /**
-     * @brief Root AST representation of a fully parsed SAGE .ini, .inc, or .str configuration document.
-     */
-    class ConstructFile : public SequenceMixin<ConstructFile, RootItem> {
+    class ConstructFile : public SequenceMixin<ConstructFile, AstNode> {
     public:
         std::string name{};
+        std::string source_encoding{ "utf-8" };
         std::vector<DelimiterGroup> delimiters{};
         std::optional<std::size_t> active_group{};
         int start_level{ 0 };
         bool strict{ false };
         std::optional<std::string> file_content{};
 
-        StableVector<RootItem> items{};
+        StableVector<AstNode> items{};
         int current_level{ 0 };
         std::vector<std::string> errors{};
         std::vector<std::string> warnings{};
@@ -103,12 +93,27 @@ namespace lotm::ini {
             std::span<const uint8_t> buffer
         );
 
+        /**
+         * @brief Returns a deep copy of this ConstructFile with clean transient parser state.
+         */
+        [[nodiscard]] ConstructFile clone() const {
+            ConstructFile copy;
+            copy.name = name;
+            copy.source_encoding = source_encoding;
+            copy.delimiters = delimiters;
+            copy.active_group = active_group;
+            copy.start_level = start_level;
+            copy.strict = strict;
+            copy.file_content = file_content;
+            copy.items = items;
+            copy.current_level = current_level;
+            copy.errors = errors;
+            copy.warnings = warnings;
+            return copy;
+        }
+
         void construct(bool preserve_metadata = false);
         void construct_with_metadata();
-
-        using SequenceMixin<ConstructFile, RootItem>::append;
-        void append(AstNode item) { items.emplace_back(std::move(item)); }
-        void append(StrEntry item) { items.emplace_back(std::move(item)); }
 
         [[nodiscard]] ConstructLevel* find_block(
             std::string_view block_class,
@@ -148,7 +153,7 @@ namespace lotm::ini {
             std::optional<std::string_view> block_identifier = std::nullopt
         );
 
-        [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
+        [[nodiscard]] std::string print(const IniFormatOptions& options = {}) const;
 
         [[nodiscard]] bool operator==(const ConstructFile& other) const noexcept {
             return name == other.name &&
@@ -166,7 +171,11 @@ namespace lotm::ini {
         std::vector<ContextFrame> context_stack_{};
         bool user_supplied_delimiters_{ false };
 
-        void construct_from_utf8_view(std::string_view content_view, bool preserve_metadata = false);
+        void construct_from_utf8_view(
+            std::string_view content_view,
+            bool preserve_metadata = false,
+            lotm::core::TextEncoding detected_encoding = lotm::core::TextEncoding::Utf8
+        );
         void append_to_active_context(AstNode node);
 
         template <typename NodeT>
@@ -199,7 +208,7 @@ namespace lotm::ini {
     };
 
     /**
-     * @brief Loads and normalizes a structured (.ini, .inc, .str) or raw (.txt) file.
+     * @brief Loads and normalizes a structured (.ini, .inc) or raw (.txt) file.
      */
     [[nodiscard]] std::pair<std::string, std::vector<DelimiterGroup>> load_file(
         std::string_view full_path

@@ -30,6 +30,13 @@ namespace lotm::core {
     }
 
     /**
+     * @brief Checks whether a character is an ASCII decimal digit ('0'-'9').
+     */
+    [[nodiscard]] constexpr bool is_ascii_digit(char c) noexcept {
+        return c >= '0' && c <= '9';
+    }
+
+    /**
      * @brief Converts an ASCII uppercase character to lowercase without locale dependency.
      */
     [[nodiscard]] constexpr char to_lower_ascii_char(char c) noexcept {
@@ -95,6 +102,43 @@ namespace lotm::core {
             return false;
         }
         return iequals_ascii(str.substr(str.size() - suffix.size()), suffix);
+    }
+
+    /**
+     * @brief Case-insensitive ASCII wildcard matcher supporting '*' and '?' without path normalization.
+     */
+    [[nodiscard]] constexpr bool matches_wildcard_ci(std::string_view text, std::string_view pattern) noexcept {
+        std::size_t t_idx = 0;
+        std::size_t p_idx = 0;
+        std::size_t star_idx = std::string_view::npos;
+        std::size_t match_idx = 0;
+
+        while (t_idx < text.size()) {
+            if (p_idx < pattern.size() &&
+                (pattern[p_idx] == '?' || to_lower_ascii_char(pattern[p_idx]) == to_lower_ascii_char(text[t_idx]))) {
+                ++t_idx;
+                ++p_idx;
+            }
+            else if (p_idx < pattern.size() && pattern[p_idx] == '*') {
+                star_idx = p_idx;
+                match_idx = t_idx;
+                ++p_idx;
+            }
+            else if (star_idx != std::string_view::npos) {
+                p_idx = star_idx + 1;
+                ++match_idx;
+                t_idx = match_idx;
+            }
+            else {
+                return false;
+            }
+        }
+
+        while (p_idx < pattern.size() && pattern[p_idx] == '*') {
+            ++p_idx;
+        }
+
+        return p_idx == pattern.size();
     }
 
     /**

@@ -33,7 +33,6 @@ def test_delimiter_group_bindings_and_validation() -> None:
     empty_group = ini.DelimiterGroup()
     assert len(empty_group) == 0
     assert not empty_group.is_static
-    assert not empty_group.is_str_schema
     assert empty_group.schema_index is None
     assert empty_group.optional_levels == []
     assert not empty_group.is_optional_level(0)
@@ -52,7 +51,6 @@ def test_delimiter_group_bindings_and_validation() -> None:
 
     assert len(g_object) > 0
     assert g_object.is_static
-    assert not g_object.is_str_schema
     assert g_object.schema_index == object_idx
     assert g_object.optional_levels == [1]
     assert not g_object.is_optional_level(0)
@@ -97,23 +95,11 @@ def test_delimiter_group_bindings_and_validation() -> None:
     with pytest.raises(IndexError):
         ini.DelimiterGroup.from_builtin(ini.DelimiterGroup.builtin_count())
 
-    str_group = ini.DelimiterGroup.from_str_schema()
-    assert len(str_group) == 1
-    assert str_group.is_static
-    assert str_group.is_str_schema
-    assert str_group.schema_index is None
-    assert str_group.optional_levels == []
-    assert "OBJECT" in str_group[0]
-    assert str_group == ini.DelimiterGroup.from_str_schema()
-    assert str_group != g_object
-    assert "origin='str'" in repr(str_group)
-
     custom_group = ini.DelimiterGroup(
         [["CustomRoot"], ["= Curve", "Single", "Two Words"]]
     )
     assert len(custom_group) == 2
     assert not custom_group.is_static
-    assert not custom_group.is_str_schema
     assert custom_group.schema_index is None
     assert custom_group.optional_levels == []
     assert custom_group[0] == ["CustomRoot"]
@@ -309,99 +295,6 @@ def test_construct_level_container_operations_and_indexing() -> None:
     )
     expected_block.items = [ini.StatementNode("Side = Men")]
     assert block == expected_block
-
-
-def test_str_entry_and_str_document_bindings(sample_str_file: Path) -> None:
-    """Verify StrEntry, StrDocument, and StrParser bindings."""
-    entry = ini.StrEntry(
-        category="OBJECT",
-        identifier="GondorSoldier",
-        comment="; lead",
-        header_comment="; hdr",
-        end_token="End",
-        end_comment="; end",
-        items=[ini.CommentNode("; c"), ini.StatementNode('"Soldier"')],
-    )
-    entry.category = "OBJECT"
-    entry.identifier = "GondorSoldier"
-    entry.comment = "; lead"
-    entry.header_comment = "; hdr"
-    entry.end_token = "End"
-    entry.end_comment = "; end"
-    entry.items = [ini.CommentNode("; c"), ini.StatementNode('"Soldier"')]
-
-    with pytest.raises(ini.IniParseError):
-        entry.category = "C" * 257
-    with pytest.raises(ini.IniParseError):
-        entry.identifier = "I" * 513
-
-    entry.append(ini.CommentNode("; appended child"))
-    assert len(entry) == 3
-    assert isinstance(entry[-1], ini.CommentNode)
-    entry[-1] = ini.CommentNode("; replaced child")
-    assert list(entry)[-1] == ini.CommentNode("; replaced child")
-
-    with pytest.raises(IndexError):
-        _ = entry[10]
-
-    expected_entry = ini.StrEntry(
-        category="OBJECT",
-        identifier="GondorSoldier",
-        comment="; lead",
-        header_comment="; hdr",
-        end_token="End",
-        end_comment="; end",
-        items=[
-            ini.CommentNode("; c"),
-            ini.StatementNode('"Soldier"'),
-            ini.CommentNode("; replaced child"),
-        ],
-    )
-    assert entry == expected_entry
-    assert "StrEntry" in repr(entry)
-    assert "OBJECT:GondorSoldier" in entry.print()
-
-    doc = ini.StrDocument("custom.str", [entry], ["warn 1"])
-    doc.name = "custom2.str"
-    doc.entries = [entry]
-    doc.errors = []
-    doc.append(ini.CommentNode("; doc tail"))
-    assert len(doc) == 2
-    assert isinstance(doc[0], ini.StrEntry)
-    doc[0].identifier = "GondorElite"
-    assert isinstance(doc[0], ini.StrEntry)
-    assert doc[0].identifier == "GondorElite"
-    doc[-1] = ini.CommentNode("; doc tail 2")
-    assert len(list(doc)) == 2
-    modified_entry = ini.StrEntry(
-        category="OBJECT",
-        identifier="GondorElite",
-        comment="; lead",
-        header_comment="; hdr",
-        end_token="End",
-        end_comment="; end",
-        items=[
-            ini.CommentNode("; c"),
-            ini.StatementNode('"Soldier"'),
-            ini.CommentNode("; replaced child"),
-        ],
-    )
-    expected_doc = ini.StrDocument(
-        "custom2.str",
-        [modified_entry, ini.CommentNode("; doc tail 2")],
-        [],
-    )
-    assert doc == expected_doc
-
-    with pytest.raises(IndexError):
-        _ = doc[10]
-
-    assert "StrDocument" in repr(doc)
-    assert "OBJECT:GondorElite" in doc.print()
-
-    parsed_doc = ini.StrParser.parse_file(sample_str_file, strict=True)
-    assert len(parsed_doc.entries) == 3
-    assert not parsed_doc.errors
 
 
 def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -> None:
@@ -926,128 +819,9 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     assert not custom_blk.missing_equals
 
 
-def test_str_document_and_entry_query_mutation_api() -> None:
-    """Verify fluent query/mutation methods on StrEntry and StrDocument with reference semantics and validation."""
-    raw_str = (
-        "; File comment\n"
-        "\n"
-        "OBJECT:GondorHero ; hdr\n"
-        '    "First \\"Hero\\"\\nSubtitle" ; cmt1\n'
-        "End\n"
-        "OBJECT:GondorHero\n"
-        '    "Second Hero" ; cmt2\n'
-        "End\n"
-        "OBJECT:GondorArcher\n"
-        '    "Gondor Archer"\n'
-        "End\n"
-        "GUI:StartLabel\n"
-        '    "Start Label"\n'
-        "End\n"
-        "GUI:EmptySlot\n"
-        "    ; no text yet\n"
-        "End\n"
-    )
-    doc = ini.parse_str("lotr.str", strict=True, file_content=raw_str)
-
-    # find_entry returns an internal reference that mutates the document in-place
-    first_hero = doc.find_entry("object:gondorhero")
-    assert first_hero is not None
-    assert first_hero.get_text() == 'First "Hero"\\nSubtitle'
-    first_hero.set_text('Renamed "Hero"')
-    assert '"Renamed \\"Hero\\"" ; cmt1' in doc.print()
-
-    # find_entry with split arguments and missing keys
-    archer = doc.find_entry("OBJECT", "GondorArcher")
-    assert archer is not None
-    assert archer.get_text() == "Gondor Archer"
-    assert doc.find_entry("OBJECT:DoesNotExist") is None
-
-    # Empty entry get_text respects default parameter
-    empty_slot = doc.find_entry("GUI:EmptySlot")
-    assert empty_slot is not None
-    assert empty_slot.get_text() is None
-    assert empty_slot.get_text(default="Fallback") == "Fallback"
-
-    # find_all returns live internal references
-    all_heroes = doc.find_all("OBJECT:GondorHero")
-    assert len(all_heroes) == 2
-    assert len(doc.find_all("OBJECT")) == 3
-    all_heroes[1].set_text("Live Ref Updated")
-    assert doc.get_text("OBJECT:GondorHero") == "Live Ref Updated"
-
-    # get_text follows SAGE last-wins override precedence and default fallback
-    assert doc.get_text("GUI:StartLabel") == "Start Label"
-    assert doc.get_text("GUI") is None
-    assert doc.get_text("GUI:EmptySlot", default="DefaultVal") == "DefaultVal"
-    assert doc.get_text("OBJECT:Missing") is None
-    assert (
-        doc.get_text("OBJECT:Missing", default="MissingFallback") == "MissingFallback"
-    )
-
-    # set_text updates last duplicate in-place, fills empty entries, and creates new entries
-    doc.set_text("OBJECT:GondorHero", 'King "Aragorn"')
-    assert doc.get_text("OBJECT:GondorHero") == 'King "Aragorn"'
-    assert '"King \\"Aragorn\\"" ; cmt2' in doc.print()
-
-    doc.set_text("GUI:EmptySlot", "Filled Slot")
-    assert doc.get_text("GUI:EmptySlot") == "Filled Slot"
-
-    long_tooltip = "T" * 1024
-    doc.set_text("TOOLTIP:LongHelp", long_tooltip)
-    assert doc.get_text("TOOLTIP:LongHelp") == long_tooltip
-
-    # Validation checks on StrEntry.set_text and StrDocument.set_text
-    with pytest.raises(ValueError, match="newline"):
-        first_hero.set_text("Line1\nLine2")
-    with pytest.raises(ValueError, match="cannot be empty"):
-        doc.set_text("   ", "Text")
-    with pytest.raises(ValueError, match="CATEGORY:Identifier"):
-        doc.set_text("GUI", "Text")
-    with pytest.raises(ValueError, match="CATEGORY:Identifier"):
-        doc.set_text("GUI:", "Text")
-    with pytest.raises(ValueError, match="invalid whitespace or separator"):
-        doc.set_text("Bad Cat:Id", "Text")
-    with pytest.raises(ValueError, match="newline"):
-        doc.set_text("OBJECT:Bad\nId", "Text")
-    with pytest.raises(ValueError, match="newline"):
-        doc.set_text("OBJECT:GoodId", "Line1\rLine2")
-    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
-        doc.set_text("C" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1) + ":Id", "Text")
-    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
-        doc.set_text("OBJECT:" + "I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1), "Text")
-
-    # Strict and lenient parse_str rejection of bare headers or empty identifiers
-    with pytest.raises(ini.IniParseError, match="missing ':'"):
-        ini.parse_str("bare.str", strict=True, file_content='GUI\n    "Bare"\nEnd\n')
-    with pytest.raises(ini.IniParseError, match="missing ':'"):
-        ini.parse_str(
-            "no_colon.str",
-            strict=True,
-            file_content='OBJECT MissingColon\n    "Text"\nEnd\n',
-        )
-    with pytest.raises(ini.IniParseError, match="missing identifier after ':'"):
-        ini.parse_str(
-            "empty_id.str", strict=True, file_content='OBJECT:\n    "Text"\nEnd\n'
-        )
-    lenient_bare = ini.parse_str(
-        "bare.str", strict=False, file_content='GUI\n    "Bare"\nEnd\n'
-    )
-    assert len(lenient_bare.errors) == 1
-    assert "missing ':'" in lenient_bare.errors[0]
-
-    # remove_entry supports single and all_occurrences deletion
-    assert doc.remove_entry("OBJECT:GondorHero") is True
-    assert len(doc.find_all("OBJECT:GondorHero")) == 1
-    assert doc.remove_entry("OBJECT", all_occurrences=True) is True
-    assert doc.find_all("OBJECT") == []
-    assert doc.remove_entry("OBJECT:Missing") is False
-
-
 def test_delimiter_group_names() -> None:
-    """Verify PascalCase names on built-in, STR, parsed, and custom DelimiterGroups."""
+    """Verify PascalCase names on built-in, parsed, and custom DelimiterGroups."""
     assert ini.DelimiterGroup().name == ""
-    assert ini.DelimiterGroup.from_str_schema().name == "StrSchema"
-    assert "name='StrSchema'" in repr(ini.DelimiterGroup.from_str_schema())
 
     _, g_single = _find_builtin_group("Armor")
     _, g_object = _find_builtin_group("Object")
@@ -1077,13 +851,6 @@ def test_delimiter_group_names() -> None:
     )
     assert [grp.name for grp in multi_doc.delimiters] == ["SingleLevel", "Object"]
 
-    str_doc = ini.parse_ini(
-        "names.str",
-        strict=True,
-        file_content='OBJECT:Hero\n    "Hero"\nEnd\n',
-    )
-    assert [grp.name for grp in str_doc.delimiters] == ["StrSchema"]
-
     # Custom DelimiterGroup with optional name preserves structural equality and validates bounds
     named_custom = ini.DelimiterGroup(
         [["ArmySummaryDescription"], ["UnitCategory"]],
@@ -1103,3 +870,82 @@ def test_delimiter_group_names() -> None:
         ini.DelimiterGroup([["Root"]], name="Bad\rName")
     with pytest.raises(ValueError, match="maximum allowed length"):
         ini.DelimiterGroup([["Root"]], name="N" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1))
+
+
+def test_ini_positional_mutations_and_clone() -> None:
+    """Verify insert, pop, move, del, clear, and deep clone() on ConstructFile and ConstructLevel."""
+    doc = ini.parse_ini(
+        "mut.ini",
+        strict=True,
+        file_content=(
+            "Weapon FirstSword\n"
+            "    Damage = 10\n"
+            "    AttackRange = 20\n"
+            "End\n"
+            "Weapon SecondSword\n"
+            "    Damage = 30\n"
+            "End\n"
+        ),
+    )
+
+    first_ref = doc[0]
+    assert isinstance(first_ref, ini.ConstructLevel)
+
+    # insert() preserves live sibling references and clamps out-of-range indices
+    doc.insert(0, ini.CommentNode("; top"))
+    doc.insert(-50, ini.CommentNode("; clamped start"))
+    doc.insert(500, ini.CommentNode("; clamped end"))
+    assert len(doc) == 5
+    first_ref.set_value("Damage", "15")
+    assert doc.find_block("Weapon", "FirstSword") is not None
+    assert doc.find_block("Weapon", "FirstSword") == first_ref
+
+    # move() preserves live proxy identity across forward, backward, and negative moves
+    doc.move(2, 0)
+    assert isinstance(doc[0], ini.ConstructLevel)
+    first_ref.name = "MovedSword"
+    assert doc[0].name == "MovedSword"
+    doc.move(-1, 1)
+    assert doc[1] == ini.CommentNode("; clamped end")
+
+    with pytest.raises(IndexError):
+        doc.move(0, 99)
+
+    popped_cmt = doc.pop(1)
+    assert popped_cmt == ini.CommentNode("; clamped end")
+    popped_last = doc.pop()
+    assert isinstance(popped_last, ini.ConstructLevel)
+    assert popped_last.name == "SecondSword"
+    del doc[-1]
+    assert len(doc) == 2
+
+    with pytest.raises(IndexError):
+        doc.pop(99)
+    with pytest.raises(IndexError):
+        del doc[99]
+
+    # ConstructLevel positional mutations and clone()
+    wpn = doc[0]
+    assert isinstance(wpn, ini.ConstructLevel)
+    dmg_stmt = wpn[0]
+    assert isinstance(dmg_stmt, ini.StatementNode)
+    wpn.insert(0, ini.CommentNode("; pre"))
+    wpn.move(1, 0)
+    dmg_stmt.text = "Damage = 99"
+    assert wpn[0] == ini.StatementNode("Damage = 99")
+    assert wpn.pop(-1) == ini.StatementNode("AttackRange = 20")
+    del wpn[-1]
+    assert len(wpn) == 1
+
+    wpn_copy = wpn.clone()
+    assert wpn_copy == wpn
+    wpn_copy.set_value("Damage", "500")
+    assert wpn.get_value("Damage") == "99"
+    assert wpn_copy.get_value("Damage") == "500"
+
+    doc_copy = doc.clone()
+    assert doc_copy == doc
+    assert doc_copy.source_encoding == doc.source_encoding
+    doc_copy.clear()
+    assert len(doc_copy) == 0
+    assert len(doc) == 2

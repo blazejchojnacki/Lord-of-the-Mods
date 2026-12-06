@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/ini/test_serializer.cpp
- * @brief Unit tests for iterative serialization and FormatOptions rules in lotm::ini.
+ * @brief Unit tests for iterative serialization and IniFormatOptions rules in lotm::ini.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -12,7 +12,7 @@
 
 using namespace lotm::ini;
 
-TEST_CASE("Iterative serialization covers all AST and STR node variations", "[ini][serializer]") {
+TEST_CASE("Iterative serialization covers all INI/INC AST node variations", "[ini][serializer]") {
     SECTION("ConstructLevel, ScriptNode, IncludeNode, DefineNode, StatementNode, and CommentNode serialization") {
         ConstructLevel root_block{ "Object", "GondorTower", "", "; line 1\n  ; line 2", "; root hdr", "End", "; root end" };
         root_block.append(CommentNode{ "; inner standalone" });
@@ -60,37 +60,12 @@ TEST_CASE("Iterative serialization covers all AST and STR node variations", "[in
         const ScriptNode standalone_scr{ "BeginScript", "", "", "", "", "",{ "x = 1" } };
         CHECK(standalone_scr.print(1, ".ini") == "    BeginScript\n        x = 1\n");
     }
-
-    SECTION("StrEntry and StrDocument serialization") {
-        StrEntry e1{ "OBJECT", "GondorArcher", "; lead cmt", "; hdr cmt", "End", "; end cmt",{
-            CommentNode{ "; inside str" },
-            StatementNode{ "\"Gondor Archer\"", "; text cmt" }
-        } };
-        CHECK(e1.print() ==
-            "; lead cmt\n"
-            "OBJECT:GondorArcher ; hdr cmt\n"
-            "    ; inside str\n"
-            "    \"Gondor Archer\" ; text cmt\n"
-            "End ; end cmt\n"
-        );
-
-        StrEntry e2_unclosed{ "GUI", "", "", "", "", "",{
-            StatementNode{ "\"No Identifier\"", "" }
-        } };
-        CHECK(e2_unclosed.print() ==
-            "GUI\n"
-            "    \"No Identifier\"\n"
-        );
-
-        StrDocument doc{ "test.str",{ e1, CommentNode{ "; doc cmt" } },{} };
-        CHECK(doc.print() == e1.print() + "\n; doc cmt\n\n");
-    }
 }
 
-TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments, ends, and blank lines", "[ini][serializer][format_options]") {
-    SECTION("Default FormatOptions equals lossless serialization") {
-        const FormatOptions defaults{};
-        const FormatOptions copy = defaults;
+TEST_CASE("IniFormatOptions rules normalize indentation, equals, headers, comments, ends, and blank lines", "[ini][serializer][format_options]") {
+    SECTION("Default IniFormatOptions and IniFormatOptions::canonical() preset") {
+        const IniFormatOptions defaults{};
+        const IniFormatOptions copy = defaults;
         CHECK(defaults == copy);
         CHECK(defaults.indent == LEVEL_INDENT);
         CHECK_FALSE(defaults.enforce_equals);
@@ -99,6 +74,16 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
         CHECK_FALSE(defaults.normalize_statement_equals);
         CHECK_FALSE(defaults.normalize_comments);
         CHECK_FALSE(defaults.coalesce_blank_lines);
+
+        const IniFormatOptions canon = IniFormatOptions::canonical();
+        CHECK(canon.indent == LEVEL_INDENT);
+        CHECK(canon.enforce_equals);
+        CHECK(canon.normalize_end_tokens);
+        CHECK(canon.normalize_header_spacing);
+        CHECK(canon.normalize_statement_equals);
+        CHECK(canon.normalize_comments);
+        CHECK(canon.coalesce_blank_lines);
+        CHECK_FALSE(canon == defaults);
     }
 
     SECTION("Optional '=' records warnings, preserves lossless output by default, and enforces '=' when requested") {
@@ -137,7 +122,7 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
         CHECK(lossless.find("        Color = FCurve\n") != std::string::npos);
 
         // enforce_equals=true restores canonical '=' on Draw, AnimationState, AddEmotion OVERRIDE, and Size FCurve
-        FormatOptions eq_opts;
+        IniFormatOptions eq_opts;
         eq_opts.enforce_equals = true;
         const std::string enforced = doc.print(eq_opts);
         CHECK(enforced.find("    Draw = W3DScriptedModelDraw ModuleTag_Draw\n") != std::string::npos);
@@ -150,7 +135,7 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
         CHECK(enforced.find("    Behavior = AIUpdateInterface ModuleTag_AI\n") != std::string::npos);
     }
 
-    SECTION("Full canonical FormatOptions across ConstructFile, ConstructLevel, ScriptNode, and statements") {
+    SECTION("Full canonical IniFormatOptions across ConstructFile, ConstructLevel, ScriptNode, and statements") {
         const std::string raw_ini =
             "//   leading line 1\n"
             ";   leading line 2\n"
@@ -170,14 +155,7 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
 
         ConstructFile doc{ "canonical.ini", true, raw_ini };
 
-        FormatOptions opts;
-        opts.indent = "\t";
-        opts.enforce_equals = true;
-        opts.normalize_end_tokens = true;
-        opts.normalize_header_spacing = true;
-        opts.normalize_statement_equals = true;
-        opts.normalize_comments = true;
-        opts.coalesce_blank_lines = true;
+        const IniFormatOptions opts = IniFormatOptions::canonical("\t");
 
         const std::string formatted = doc.print(opts);
         const std::string expected =
@@ -197,28 +175,5 @@ TEST_CASE("FormatOptions rules normalize indentation, equals, headers, comments,
             "\tEndScript ; scr end\n"
             "End ; root end\n\n";
         CHECK(formatted == expected);
-    }
-
-    SECTION("FormatOptions applies to StrEntry and StrDocument including blank line coalescing") {
-        StrEntry e1{ "OBJECT", "GondorSword", "// lead", "// hdr", "END", "// end",{
-            CommentNode{ "//   inner" },
-            StatementNode{ "\"Sword\"", "// text" }
-        } };
-        StrDocument doc{ "test.str",{ e1, CommentNode{ "// tail" } },{} };
-
-        FormatOptions opts;
-        opts.normalize_end_tokens = true;
-        opts.normalize_header_spacing = true;
-        opts.normalize_comments = true;
-        opts.coalesce_blank_lines = true;
-
-        const std::string expected =
-            "; lead\n"
-            "OBJECT:GondorSword ; hdr\n"
-            "    ; inner\n"
-            "    \"Sword\" ; text\n"
-            "End ; end\n\n"
-            "; tail\n\n";
-        CHECK(doc.print(opts) == expected);
     }
 }

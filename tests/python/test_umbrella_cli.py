@@ -109,3 +109,17 @@ def test_umbrella_cli_entry_invokes_sys_exit(
 
     assert exc_info.value.code == cli.EXIT_SUCCESS
     assert out_big.is_file()
+
+
+def test_umbrella_cli_strings_inspect_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify that lotm routes 'strings inspect' commands correctly through the umbrella parser."""
+    str_file = tmp_path / "lotr.str"
+    str_file.write_text('OBJECT:GondorSword\n    "Sword"\nEnd\n', encoding="utf-8")
+
+    argv = ["strings", "inspect", str(str_file)]
+
+    assert cli.main(argv) == cli.EXIT_SUCCESS
+    stdout, _ = capsys.readouterr()
+    assert "OBJECT: 1" in stdout

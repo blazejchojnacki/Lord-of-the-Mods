@@ -1,6 +1,6 @@
 """
 @file src/lotm/ini/diagnostics.py
-@brief Structural scanning and AST inspection utilities for SAGE .ini, .inc, and .str files.
+@brief Structural scanning and AST inspection utilities for SAGE .ini and .inc files.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from lotm._core import ini as _ini
 
-from .parser import SUPPORTED_EXTENSIONS, RootItem
+from .parser import SUPPORTED_EXTENSIONS, AstNode
 
 ConstructFile = _ini.ConstructFile
 ConstructLevel = _ini.ConstructLevel
@@ -24,20 +24,19 @@ DefineNode = _ini.DefineNode
 IncludeNode = _ini.IncludeNode
 IniParseError = _ini.IniParseError
 ScriptNode = _ini.ScriptNode
-StrEntry = _ini.StrEntry
 
 
 @dataclass(frozen=True)
 class IniInspectionReport:
     """
-    Structured summary of a parsed SAGE .ini, .inc, or .str document.
+    Structured summary of a parsed SAGE .ini or .inc document.
 
     Attributes
     ----------
     file_path : Path
         Path to the inspected configuration document.
     file_type : str
-        Normalized lowercase file extension ('.ini', '.inc', or '.str').
+        Normalized lowercase file extension ('.ini' or '.inc').
     start_level : int
         Recognized starting nesting depth (0 for top-level files, >=0 for .inc).
     define_count : int
@@ -45,9 +44,9 @@ class IniInspectionReport:
     include_count : int
         Total number of #include directives across all nesting levels.
     total_top_level_items : int
-        Number of root-level AST nodes or StrEntry items.
+        Number of root-level AST nodes.
     block_counts : dict[str, int]
-        Frequency map of top-level ConstructLevel classes or StrEntry categories.
+        Frequency map of top-level ConstructLevel classes and BeginScript blocks.
     errors : list[str]
         List of structural or delimiter mismatch diagnostics.
     warnings : list[str]
@@ -124,7 +123,7 @@ def scan_ini(
     Parameters
     ----------
     target_path : str | os.PathLike[str]
-        File path or root directory to scan recursively for .ini, .inc, and .str files.
+        File path or root directory to scan recursively for .ini and .inc files.
     strict : bool, default=False
         If True, raises IniParseError on the first file containing structural errors.
     include_warnings : bool, default=False
@@ -163,15 +162,15 @@ def scan_ini(
     return report
 
 
-def _count_defines(items: list[RootItem]) -> int:
+def _count_defines(items: list[AstNode]) -> int:
     """Count top-level DefineNode instances in a root AST item list."""
     return sum(1 for node in items if isinstance(node, DefineNode))
 
 
-def _count_includes_iterative(items: list[RootItem]) -> int:
+def _count_includes_iterative(items: list[AstNode]) -> int:
     """Count IncludeNode instances iteratively across an AST item list."""
     count = 0
-    stack: list[RootItem] = list(items)
+    stack: list[AstNode] = list(items)
     while stack:
         node = stack.pop()
         if isinstance(node, IncludeNode):
@@ -194,7 +193,7 @@ def inspect_ini(
     Parameters
     ----------
     file_path : str | os.PathLike[str]
-        Path to the .ini, .inc, or .str file.
+        Path to the .ini or .inc file.
     strict : bool, default=False
         If True, raises IniParseError if structural errors are present.
     warn_as_error : bool, default=False
@@ -236,9 +235,6 @@ def inspect_ini(
     for item in top_items:
         if isinstance(item, ConstructLevel):
             key = item._class or "<AnonymousBlock>"
-            block_counts[key] = block_counts.get(key, 0) + 1
-        elif isinstance(item, StrEntry):
-            key = item.category or "<Uncategorized>"
             block_counts[key] = block_counts.get(key, 0) + 1
         elif isinstance(item, ScriptNode):
             block_counts["BeginScript"] = block_counts.get("BeginScript", 0) + 1

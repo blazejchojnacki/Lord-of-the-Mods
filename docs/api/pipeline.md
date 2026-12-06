@@ -1,9 +1,9 @@
 # Lord-of-the-Mods
 # `lotm.pipeline` — Zero-Copy Archive-to-AST Pipeline API
 
-[← Back to Python API Reference](../python-api.md) | [`lotm.big`](big.md) | [`lotm.ini`](ini.md) | [`lotm.workspace`](workspace.md)
+[← Back to Python API Reference](../python-api.md) | [`lotm.big`](big.md) | [`lotm.ini`](ini.md) | [`lotm.strings`](strings.md) | [`lotm.workspace`](workspace.md)
 
-The `lotm.pipeline` package bridges `lotm.big` and `lotm.ini` so `.ini`, `.inc`, and `.str` entries can be parsed zero-copy from a `BigArchive` or `BigOverlay`, mutated or formatted in AST form, and repacked into memory, disk, or standalone delta patch `.big` archives.
+The `lotm.pipeline` package bridges `lotm.big`, `lotm.ini`, and `lotm.strings` so `.ini`, `.inc`, and `.str` entries can be parsed zero-copy from a `BigArchive` or `BigOverlay`, mutated or formatted in AST form, and repacked into memory, disk, or standalone delta patch `.big` archives while preserving source character encodings.
 
 ## Public Exports & Type Aliases
 
@@ -41,6 +41,8 @@ class ArchiveEditor:
 * When given a filesystem path, `ArchiveEditor` opens and owns the underlying `BigArchive` and releases it on `.close()` or context manager exit.
 * When given an already-open `BigArchive` or `BigOverlay`, `ArchiveEditor` borrows the handle and leaves it open upon exit.
 * Raises `FileNotFoundError` if a path does not exist, or `BigArchiveError` if a borrowed handle is already closed or closed mid-session.
+* **Lightweight Dirty Tracking:** Opening an entry via `open_ini()` or `open_str()` records 16-byte BLAKE2b digests and does **not** count as an edit until the AST is mutated, explicitly formatted, or re-encoded.
+* **Encoding Preservation:** Modified `.ini`, `.inc`, and `.str` entries serialize back using their detected `source_encoding` (including UTF-8-SIG and UTF-16LE/BE BOMs) unless overridden with `set_encoding()`. If new characters cannot be encoded in the target legacy codec (e.g., `cp1252`), `ArchiveEditor` emits a `UserWarning` and falls back to UTF-8.
 
 ### Lifecycle
 * **Context Manager:** `with ArchiveEditor(source) as editor:`
@@ -48,13 +50,23 @@ class ArchiveEditor:
 * **`.close() -> None`**: Closes owned resources and marks the editor closed.
 
 ### Opening & Mutating ASTs
-* **`open_ini(entry_name: str, *, strict: bool = False) -> ConstructFile`**: Parses a `.ini` or `.inc` entry zero-copy into a cached `ConstructFile` AST. Repeated calls for the same case-insensitive path return the same live AST instance. If raw bytes were previously staged via `put_bytes()`, parses those staged bytes instead of the base archive.
-* **`open_str(entry_name: str, *, strict: bool = False) -> StrDocument`**: Parses a `.str` localization entry zero-copy into a cached `StrDocument` AST with the same caching and staged-override semantics.
-* **`edit_ini(entry_name: str, mutator: Callable[[ConstructFile], None], *, strict: bool = False, format_options: FormatOptions | None = None) -> ConstructFile`**: Opens (or retrieves) the cached `ConstructFile`, invokes `mutator(doc)` in-place, and records optional `FormatOptions` for serialization.
-* **`edit_str(entry_name: str, mutator: Callable[[StrDocument], None], *, strict: bool = False, format_options: FormatOptions | None = None) -> StrDocument`**: Opens (or retrieves) the cached `StrDocument`, invokes `mutator(doc)` in-place, and records optional `FormatOptions`.
+* **`open_ini(entry_name: str, *, strict: bool = False) -> ConstructFile`**: Parses a `.ini` or `.inc` entry zero-copy into a cached `ConstructFile` AST without marking it dirty. Repeated calls for the same case-insensitive path return the same live AST instance. If raw bytes were previously staged via `put_bytes()`, parses those staged bytes instead of the base archive.
+* **`open_str(entry_name: str, *, strict: bool = False) -> StrDocument`**: Parses a `.str` localization entry zero-copy via `lotm.strings` into a cached `StrDocument` AST with the same caching and dirty-tracking semantics.
+* **`edit_ini(entry_name: str, mutator: Callable[[ConstructFile], None], *, strict: bool = False, format_options: IniFormatOptions | None = None) -> ConstructFile`**: Opens (or retrieves) the cached `ConstructFile`, invokes `mutator(doc)` in-place, and records optional `IniFormatOptions` for serialization.
+* **`edit_str(entry_name: str, mutator: Callable[[StrDocument], None], *, strict: bool = False, format_options: StrFormatOptions | None = None) -> StrDocument`**: Opens (or retrieves) the cached `StrDocument`, invokes `mutator(doc)` in-place, and records optional `StrFormatOptions`.
+
+### Interactive Session Controls
+* **`.has_changes -> bool`**: `True` if any entry has pending AST mutations, formatting/encoding changes, raw `put_bytes` overrides, or removal markers.
+* **`.staged_entries -> list[str]`**: Sorted canonical BIG4 names of all entries with pending edits, additions, or removals.
+* **`is_staged(entry_name: str) -> bool`**: `True` if `entry_name` has pending modifications, additions, or a removal marker.
+* **`discard(entry_name: str) -> bool`**: Evicts cached AST, format options, encoding override, raw `put_bytes` override, and removal marker for `entry_name`. Returns `True` if any cached or staged state existed.
+* **`clear_staged() -> None`**: Discards all cached ASTs, staged byte overrides, and removal markers across the session.
+* **`set_format_options(entry_name: str, options: IniFormatOptions | StrFormatOptions | None) -> None`**: Attaches or clears `IniFormatOptions` (`.ini`/`.inc`) or `StrFormatOptions` (`.str`) for `entry_name`, opening the entry lazily if needed.
+* **`set_encoding(entry_name: str, encoding: str) -> None`**: Overrides the output codec (e.g. `"utf-8"`, `"utf-8-sig"`, `"cp1252"`, `"utf-16-le"`, `"utf-16-be"`) for a `.ini`, `.inc`, or `.str` entry.
+* **`preview_entry_bytes(entry_name: str) -> bytes`**: Renders the effective bytes for `entry_name` using active format options and encoding (or returns original archive bytes if untouched; raises `BigArchiveError` if marked for removal).
 
 ### Batch Formatting, Stages & Raw Overrides
-* **`format_entries(filter_pattern: str = "*", *, strict: bool = False, options: FormatOptions | None = None) -> list[str]`**: Loads and applies `FormatOptions` to all active (non-removed) `.ini`, `.inc`, and `.str` entries matching `filter_pattern` (including newly staged additions). Returns canonical formatted entry names.
+* **`format_entries(filter_pattern: str = "*", *, strict: bool = False, options: IniFormatOptions | None = None, str_options: StrFormatOptions | None = None) -> list[str]`**: Loads and applies `IniFormatOptions` (for `.ini`/`.inc`) and `StrFormatOptions` (for `.str`, projecting shared fields from `options` when `str_options` is `None`) to all active entries matching `filter_pattern`. Returns canonical formatted entry names.
 * **`apply_stage(stage: EntryStage, *, filter_pattern: str = "*", strict: bool = False) -> list[str]`**: Applies a pluggable `EntryStage` to all active entries matching both `filter_pattern` and `stage.matches(entry_name)`, composing cleanly on top of previously staged AST or raw edits. Returns canonical transformed entry names.
 * **`put_bytes(entry_name: str, data: Buffer) -> None`**: Stages a raw binary or text payload, replacing an existing entry or adding a new one (raises `ValueError` if `entry_name` is empty).
 * **`remove(entry_name: str) -> bool`**: Marks `entry_name` as removed from full-archive outputs. Returns `True` if the entry existed and was active prior to removal.
@@ -66,19 +78,23 @@ class ArchiveEditor:
 * **`save_patch(output_file, progress_callback=None) -> TransformResult`**: Writes a standalone BIG4 delta patch atomically to `output_file`.
 
 ```python
-from lotm.ini import FormatOptions
+from lotm.ini import IniFormatOptions
 from lotm.pipeline import ArchiveEditor
+from lotm.strings import StrFormatOptions
 
 with ArchiveEditor("01_ini.big") as editor:
     doc = editor.open_ini("data/ini/weapon.ini", strict=True)
+    assert not editor.has_changes
+
     sword = doc.find_block("Weapon", "GondorSword")
     if sword is not None:
         sword.set_value("Damage", "120")
 
+    editor.set_format_options("data/ini/weapon.ini", IniFormatOptions.canonical())
     editor.edit_str(
         "lang/lotr.str",
         lambda str_doc: str_doc.set_text("OBJECT:GondorSword", "Forged Gondor Sword"),
-        format_options=FormatOptions(normalize_end_tokens=True),
+        format_options=StrFormatOptions.canonical(),
     )
     editor.put_bytes("data/ini/new_spell.ini", b"SpecialPower SpellTest\nEnd\n")
     editor.remove("data/ini/deprecated.inc")
@@ -101,11 +117,11 @@ class EntryStage(Protocol):
 ```
 
 ### Built-In Stages
-All built-in stages are frozen dataclasses implementing `EntryStage`:
+All built-in stages are frozen dataclasses implementing `EntryStage` and preserving detected `source_encoding` (with `UserWarning` UTF-8 fallback):
 
-* **`IniAstStage(mutator, extensions=(".ini", ".inc"), format_options=None)`**: Parses matching `.ini`/`.inc` payloads zero-copy into a `ConstructFile`, invokes `mutator(doc)`, and serializes to UTF-8 `bytes` with optional `format_options`.
-* **`StrAstStage(mutator, format_options=None)`**: Parses matching `.str` payloads zero-copy into a `StrDocument`, invokes `mutator(doc)`, and serializes to UTF-8 `bytes` with optional `format_options`.
-* **`FormatConfigStage(options=None, extensions=(".ini", ".inc", ".str"))`**: Parses matching `.ini`, `.inc`, or `.str` payloads zero-copy and serializes them with `options` (defaulting to `FormatOptions()`) into UTF-8 `bytes`.
+* **`IniAstStage(mutator, extensions=(".ini", ".inc"), format_options=None)`**: Parses matching `.ini`/`.inc` payloads zero-copy into a `ConstructFile`, invokes `mutator(doc)`, and serializes with optional `IniFormatOptions`.
+* **`StrAstStage(mutator, format_options=None)`**: Parses matching `.str` payloads zero-copy into a `StrDocument`, invokes `mutator(doc)`, and serializes with optional `StrFormatOptions`.
+* **`FormatConfigStage(options=None, str_options=None, extensions=(".ini", ".inc", ".str"))`**: Parses matching `.ini`, `.inc`, or `.str` payloads zero-copy and serializes them with `options` / `str_options`.
 
 ---
 
@@ -120,7 +136,8 @@ def transform_archive(
     transforms: Mapping[str, Callable[[ConstructFile], None]] | None = None,
     stages: Sequence[EntryStage] | None = None,
     filter_pattern: str | None = None,
-    format_options: FormatOptions | None = None,
+    format_options: IniFormatOptions | None = None,
+    str_format_options: StrFormatOptions | None = None,
     strict: bool = False,
     patch_only: bool = False,
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
@@ -129,11 +146,11 @@ def transform_archive(
 
 Executes an archive-to-AST transformation pipeline in a single call:
 1. Applies any per-entry `transforms` (`{entry_name: mutator_fn}`) via `edit_ini()`.
-2. Applies `stages` in order (scoped by `filter_pattern or "*"`). If `stages` is omitted and `filter_pattern` or `format_options` (without `transforms`) is provided, runs `format_entries()`.
+2. Applies `stages` in order (scoped by `filter_pattern or "*"`). If `stages` is omitted and `filter_pattern`, `format_options`, or `str_format_options` (without `transforms`) is provided, runs `format_entries()`.
 3. Writes atomically to `output_file` when provided, or returns serialized bytes in `TransformResult.output_bytes` when `output_file` is `None`.
 
 ```python
-from lotm.ini import FormatOptions
+from lotm.ini import IniFormatOptions
 from lotm.pipeline import FormatConfigStage, IniAstStage, transform_archive
 
 def buff_all_weapons(doc) -> None:
@@ -145,7 +162,7 @@ result = transform_archive(
     output_file="02_range_patch.big",
     stages=[
         IniAstStage(mutator=buff_all_weapons, extensions=(".ini",)),
-        FormatConfigStage(options=FormatOptions(normalize_end_tokens=True)),
+        FormatConfigStage(options=IniFormatOptions.canonical()),
     ],
     filter_pattern="data/ini/*.ini",
     strict=True,

@@ -1,6 +1,6 @@
 /**
  * @file src/ini/ini_parser.cpp
- * @brief Implementation of the structural SAGE.ini and .inc parser and structure recognizer.
+ * @brief Implementation of the structural SAGE .ini and .inc parser and structure recognizer.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -194,11 +194,7 @@ namespace lotm::ini {
         std::string_view file_path,
         std::optional<std::string_view> file_content
     ) {
-        if (detail::ends_with_ci(file_path, ".str")) {
-            return { DelimiterGroup::from_str_schema(), 0 };
-        }
-
-        if (detail::ends_with_ci(file_path, ".ini") || detail::ends_with_ci(file_path, ".inc")) {
+        if (detail::is_supported_config_ext(file_path)) {
             std::optional<detail::MMapFile> mmap;
             std::string transcoded_buffer;
             std::string_view raw_view;
@@ -245,8 +241,9 @@ namespace lotm::ini {
                 buffer.size()
             );
             std::string transcoded;
-            const std::string_view utf8_view = detail::prepare_utf8_view(raw_view, transcoded);
-            construct_from_utf8_view(utf8_view, false);
+            lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
+            const std::string_view utf8_view = detail::prepare_utf8_view(raw_view, transcoded, &detected);
+            construct_from_utf8_view(utf8_view, false, detected);
         }
     }
 
@@ -259,28 +256,34 @@ namespace lotm::ini {
 
         if (file_content.has_value()) {
             std::string transcoded;
-            const std::string_view utf8_view = detail::prepare_utf8_view(*file_content, transcoded);
+            lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
+            const std::string_view utf8_view = detail::prepare_utf8_view(*file_content, transcoded, &detected);
             if (!transcoded.empty()) {
                 *file_content = std::move(transcoded);
             }
             else if (utf8_view.size() != file_content->size()) {
                 *file_content = std::string{ utf8_view };
             }
-            construct_from_utf8_view(*file_content, preserve_metadata);
+            construct_from_utf8_view(*file_content, preserve_metadata, detected);
             return;
         }
 
         detail::MMapFile mmap{ fs_path };
         std::string transcoded;
-        const std::string_view utf8_view = detail::prepare_utf8_view(mmap.view(), transcoded);
-        construct_from_utf8_view(utf8_view, preserve_metadata);
+        lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
+        const std::string_view utf8_view = detail::prepare_utf8_view(mmap.view(), transcoded, &detected);
+        construct_from_utf8_view(utf8_view, preserve_metadata, detected);
     }
 
     void ConstructFile::construct_with_metadata() {
         construct(true);
     }
 
-    void ConstructFile::construct_from_utf8_view(std::string_view content_view, bool preserve_metadata) {
+    void ConstructFile::construct_from_utf8_view(
+        std::string_view content_view,
+        bool preserve_metadata,
+        lotm::core::TextEncoding detected_encoding
+    ) {
         struct TransientStateGuard {
             ConstructFile& self;
             ~TransientStateGuard() noexcept {
@@ -289,46 +292,12 @@ namespace lotm::ini {
             }
         } state_guard{ *this };
 
+        source_encoding = std::string{ lotm::core::encoding_name(detected_encoding) };
         items.clear();
         errors.clear();
         warnings.clear();
         context_stack_.clear();
         user_supplied_delimiters_ = false;
-
-        if (detail::ends_with_ci(name, ".str")) {
-            StrDocument str_doc = StrParser::parse_file(name, strict, content_view);
-
-            if (!preserve_metadata || delimiters.empty()) {
-                delimiters.clear();
-                delimiters.push_back(DelimiterGroup::from_str_schema());
-                active_group = 0;
-                start_level = 0;
-            }
-            else if (!active_group.has_value()) {
-                active_group = 0;
-            }
-            else if (*active_group >= delimiters.size()) {
-                throw IniParseError(
-                    "Invalid active_group index (" + std::to_string(*active_group) +
-                    ") for delimiters list of size " + std::to_string(delimiters.size()) + "."
-                );
-            }
-
-            items.reserve(str_doc.entries.size());
-            for (auto& entry : str_doc.entries) {
-                std::visit([&](auto&& concrete) {
-                    using T = std::decay_t<decltype(concrete)>;
-                    if constexpr (std::is_same_v<T, StrEntry>) {
-                        items.emplace_back(std::move(concrete));
-                    }
-                    else {
-                        items.emplace_back(AstNode{ std::move(concrete) });
-                    }
-                    }, std::move(entry));
-            }
-            errors = std::move(str_doc.errors);
-            return;
-        }
 
         if (preserve_metadata && !delimiters.empty()) {
             if (start_level < 0) {
@@ -389,10 +358,7 @@ namespace lotm::ini {
     void ConstructFile::append_to_active_context(AstNode node) {
         std::visit([&](auto* ptr) {
             using PtrT = std::decay_t<decltype(ptr)>;
-            if constexpr (std::is_same_v<PtrT, ConstructFile*>) {
-                ptr->append(std::move(node));
-            }
-            else if constexpr (std::is_same_v<PtrT, ConstructLevel*>) {
+            if constexpr (std::is_same_v<PtrT, ConstructFile*> || std::is_same_v<PtrT, ConstructLevel*>) {
                 ptr->append(std::move(node));
             }
             }, context_stack_.back().node);
@@ -404,11 +370,7 @@ namespace lotm::ini {
         CleanNodeT* pushed_ptr = nullptr;
         std::visit([&](auto* ptr) {
             using PtrT = std::decay_t<decltype(ptr)>;
-            if constexpr (std::is_same_v<PtrT, ConstructFile*>) {
-                ptr->items.emplace_back(AstNode{ std::forward<NodeT>(node) });
-                pushed_ptr = &std::get<CleanNodeT>(std::get<AstNode>(ptr->items.back()));
-            }
-            else if constexpr (std::is_same_v<PtrT, ConstructLevel*>) {
+            if constexpr (std::is_same_v<PtrT, ConstructFile*> || std::is_same_v<PtrT, ConstructLevel*>) {
                 ptr->items.emplace_back(std::forward<NodeT>(node));
                 pushed_ptr = &std::get<CleanNodeT>(ptr->items.back());
             }
@@ -587,8 +549,7 @@ namespace lotm::ini {
             );
         }
 
-        const bool split_name_and_ident =
-            detail::ends_with_ci(name, ".ini") || detail::ends_with_ci(name, ".inc");
+        const bool split_name_and_ident = detail::is_supported_config_ext(name);
         ParsedBlockHeader header = build_block_header(
             words,
             line_tokens,
