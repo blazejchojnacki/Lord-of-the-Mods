@@ -7,7 +7,9 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
-from .diagnostics import (
+from __future__ import annotations
+
+from .diagnostic_types import (
     CONSTRUCT_REFERENCE_PROPERTIES,
     ENGINE_ROOT_CLASSES,
     EXTERNAL_ENTRYPOINT_CLASSES,
@@ -23,9 +25,9 @@ from .diagnostics import (
     PatchedProperty,
     PropertyOverride,
     WorkspaceDiagnosticReport,
-    analyze_workspace,
     classify_construct_role,
 )
+from .diagnostics import analyze_workspace
 from .index import (
     ConstructDefinition,
     StrDefinition,
