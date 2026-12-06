@@ -12,10 +12,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from lotm import big, ini, workspace
-from lotm.workspace.diagnostics import (
-    _extract_single_identifier,
-    _sage_read_order_key,
-)
+from lotm.workspace.diagnostic_types import _sage_read_order_key
+from lotm.workspace.diagnostics import _extract_single_identifier
 from lotm.workspace.index import _normalize_block_class
 
 
