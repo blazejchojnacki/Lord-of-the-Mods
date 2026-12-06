@@ -46,12 +46,12 @@ Architectural direction, completed capabilities, and planned feature tracks for 
 - [x] Introduce dedicated `StrFormatOptions`, specific exception hierarchy (`StrError` -> `StrParseError`, `StrIoError`, `StrSecurityError`, `StrAmbiguousMatchError`), flexible `<Category>:<Identifier>` parsing, wildcard `find_entry`/`find_all`, and pointer-identity overloaded `remove()`.
 - [x] Clean break in `lotm_ini` / `lotm.ini`: remove `RootItem`, `StrEntry`, `StrDocument`, `StrParser`, `DelimiterGroup.from_str_schema()`, and `.str` branches; rewire `lotm.pipeline` and `lotm.workspace` to consume `lotm.strings`.
 - [x] Wire `lotm_strings_tests.exe` into CI OpenCppCoverage and verify `import lotm.strings` / `lotm strings --help` in wheel and `abi3` smoke tests.
-- [ ] Add `source_encoding`, `clone()`, `StrFormatOptions.canonical()`, `IniFormatOptions` (clean rename from `FormatOptions`) + `IniFormatOptions.canonical()`, `encoding` preservation in `format_str`/`format_ini`, and explicit PEP 484 public re-exports.
+- [x] Add `source_encoding`, `clone()`, `StrFormatOptions.canonical()`, `IniFormatOptions` (clean rename from `FormatOptions`) + `IniFormatOptions.canonical()`, `encoding` preservation in `format_str`/`format_ini`, and explicit PEP 484 public re-exports.
 
 ### 3. Interactive Pipeline Session & Encoding Preservation (`lotm.pipeline`)
-- [ ] Add `ArchiveEditor` session controls: `has_changes`, `staged_entries`, `is_staged()`, `discard()`, `clear_staged()`, `set_format_options()`, `set_encoding()`, and `preview_entry_bytes()`.
-- [ ] Track dirty state via lightweight BLAKE2b digests so `open_ini()` / `open_str()` do not count as edits until mutated or explicitly reformatted/re-encoded.
-- [ ] Preserve each opened entry's `source_encoding` on serialization; emit a Python warning and fall back to UTF-8 if new characters cannot be represented in the original legacy encoding.
+- [x] Add `ArchiveEditor` session controls: `has_changes`, `staged_entries`, `is_staged()`, `discard()`, `clear_staged()`, `set_format_options()`, `set_encoding()`, and `preview_entry_bytes()`.
+- [x] Track dirty state via lightweight BLAKE2b digests so `open_ini()` / `open_str()` do not count as edits until mutated or explicitly reformatted/re-encoded.
+- [x] Preserve each opened entry's `source_encoding` on serialization; emit a Python warning and fall back to UTF-8 if new characters cannot be represented in the original legacy encoding.
 
 ### 4. Structural Module Splits & INI-Only Schema Tooling
 - [ ] Split oversized modules along responsibility boundaries:
