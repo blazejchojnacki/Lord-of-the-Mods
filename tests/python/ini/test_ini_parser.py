@@ -207,3 +207,40 @@ def test_structured_value_delimiters_parsing_and_recognition() -> None:
     assert reconstructed == payload + "\n"
     reparsed = ini.parse_ini("structured.ini", strict=True, file_content=reconstructed)
     assert reparsed.print() == reconstructed
+
+
+def test_parse_ini_source_encoding_detection(tmp_path: Path) -> None:
+    """Verify ConstructFile.source_encoding across UTF-8, UTF-8-SIG, CP1252, UTF-16LE, and UTF-16BE."""
+    assert (
+        ini.parse_ini(
+            "a.ini", strict=True, file_content="Weapon A\nEnd\n"
+        ).source_encoding
+        == "utf-8"
+    )
+    assert (
+        ini.parse_ini(
+            "sig.ini", strict=True, file_content=b"\xef\xbb\xbfWeapon A\nEnd\n"
+        ).source_encoding
+        == "utf-8-sig"
+    )
+    assert (
+        ini.parse_ini(
+            "cp.ini", strict=True, file_content=b"Weapon A ; \x93\xc9omer\x94\nEnd\n"
+        ).source_encoding
+        == "cp1252"
+    )
+
+    le_path = tmp_path / "le.ini"
+    le_path.write_bytes("Weapon Sword\n    Damage = 40\nEnd\n".encode("utf-16"))
+    le_doc = ini.parse_ini(le_path, strict=True)
+    assert le_doc.source_encoding == "utf-16-le"
+    sword = le_doc.find_block("Weapon", "Sword")
+    assert sword is not None
+    assert sword.get_value("Damage") == "40"
+
+    be_bytes = b"\xfe\xff" + "Weapon Bow\n    Damage = 30\nEnd\n".encode("utf-16-be")
+    be_doc = ini.parse_ini("be.ini", strict=True, file_content=be_bytes)
+    assert be_doc.source_encoding == "utf-16-be"
+    bow = be_doc.find_block("Weapon", "Bow")
+    assert bow is not None
+    assert bow.get_value("Damage") == "30"

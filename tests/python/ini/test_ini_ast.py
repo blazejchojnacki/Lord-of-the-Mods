@@ -870,3 +870,82 @@ def test_delimiter_group_names() -> None:
         ini.DelimiterGroup([["Root"]], name="Bad\rName")
     with pytest.raises(ValueError, match="maximum allowed length"):
         ini.DelimiterGroup([["Root"]], name="N" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1))
+
+
+def test_ini_positional_mutations_and_clone() -> None:
+    """Verify insert, pop, move, del, clear, and deep clone() on ConstructFile and ConstructLevel."""
+    doc = ini.parse_ini(
+        "mut.ini",
+        strict=True,
+        file_content=(
+            "Weapon FirstSword\n"
+            "    Damage = 10\n"
+            "    AttackRange = 20\n"
+            "End\n"
+            "Weapon SecondSword\n"
+            "    Damage = 30\n"
+            "End\n"
+        ),
+    )
+
+    first_ref = doc[0]
+    assert isinstance(first_ref, ini.ConstructLevel)
+
+    # insert() preserves live sibling references and clamps out-of-range indices
+    doc.insert(0, ini.CommentNode("; top"))
+    doc.insert(-50, ini.CommentNode("; clamped start"))
+    doc.insert(500, ini.CommentNode("; clamped end"))
+    assert len(doc) == 5
+    first_ref.set_value("Damage", "15")
+    assert doc.find_block("Weapon", "FirstSword") is not None
+    assert doc.find_block("Weapon", "FirstSword") == first_ref
+
+    # move() preserves live proxy identity across forward, backward, and negative moves
+    doc.move(2, 0)
+    assert isinstance(doc[0], ini.ConstructLevel)
+    first_ref.name = "MovedSword"
+    assert doc[0].name == "MovedSword"
+    doc.move(-1, 1)
+    assert doc[1] == ini.CommentNode("; clamped end")
+
+    with pytest.raises(IndexError):
+        doc.move(0, 99)
+
+    popped_cmt = doc.pop(1)
+    assert popped_cmt == ini.CommentNode("; clamped end")
+    popped_last = doc.pop()
+    assert isinstance(popped_last, ini.ConstructLevel)
+    assert popped_last.name == "SecondSword"
+    del doc[-1]
+    assert len(doc) == 2
+
+    with pytest.raises(IndexError):
+        doc.pop(99)
+    with pytest.raises(IndexError):
+        del doc[99]
+
+    # ConstructLevel positional mutations and clone()
+    wpn = doc[0]
+    assert isinstance(wpn, ini.ConstructLevel)
+    dmg_stmt = wpn[0]
+    assert isinstance(dmg_stmt, ini.StatementNode)
+    wpn.insert(0, ini.CommentNode("; pre"))
+    wpn.move(1, 0)
+    dmg_stmt.text = "Damage = 99"
+    assert wpn[0] == ini.StatementNode("Damage = 99")
+    assert wpn.pop(-1) == ini.StatementNode("AttackRange = 20")
+    del wpn[-1]
+    assert len(wpn) == 1
+
+    wpn_copy = wpn.clone()
+    assert wpn_copy == wpn
+    wpn_copy.set_value("Damage", "500")
+    assert wpn.get_value("Damage") == "99"
+    assert wpn_copy.get_value("Damage") == "500"
+
+    doc_copy = doc.clone()
+    assert doc_copy == doc
+    assert doc_copy.source_encoding == doc.source_encoding
+    doc_copy.clear()
+    assert len(doc_copy) == 0
+    assert len(doc) == 2

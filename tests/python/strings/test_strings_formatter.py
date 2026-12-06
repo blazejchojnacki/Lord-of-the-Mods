@@ -145,3 +145,79 @@ def test_format_str_atomic_output_and_cleanup_on_failure(
     assert not created_tmp[0].exists()
     assert not fail_dest.exists()
     assert list((tmp_path / "formatted_out").glob("*.lotm_tmp")) == []
+
+
+def test_format_str_canonical_and_encoding_preservation(tmp_path: Path) -> None:
+    """Verify StrFormatOptions.canonical(), encoding round-trip preservation, UTF-16 diffs, and UTF-8 fallback warning."""
+    canon = strings.StrFormatOptions.canonical()
+    assert canon.indent == strings.LEVEL_INDENT
+    assert canon.normalize_end_tokens
+    assert canon.normalize_header_spacing
+    assert canon.normalize_comments
+    assert canon.coalesce_blank_lines
+
+    canon_2sp = strings.StrFormatOptions.canonical(indent="  ")
+    assert canon_2sp.indent == "  "
+    assert canon_2sp != canon
+
+    # Preserve CP1252, UTF-8-SIG, UTF-16LE, and UTF-16BE encodings when writing output_path
+    cp1252_src = tmp_path / "cp1252.str"
+    cp1252_src.write_bytes(b'OBJECT:Hero\n  "\x93Aragorn \x97 King\x94"\nEND\n')
+    cp1252_out = tmp_path / "cp1252_out.str"
+    strings.format_str(cp1252_src, output_path=cp1252_out, options=canon)
+    raw_cp_out = cp1252_out.read_bytes()
+    assert b"\x93Aragorn \x97 King\x94" in raw_cp_out
+    assert strings.parse_str(cp1252_out, strict=True).source_encoding == "cp1252"
+
+    utf8_sig_out = tmp_path / "utf8_sig_out.str"
+    strings.format_str(
+        "sig.str",
+        output_path=utf8_sig_out,
+        file_content=b'\xef\xbb\xbfOBJECT:Hero\n  "H\xc3\xa9ro"\nEND\n',
+        options=canon,
+    )
+    assert utf8_sig_out.read_bytes().startswith(b"\xef\xbb\xbf")
+
+    utf16le_bytes = 'OBJECT:Hero\n    "Hero"\nEnd\n\n'.encode("utf-16")
+    ok_le, diff_le = strings.check_str_format("le.str", file_content=utf16le_bytes)
+    assert ok_le is True
+    assert diff_le == ""
+
+    utf16le_out = tmp_path / "le_out.str"
+    strings.format_str("le.str", output_path=utf16le_out, file_content=utf16le_bytes)
+    assert utf16le_out.read_bytes().startswith(b"\xff\xfe")
+
+    utf16be_bytes = b"\xfe\xff" + 'OBJECT:Hero\n    "Hero"\nEnd\n\n'.encode("utf-16-be")
+    ok_be, diff_be = strings.check_str_format("be.str", file_content=utf16be_bytes)
+    assert ok_be is True
+    assert diff_be == ""
+
+    utf16be_out = tmp_path / "be_out.str"
+    strings.format_str("be.str", output_path=utf16be_out, file_content=utf16be_bytes)
+    assert utf16be_out.read_bytes().startswith(b"\xfe\xff")
+
+    # BOM + invalid UTF-8 (CP1252 fallback) in check_str_format
+    bom_cp1252 = b'\xef\xbb\xbfOBJECT:Hero\n    "\x93H\xe9ro\x94"\nEnd\n\n'
+    ok_bom_cp, diff_bom_cp = strings.check_str_format(
+        "bom_cp.str", file_content=bom_cp1252
+    )
+    assert ok_bom_cp is True
+    assert diff_bom_cp == ""
+
+    # Explicit encoding override converts CP1252 input to UTF-8 on disk
+    utf8_override_out = tmp_path / "override_utf8.str"
+    strings.format_str(
+        cp1252_src, output_path=utf8_override_out, encoding="utf-8", options=canon
+    )
+    assert "“Aragorn — King”".encode() in utf8_override_out.read_bytes()
+
+    # Unencodable characters in explicit cp1252 emit UserWarning and fall back to UTF-8
+    fallback_out = tmp_path / "fallback_utf8.str"
+    with pytest.warns(UserWarning, match="falling back to 'utf-8'"):
+        strings.format_str(
+            "pl.str",
+            output_path=fallback_out,
+            file_content='OBJECT:City\n    "Kraków Łódź"\nEnd\n',
+            encoding="cp1252",
+        )
+    assert "Kraków Łódź" in fallback_out.read_text(encoding="utf-8")

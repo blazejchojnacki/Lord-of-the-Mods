@@ -101,3 +101,39 @@ def test_parse_str_error_classes_and_lenient_recovery(
 
     with pytest.raises(strings.StrParseError):
         strings.parse_str(malformed_str_file, strict=True)
+
+
+def test_parse_str_source_encoding_detection(tmp_path: Path) -> None:
+    """Verify source_encoding detection across UTF-8, UTF-8-SIG, CP1252, UTF-16LE, and UTF-16BE."""
+    plain = strings.parse_str(
+        "utf8.str", strict=True, file_content='OBJECT:A\n    "A"\nEnd\n'
+    )
+    assert plain.source_encoding == "utf-8"
+
+    utf8_sig_bytes = b'\xef\xbb\xbfOBJECT:A\n    "H\xc3\xa9ro"\nEnd\n'
+    assert (
+        strings.parse_str(
+            "sig.str", strict=True, file_content=utf8_sig_bytes
+        ).source_encoding
+        == "utf-8-sig"
+    )
+
+    cp1252_bytes = b'OBJECT:A\n    "\x93H\xe9ro\x94"\nEnd\n'
+    assert (
+        strings.parse_str(
+            "cp.str", strict=True, file_content=cp1252_bytes
+        ).source_encoding
+        == "cp1252"
+    )
+
+    utf16le_bytes = 'OBJECT:A\n    "Aragorn — King"\nEnd\n'.encode("utf-16")
+    le_path = tmp_path / "le.str"
+    le_path.write_bytes(utf16le_bytes)
+    le_doc = strings.parse_str(le_path, strict=True)
+    assert le_doc.source_encoding == "utf-16-le"
+    assert le_doc.get_text("OBJECT:A") == "Aragorn — King"
+
+    utf16be_bytes = b"\xfe\xff" + 'OBJECT:B\n    "Éowyn €"\nEnd\n'.encode("utf-16-be")
+    be_doc = strings.parse_str("be.str", strict=True, file_content=utf16be_bytes)
+    assert be_doc.source_encoding == "utf-16-be"
+    assert be_doc.get_text("OBJECT:B") == "Éowyn €"

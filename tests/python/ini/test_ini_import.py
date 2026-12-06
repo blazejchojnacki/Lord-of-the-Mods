@@ -32,7 +32,7 @@ def test_public_ini_exports_all_symbols() -> None:
         "SUPPORTED_EXTENSIONS",
         "IniParseError",
         "DelimiterGroup",
-        "FormatOptions",
+        "IniFormatOptions",
         "CommentNode",
         "StatementNode",
         "IncludeNode",

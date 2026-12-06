@@ -246,3 +246,82 @@ def test_str_document_sequence_and_memory_safety() -> None:
 
     with pytest.raises(IndexError):
         _ = doc[999]
+
+
+def test_str_positional_mutations_and_clone() -> None:
+    """Verify insert, pop, move, del, clear, and deep clone() on StrDocument and StrEntry."""
+    doc = strings.parse_str(
+        "mut.str",
+        strict=True,
+        file_content=(
+            'OBJECT:First\n    "First"\nEnd\nOBJECT:Second\n    "Second"\nEnd\n'
+        ),
+    )
+
+    first_ref = doc[0]
+    assert isinstance(first_ref, strings.StrEntry)
+
+    # insert() clamps out - of - bounds indices and preserves live references to siblings
+    doc.insert(0, strings.CommentNode("; top"))
+    doc.insert(-99, strings.CommentNode("; clamped start"))
+    doc.insert(999, strings.CommentNode("; clamped end"))
+    assert len(doc) == 5
+    assert isinstance(doc[2], strings.StrEntry)
+    first_ref.set_text("Updated First")
+    assert doc.get_text("OBJECT:First") == "Updated First"
+
+    # move() preserves live proxy identity across forward, backward, negative, and no - op moves
+    doc.move(2, 0)
+    assert isinstance(doc[0], strings.StrEntry)
+    first_ref.set_text("Moved First")
+    assert doc[0].get_text() == "Moved First"
+    doc.move(0, 0)
+    doc.move(-1, 1)
+    assert isinstance(doc[1], strings.CommentNode)
+    assert doc[1].text == "; clamped end"
+
+    with pytest.raises(IndexError):
+        doc.move(0, 99)
+
+    # pop() returns a detached copy and __delitem__ removes by index
+    popped = doc.pop(1)
+    assert isinstance(popped, strings.CommentNode)
+    assert popped.text == "; clamped end"
+    popped_tail = doc.pop()
+    assert isinstance(popped_tail, strings.StrEntry)
+    assert popped_tail.identifier == "Second"
+    del doc[-1]
+    assert len(doc) == 2
+
+    with pytest.raises(IndexError):
+        doc.pop(99)
+    with pytest.raises(IndexError):
+        del doc[99]
+
+    # StrEntry positional mutations and clone()
+    entry = doc[0]
+    assert isinstance(entry, strings.StrEntry)
+    entry.insert(0, strings.CommentNode("; before"))
+    entry.insert(99, strings.CommentNode("; after"))
+    stmt_ref = entry[1]
+    assert isinstance(stmt_ref, strings.StatementNode)
+    entry.move(1, 0)
+    stmt_ref.text = '"Moved Text"'
+    assert entry[0] == strings.StatementNode('"Moved Text"')
+    popped_item = entry.pop()
+    assert popped_item == strings.CommentNode("; after")
+    del entry[-1]
+    assert len(entry) == 1
+
+    entry_copy = entry.clone()
+    assert entry_copy == entry
+    entry_copy.set_text("Cloned Only")
+    assert entry.get_text() == "Moved Text"
+    assert entry_copy.get_text() == "Cloned Only"
+
+    doc_copy = doc.clone()
+    assert doc_copy == doc
+    assert doc_copy.source_encoding == doc.source_encoding
+    doc_copy.clear()
+    assert len(doc_copy) == 0
+    assert len(doc) == 2
