@@ -223,4 +223,3 @@ def _collect_duplicate_str_definitions(
             )
         )
     return tuple(diagnostics)
-

@@ -462,4 +462,3 @@ def _sage_read_order_key(entry_key: str) -> tuple[int, str]:
     """Return a SAGE INI read-order sort key placing default/ files first."""
     is_default = entry_key.startswith(("data/ini/default/", "default/"))
     return (0 if is_default else 1, entry_key)
-

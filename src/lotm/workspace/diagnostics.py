@@ -21,6 +21,7 @@ from lotm.ini import (
 )
 
 from .diagnostic_types import (
+    _INHERITING_OBJECT_CLASSES_LOWER,
     CONSTRUCT_REFERENCE_PROPERTIES,
     ENGINE_ROOT_CLASSES,
     EXTERNAL_ENTRYPOINT_CLASSES,
@@ -37,7 +38,6 @@ from .diagnostic_types import (
     PropertyOverride,
     WorkspaceDiagnosticReport,
     _construct_namespace,
-    _INHERITING_OBJECT_CLASSES_LOWER,
     classify_construct_role,
 )
 from .duplicates import (
