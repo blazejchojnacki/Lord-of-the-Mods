@@ -1,6 +1,6 @@
 """
 @file tools/schema_suite/reporter.py
-@brief Markdown report renderer for static schema diffs and corpus evaluation results.
+@brief Markdown report renderers for corpus delimiter usage and candidate schema evaluation results.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -9,11 +9,217 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import json
+from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 from .analyzer import StaticSchemaReport
 from .evaluator import CandidateEvaluation
 from .loader import CandidateSchema
+from .usage import _ARITY_BUCKETS, _format_variant_display
+
+
+def _escape_inline_code(text: str) -> str:
+    """Make text safe for single-backtick Markdown inline code spans."""
+    return text.replace("`", "'")
+
+
+def _escape_md_cell(text: str) -> str:
+    """Escape pipe characters and backticks for Markdown table cells."""
+    return _escape_inline_code(text).replace("|", "\\|")
+
+
+def _format_file_note(entry: dict[str, Any]) -> str:
+    """Format distinct sample file references with the `>3 files` cap."""
+    if entry.get("distinct_file_cap_exceeded", False):
+        return ">3 files"
+    sample_files = entry.get("sample_files", [])
+    if sample_files:
+        return ", ".join(f"`{_escape_inline_code(str(f))}`" for f in sample_files)
+    return "none"
+
+
+def render_usage_report(report_data: dict[str, Any]) -> str:
+    """
+    Render a human-readable Markdown report grouped by schema group and level in `schema.hpp` order,
+    including unused schema delimiters, an INI/INC arity template summary table, and per-delimiter
+    variant and arity histograms.
+
+    Parameters
+    ----------
+    report_data : dict[str, Any]
+        Diagnostic dictionary returned by `analyze_corpus`.
+
+    Returns
+    -------
+    str
+        Formatted Markdown diagnostic report.
+    """
+    summary = report_data.get("summary", {})
+    lines: list[str] = [
+        "## Delimiter Usage Report",
+        "",
+        f"- **Corpus:** `{report_data.get('corpus_dir', '')}`",
+        f"- **Files Scanned:** {summary.get('files_scanned', 0)}",
+        f"- **By Extension:** `{json.dumps(summary.get('by_extension', {}), sort_keys=True)}`",
+        f"- **Unique Delimiter Entries Observed (per group/level/case):** {summary.get('unique_delimiters', 0)}",
+        f"- **Files With Parser Errors:** {summary.get('files_with_errors', 0)}",
+    ]
+
+    if summary.get("unused_ini_delimiters") is not None:
+        lines.append(
+            f"- **Unused INI/INC Schema Delimiters:** {summary['unused_ini_delimiters']}"
+        )
+    if summary.get("schema_extension_mismatch"):
+        lines.append(
+            "- **Warning:** Compiled `lotm._core` extension tables differ from `schema.hpp`. "
+            "Rebuild/reinstall the Python package (`pip install --no-build-isolation --no-deps -e .`) "
+            "so parsing uses the updated header."
+        )
+    lines.append("")
+
+    unused_data = report_data.get("unused_delimiters", {})
+    unused_ini = unused_data.get("ini")
+
+    lines.append("### Unused Schema Delimiters")
+    lines.append("")
+    if unused_ini is None:
+        lines.append("_No `.ini` or `.inc` files were scanned._")
+        lines.append("")
+    elif not unused_ini:
+        lines.append("All declared INI/INC schema delimiters were used at least once.")
+        lines.append("")
+    else:
+        lines.append(f"#### INI/INC ({len(unused_ini)} unused)")
+        grouped_unused: dict[tuple[int, str, int, bool], list[str]] = defaultdict(list)
+        for entry in unused_ini:
+            g_key = (
+                int(entry["schema_group"]),
+                str(entry["schema_group_title"]),
+                int(entry["schema_level"]),
+                bool(entry.get("is_optional_level", False)),
+            )
+            grouped_unused[g_key].append(str(entry["delimiter"]))
+        for (_grp_idx, grp_title, lvl_idx, is_opt), delim_list in sorted(
+            grouped_unused.items()
+        ):
+            opt_tag = " [optional]" if is_opt else ""
+            formatted = ", ".join(f"`{_escape_inline_code(d)}`" for d in delim_list)
+            lines.append(f"- **{grp_title}** — `L{lvl_idx}`{opt_tag}: {formatted}")
+        lines.append("")
+
+    delimiters = report_data.get("delimiters", [])
+    ini_delims_with_arity = [d for d in delimiters if d.get("arity_histogram")]
+    if ini_delims_with_arity:
+        lines.append("### Arity Template Summary (INI/INC)")
+        lines.append("")
+        lines.append(
+            "| Group | Level | Delimiter | Total | 0 | 1 | 2 | 3+ | Template Hint |"
+        )
+        lines.append("|---|---|---|---:|---:|---:|---:|---:|---|")
+        for delim_entry in ini_delims_with_arity:
+            grp_label = str(delim_entry.get("schema_group_name") or "Unmapped")
+            lvl_val = delim_entry.get("schema_level")
+            lvl_col = f"L{lvl_val}" if lvl_val is not None else "-"
+            if delim_entry.get("is_optional_level"):
+                lvl_col += " (opt)"
+            delim_col = _escape_md_cell(str(delim_entry["delimiter"]))
+            total = int(delim_entry["total_count"])
+            hist = delim_entry.get("arity_histogram") or {}
+            counts = [int(hist.get(b, {}).get("count", 0)) for b in _ARITY_BUCKETS]
+            hint = delim_entry.get("template_hint") or ""
+            hint_col = f"`{_escape_md_cell(str(hint))}`" if hint else "-"
+            lines.append(
+                f"| `{_escape_md_cell(grp_label)}` | `{lvl_col}` | `{delim_col}` "
+                f"| {total} | {counts[0]} | {counts[1]} | {counts[2]} | {counts[3]} "
+                f"| {hint_col} |"
+            )
+        lines.append("")
+
+    lines.append("---")
+    lines.append("")
+
+    if not delimiters:
+        lines.append("_No delimiter level openings recorded._")
+        return "\n".join(lines) + "\n"
+
+    current_group_heading: str | None = None
+
+    for delim_entry in delimiters:
+        group_idx = delim_entry.get("schema_group")
+        group_title = delim_entry.get("schema_group_title") or (
+            f"Group {group_idx}" if group_idx is not None else "Unmapped"
+        )
+
+        if group_title != current_group_heading:
+            if current_group_heading is not None:
+                lines.append("---")
+                lines.append("")
+            lines.append(f"### {group_title}")
+            lines.append("")
+            current_group_heading = group_title
+
+        name = str(delim_entry["delimiter"])
+        cat = str(delim_entry.get("schema_category", "UNMAPPED"))
+        opt_tag = " [optional]" if delim_entry.get("is_optional_level") else ""
+        total = int(delim_entry["total_count"])
+        hint = delim_entry.get("template_hint")
+        hint_suffix = f" | template: `{_escape_inline_code(str(hint))}`" if hint else ""
+        lines.append(
+            f"#### `{_escape_inline_code(name)}` (`{_escape_inline_code(cat)}`{opt_tag}) "
+            f"— total: {total}{hint_suffix}"
+        )
+
+        variants = delim_entry.get("variants", {})
+        for var_key in sorted(
+            variants.keys(),
+            key=lambda k: (int(k.split("|", 1)[0]), k.split("|", 1)[1]),
+        ):
+            v = variants[var_key]
+            level_label = v.get("level", "L0")
+            has_eq = bool(v.get("has_equals", False))
+            display_label = v.get("display_label") or _format_variant_display(
+                name, has_eq
+            )
+            count = v["count"]
+            file_note = _format_file_note(v)
+
+            lines.append(
+                f"- `{level_label}` | `{_escape_inline_code(str(display_label))}`: "
+                f"**{count}** — files: {file_note}"
+            )
+
+        arity_hist = delim_entry.get("arity_histogram")
+        if arity_hist:
+            for bucket_key in _ARITY_BUCKETS:
+                bucket = arity_hist.get(bucket_key)
+                if not bucket:
+                    continue
+                b_count = bucket["count"]
+                b_max = bucket.get("max_args")
+                max_note = (
+                    f" (max {b_max})"
+                    if bucket_key == "3+" and isinstance(b_max, int) and b_max > 3
+                    else ""
+                )
+                file_note = _format_file_note(bucket)
+                sample_headers = bucket.get("sample_headers", [])
+                if sample_headers:
+                    rendered_samples = ", ".join(
+                        f"`{_escape_inline_code(str(hdr))}`" for hdr in sample_headers
+                    )
+                    samples_note = f" — samples: {rendered_samples}"
+                else:
+                    samples_note = ""
+                lines.append(
+                    f"- Arity `{bucket_key}`{max_note}: **{b_count}** — "
+                    f"files: {file_note}{samples_note}"
+                )
+
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def render_candidate_report(
