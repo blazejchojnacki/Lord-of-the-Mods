@@ -250,21 +250,21 @@ def test_load_overlay_from_directory_and_archive_sequence(tmp_path: Path) -> Non
         )
     )
 
-    # 1. Load from directory (alphabetical order: 01_ini.big -> 02_patch.big)
-    overlay_dir = big.load_overlay(tmp_path)
-    assert len(overlay_dir.mounted_archives) == 2
+    # Load from directory (alphabetical order: 01_ini.big -> 02_patch.big)
+    with big.load_overlay(tmp_path) as overlay_dir:
+        assert len(overlay_dir.mounted_archives) == 2
 
-    resolved = overlay_dir.resolve("data/weapon.ini")
-    assert resolved.name == "data\\weapon.ini"
-    assert resolved.size == 9
-    assert resolved.offset > 0
-    assert resolved.entry.name == "data\\weapon.ini"
-    assert resolved.source_archive == arc2
-    assert resolved.override_count == 1
-    assert "overrides=1" in repr(resolved)
-    assert overlay_dir.read_entry("data/weapon.ini") == b"Damage=99"
+        resolved = overlay_dir.resolve("data/weapon.ini")
+        assert resolved.name == "data\\weapon.ini"
+        assert resolved.size == 9
+        assert resolved.offset > 0
+        assert resolved.entry.name == "data\\weapon.ini"
+        assert resolved.source_archive == arc2
+        assert resolved.override_count == 1
+        assert "overrides=1" in repr(resolved)
+        assert overlay_dir.read_entry("data/weapon.ini") == b"Damage=99"
 
-    # 2. Load from explicit sequence in reverse order (02_patch.big -> 01_ini.big)
+    # Load from explicit sequence in reverse order (02_patch.big -> 01_ini.big)
     with big.load_overlay([arc2, arc1]) as overlay_seq:
         assert overlay_seq.read_entry("data/weapon.ini") == b"Damage=50"
         assert overlay_seq.resolve("data/weapon.ini").source_archive == arc1
@@ -280,7 +280,7 @@ def test_load_overlay_from_directory_and_archive_sequence(tmp_path: Path) -> Non
 
     assert overlay_seq.closed
 
-    # 3. Error handling
+    # Error handling
     with pytest.raises(NotADirectoryError, match="does not exist"):
         big.load_overlay(tmp_path / "missing_dir")
 

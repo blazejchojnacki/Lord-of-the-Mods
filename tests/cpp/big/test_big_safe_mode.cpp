@@ -20,6 +20,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -195,11 +196,14 @@ TEST_CASE("BigArchive Transactional Safe Mode Extraction", "[big_unpack][safe_mo
         BigArchive archive(env.test_file);
         const std::filesystem::path locked_path = env.out_dir / "c_locked.txt";
         // Windows specific. Change for POSIX
-        std::FILE* locked_file = _wfsopen(locked_path.c_str(), L"rb", _SH_DENYRW);
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> locked_file(
+            _wfsopen(locked_path.c_str(), L"rb", _SH_DENYRW),
+            &std::fclose
+        );
         REQUIRE(locked_file != nullptr);
 
         REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, {}, "", true, true), BigArchiveError);
-        std::fclose(locked_file);
+        locked_file.reset();
 
         // First committed file must be restored from backup; newly created file and subdir must be removed
         REQUIRE(read_file_str(env.out_dir / "a_existing.txt") == "OLD_EXISTING_DATA");
