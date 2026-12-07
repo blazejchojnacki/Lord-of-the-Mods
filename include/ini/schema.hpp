@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "ini/schema_rules.hpp"
+#include "ini/delimiter_group.hpp"
 
 #include <array>
 #include <cstddef>

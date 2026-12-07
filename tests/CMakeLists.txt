@@ -24,6 +24,7 @@ add_executable(lotm_big_tests
     cpp/core/test_path_utils.cpp
     cpp/core/test_core_io.cpp
     cpp/big/test_big_archive.cpp
+    cpp/big/test_big_safe_mode.cpp
     cpp/big/test_big_packer.cpp
     cpp/big/test_big_diff.cpp
     cpp/big/test_big_overlay.cpp
