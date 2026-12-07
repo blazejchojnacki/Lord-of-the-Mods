@@ -30,8 +30,8 @@ Architectural direction, completed capabilities, and planned feature tracks for 
   * Zero-copy `ArchiveEditor` sessions, pluggable `EntryStage` transformations (`IniAstStage`, `StrAstStage`, `FormatConfigStage`), and one-shot `transform_archive()` repacking or delta patching.
 * **Cross-File Indexing & Diagnostics (`lotm.workspace`):**
   * Read-only `WorkspaceSource` across disk directories and `BigOverlay` stacks, `PreprocessorIndex` (`#include` graph and `#define` usage), `WorkspaceIndex`, construct and `.str` usage tracers, and scoped `analyze_workspace()` diagnostics (orphans, missing references, SAGE incremental-patch duplicate constructs, last-wins `#define`/`.str` duplicates, and overlay shadowing).
-* **Empirical Schema Tooling (`tools/`):**
-  * Corpus delimiter usage and `0`/`1`/`2`/`3+` block-header arity histogram reporting (`tools/delimiter_usage_report.py`) and isolated candidate schema evaluation (`tools/test_schema_candidate.py`, `tools/schema_suite/`).
+* **Empirical Schema & Native Validation Tooling (`tools/`):**
+  * Unified INI/INC schema usage, `0`/`1`/`2`/`3+` block-header arity histogram reporting, editable schema export, and isolated candidate schema evaluation (`tools/ini_schema_analyzer.py`, `tools/schema_suite/`), alongside standalone C++ validation and throughput benchmarking (`tools/ini_validator.cpp`).
 
 ---
 
@@ -54,14 +54,14 @@ Architectural direction, completed capabilities, and planned feature tracks for 
 - [x] Preserve each opened entry's `source_encoding` on serialization; emit a Python warning and fall back to UTF-8 if new characters cannot be represented in the original legacy encoding.
 
 ### 4. Structural Module Splits & INI-Only Schema Tooling
-- [ ] Split oversized modules along responsibility boundaries:
+- [x] Split oversized modules along responsibility boundaries:
   - `src/big/big_staging.cpp` (transactional `safe_mode` staging/rollback shared by `BigArchive` and `BigOverlay`)
   - `src/big/big_writer.cpp` (shared BIG4 layout and `AtomicArchiveWriter` from `big_packer.cpp`)
   - `include/ini/delimiter_group.hpp` (`DelimiterGroup` handle from `schema_rules.hpp`)
   - `src/lotm/workspace/{diagnostic_types,duplicates,diagnostics}.py`
   - Split large test files (`test_big_safe_mode.cpp`, `test_big_diff_overlay.py`)
-- [ ] Fuse `tools/delimiter_usage_report.py` and `tools/test_schema_candidate.py` into an INI-only `tools/ini_schema_analyzer.py` + `tools/schema_suite/` package.
-- [ ] Add `--canonical`, `--show-warnings`, and throughput benchmarks to `tools/ini_validator.cpp`.
+- [x] Fuse `tools/delimiter_usage_report.py` and `tools/test_schema_candidate.py` into an INI-only `tools/ini_schema_analyzer.py` + `tools/schema_suite/` package.
+- [x] Add `--canonical` and throughput benchmarks to `tools/ini_validator.cpp`.
 
 ### 5. INI AST Modernization, Header Arity, Diagnostics & Action-First CLI (`lotm_ini` / `lotm.ini`)
 - [ ] **Header Model Overhaul (`ConstructLevel`):** Cleanly replace `_class`, `name`, and `identifier` with `property` (for `<property> = <delimiter>` `StructuredValue` blocks), `delimiter`, `has_equals`, and ordered `args: std::vector<std::string>` (with `std::array` in compile-time schema tables) and quote-aware header tokenization.
