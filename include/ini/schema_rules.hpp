@@ -63,35 +63,25 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Compile-time delimiter specification pairing raw rule syntax with expected header arity.
-     */
-    struct RuleSpec {
-        std::string_view raw{};
-        Arity arity{ Arity::Any };
-
-        constexpr RuleSpec() noexcept = default;
-        constexpr RuleSpec(std::string_view r, Arity a = Arity::Any) noexcept
-            : raw(r), arity(a) {
-        }
-    };
-
-    /**
      * @brief Pre-tokenized delimiter rule isomorphic to a constexpr table entry.
      *
-     * Trailing or infix '=' in a `ConstructClass` rule (e.g. "Draw =") and leading '=' in a
+     * Trailing or infix '=' in a `ConstructClass` rule (e.g. "Draw = <arg> <arg>") and leading '=' in a
      * `StructuredValue` rule (e.g. "= FCurve") are treated as optional separator tokens during
      * matching, while `expects_equals` and `equals_after_word` record the canonical '=' position
      * for style warnings and `IniFormatOptions::enforce_equals`.
+     * Trailing `<placeholder>` tokens encode header arity (`0`, `1`, `2`, or `<*>`/`<*list>`/`<flags*>` for `Any`),
+     * while `raw` holds the zero-copy delimiter specification slice preceding any placeholders.
      */
     struct DelimiterRule {
         std::string_view raw{};
+        std::string_view template_raw{};
         std::array<std::string_view, MAX_RULE_TOKENS> match_tokens{};
         std::size_t token_count{ 0 };
         std::size_t word_count{ 0 };
         std::size_t equals_after_word{ 0 };
         DelimiterKind kind{ DelimiterKind::ConstructClass };
         bool expects_equals{ false };
-        Arity arity{ Arity::Any };
+        Arity arity{ Arity::Zero };
 
         [[nodiscard]] constexpr std::span<const std::string_view> tokens() const noexcept {
             return std::span<const std::string_view>{match_tokens.data(), token_count};
@@ -371,29 +361,132 @@ namespace lotm::ini {
             return rule_idx == k;
         }
 
+        struct ParsedTemplateSpec {
+            std::string_view delim_prefix{};
+            Arity arity{ Arity::Zero };
+            bool valid{ true };
+        };
+
         /**
-         * @brief Counts the total number of match tokens (`:` and words) in a delimiter specification.
+         * @brief Splits a delimiter template string into its delimiter prefix and compiled Arity.
+         *
+         * Placeholders must trail the delimiter keyword(s) and be enclosed in `<...>`:
+         * - 0 placeholders -> `Arity::Zero`
+         * - 1 placeholder (e.g. `"Object <arg>"`) -> `Arity::One`
+         * - 2 placeholders (e.g. `"ChildObject <arg> <arg>"`) -> `Arity::Two`
+         * - Any placeholder containing `*` (e.g. `"<*>"`, `"<*list>"`, `"<flags*>"`) -> `Arity::Any`
          */
-        [[nodiscard]] constexpr std::size_t count_rule_tokens(std::string_view delim) noexcept {
-            std::size_t count = 0;
-            std::size_t pos = 0;
-            const std::size_t len = delim.size();
+        [[nodiscard]] constexpr ParsedTemplateSpec parse_template_spec(std::string_view spec) noexcept {
+            ParsedTemplateSpec out{};
+            const std::size_t len = spec.size();
+
+            std::size_t first_lt = std::string_view::npos;
+            for (std::size_t i = 0; i < len; ++i) {
+                if (spec[i] == '>') {
+                    out.valid = false;
+                    return out;
+                }
+                if (spec[i] == '<') {
+                    first_lt = i;
+                    break;
+                }
+            }
+
+            if (first_lt == std::string_view::npos) {
+                out.delim_prefix = lotm::core::trim_view(spec);
+                out.arity = Arity::Zero;
+                out.valid = true;
+                return out;
+            }
+
+            out.delim_prefix = lotm::core::trim_view(spec.substr(0, first_lt));
+
+            std::size_t pos = first_lt;
+            std::size_t placeholder_count = 0;
+            bool saw_wildcard = false;
+
             while (pos < len) {
-                while (pos < len && is_delim_space(delim[pos])) {
+                while (pos < len && is_delim_space(spec[pos])) {
                     ++pos;
                 }
                 if (pos >= len) {
                     break;
                 }
-                if (delim[pos] == '=') {
+                if (spec[pos] != '<') {
+                    out.valid = false;
+                    return out;
+                }
+
+                ++pos;
+                const std::size_t inner_start = pos;
+                bool closed = false;
+                while (pos < len) {
+                    if (spec[pos] == '<') {
+                        out.valid = false;
+                        return out;
+                    }
+                    if (spec[pos] == '>') {
+                        closed = true;
+                        break;
+                    }
                     ++pos;
                 }
-                else if (delim[pos] == ':') {
+                if (!closed) {
+                    out.valid = false;
+                    return out;
+                }
+
+                const std::string_view inner = lotm::core::trim_view(spec.substr(inner_start, pos - inner_start));
+                if (inner.empty()) {
+                    out.valid = false;
+                    return out;
+                }
+                if (inner.find('*') != std::string_view::npos) {
+                    saw_wildcard = true;
+                }
+                ++placeholder_count;
+                ++pos;
+            }
+
+            if (saw_wildcard) {
+                out.arity = Arity::Any;
+            }
+            else if (placeholder_count == 1) {
+                out.arity = Arity::One;
+            }
+            else if (placeholder_count == 2) {
+                out.arity = Arity::Two;
+            }
+            else {
+                out.valid = false;
+            }
+            return out;
+        }
+
+        /**
+         * @brief Counts the total number of match tokens (`:` and words) in a delimiter specification prefix.
+         */
+        [[nodiscard]] constexpr std::size_t count_rule_tokens(std::string_view delim) noexcept {
+            const std::string_view prefix = parse_template_spec(delim).delim_prefix;
+            std::size_t count = 0;
+            std::size_t pos = 0;
+            const std::size_t len = prefix.size();
+            while (pos < len) {
+                while (pos < len && is_delim_space(prefix[pos])) {
+                    ++pos;
+                }
+                if (pos >= len) {
+                    break;
+                }
+                if (prefix[pos] == '=') {
+                    ++pos;
+                }
+                else if (prefix[pos] == ':') {
                     ++count;
                     ++pos;
                 }
                 else {
-                    while (pos < len && !is_delim_space(delim[pos]) && delim[pos] != '=' && delim[pos] != ':') {
+                    while (pos < len && !is_delim_space(prefix[pos]) && prefix[pos] != '=' && prefix[pos] != ':') {
                         ++pos;
                     }
                     ++count;
@@ -405,30 +498,31 @@ namespace lotm::ini {
     } // namespace detail
 
     /**
-     * @brief Tokenizes a raw delimiter specification into a DelimiterRule at compile time or runtime without heap allocation.
+     * @brief Tokenizes a delimiter template string into a DelimiterRule at compile time or runtime without heap allocation.
      *
      * Note: For runtime usage, the backing memory of `delim` must outlive the returned DelimiterRule.
      */
-    [[nodiscard]] constexpr DelimiterRule compile_delimiter_rule(
-        std::string_view delim,
-        Arity arity = Arity::Any
-    ) noexcept {
+    [[nodiscard]] constexpr DelimiterRule compile_delimiter_rule(std::string_view delim) noexcept {
+        const detail::ParsedTemplateSpec parsed = detail::parse_template_spec(delim);
+        const std::string_view prefix = parsed.delim_prefix;
+
         DelimiterRule rule{};
-        rule.raw = delim;
-        rule.arity = arity;
+        rule.raw = prefix;
+        rule.template_raw = delim;
+        rule.arity = parsed.arity;
 
         std::size_t pos = 0;
-        const std::size_t len = delim.size();
+        const std::size_t len = prefix.size();
 
         while (pos < len) {
-            while (pos < len && detail::is_delim_space(delim[pos])) {
+            while (pos < len && detail::is_delim_space(prefix[pos])) {
                 ++pos;
             }
             if (pos >= len) {
                 break;
             }
 
-            if (delim[pos] == '=') {
+            if (prefix[pos] == '=') {
                 if (rule.token_count == 0 && !rule.expects_equals) {
                     rule.kind = DelimiterKind::StructuredValue;
                     rule.expects_equals = true;
@@ -440,7 +534,7 @@ namespace lotm::ini {
                 }
                 ++pos;
             }
-            else if (delim[pos] == ':') {
+            else if (prefix[pos] == ':') {
                 if (rule.token_count < MAX_RULE_TOKENS) {
                     rule.match_tokens[rule.token_count++] = ":";
                 }
@@ -448,11 +542,11 @@ namespace lotm::ini {
             }
             else {
                 const std::size_t start = pos;
-                while (pos < len && !detail::is_delim_space(delim[pos]) && delim[pos] != '=' && delim[pos] != ':') {
+                while (pos < len && !detail::is_delim_space(prefix[pos]) && prefix[pos] != '=' && prefix[pos] != ':') {
                     ++pos;
                 }
                 if (rule.token_count < MAX_RULE_TOKENS) {
-                    rule.match_tokens[rule.token_count++] = delim.substr(start, pos - start);
+                    rule.match_tokens[rule.token_count++] = prefix.substr(start, pos - start);
                 }
                 ++rule.word_count;
             }
@@ -462,15 +556,15 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Compiles, stably sorts, and first-character-buckets an array of RuleSpec entries at compile time.
+     * @brief Compiles, stably sorts, and first-character-buckets an array of delimiter template strings at compile time.
      */
     template <std::size_t N>
     [[nodiscard]] constexpr CompiledRuleLevel<N> compile_static_rules(
-        const std::array<RuleSpec, N>& specs
+        const std::array<std::string_view, N>& raw_delims
     ) noexcept {
         CompiledRuleLevel<N> level{};
         for (std::size_t i = 0; i < N; ++i) {
-            level.rules[i] = compile_delimiter_rule(specs[i].raw, specs[i].arity);
+            level.rules[i] = compile_delimiter_rule(raw_delims[i]);
         }
         for (std::size_t i = 1; i < N; ++i) {
             const DelimiterRule key = level.rules[i];
@@ -490,20 +584,6 @@ namespace lotm::ini {
             level.sv_count
         );
         return level;
-    }
-
-    /**
-     * @brief Compiles, stably sorts, and first-character-buckets an array of raw delimiter strings at compile time.
-     */
-    template <std::size_t N>
-    [[nodiscard]] constexpr CompiledRuleLevel<N> compile_static_rules(
-        const std::array<std::string_view, N>& raw_delims
-    ) noexcept {
-        std::array<RuleSpec, N> specs{};
-        for (std::size_t i = 0; i < N; ++i) {
-            specs[i] = RuleSpec{ raw_delims[i], Arity::Any };
-        }
-        return compile_static_rules(specs);
     }
 
     /**
@@ -629,10 +709,13 @@ namespace lotm::ini {
 
         [[nodiscard]] constexpr bool validate_static_level(SchemaLevel level) noexcept {
             for (const auto& rule : level.rules) {
+                if (!parse_template_spec(rule.template_raw).valid) {
+                    return false;
+                }
                 if (rule.token_count == 0 || rule.word_count == 0) {
                     return false;
                 }
-                if (count_rule_tokens(rule.raw) > MAX_RULE_TOKENS) {
+                if (count_rule_tokens(rule.template_raw) > MAX_RULE_TOKENS) {
                     return false;
                 }
                 if (rule.raw.size() > MAX_DELIMITER_LEN) {

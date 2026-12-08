@@ -254,22 +254,30 @@ def _strip_all_equals_tokens(text: str) -> str:
     return " ".join(part for part in norm.split(" ") if part != "=").strip()
 
 
+def _strip_template_placeholders(raw_delim: str) -> str:
+    """Return the delimiter specification prefix preceding any `<placeholder>` arity tokens."""
+    lt_idx = raw_delim.find("<")
+    return (raw_delim[:lt_idx] if lt_idx >= 0 else raw_delim).strip()
+
+
 def _normalize_lookup_key(raw_delim: str) -> str:
     """Normalize a raw delimiter specification into a case-insensitive lookup key."""
-    norm = _normalize_equals_spacing(raw_delim)
+    prefix = _strip_template_placeholders(raw_delim)
+    norm = _normalize_equals_spacing(prefix)
     leading = _LEADING_EQUALS_RE.match(norm)
     if leading:
         return f"= {leading.group(1).strip()}".lower()
-    return _strip_all_equals_tokens(raw_delim).lower()
+    return _strip_all_equals_tokens(prefix).lower()
 
 
 def _canonical_declared_base_name(raw_delim: str) -> str:
     """Extract the case-preserved base display name of a declared delimiter from `schema.hpp`."""
-    norm = _normalize_equals_spacing(raw_delim)
+    prefix = _strip_template_placeholders(raw_delim)
+    norm = _normalize_equals_spacing(prefix)
     leading = _LEADING_EQUALS_RE.match(norm)
     if leading:
         return f"= {leading.group(1).strip()}"
-    return _strip_all_equals_tokens(raw_delim)
+    return _strip_all_equals_tokens(prefix)
 
 
 def _strip_line_comments_outside_quotes(text: str) -> str:
@@ -623,7 +631,9 @@ def build_schema_catalog(
                     slot_key, _canonical_declared_base_name(raw_token)
                 )
 
-                norm_token = _normalize_equals_spacing(raw_token)
+                norm_token = _normalize_equals_spacing(
+                    _strip_template_placeholders(raw_token)
+                )
                 leading_eq_match = _LEADING_EQUALS_RE.match(norm_token)
                 if leading_eq_match:
                     rhs_canon = leading_eq_match.group(1).strip()

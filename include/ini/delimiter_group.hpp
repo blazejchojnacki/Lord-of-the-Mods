@@ -67,7 +67,14 @@ namespace lotm::ini {
                 }
             }
 
-            std::string_view clean = lotm::core::trim_view(delim);
+            const ParsedTemplateSpec parsed = parse_template_spec(delim);
+            if (!parsed.valid) {
+                throw std::invalid_argument(
+                    "Invalid delimiter template placeholder syntax in '" + std::string{ delim } + "'."
+                );
+            }
+
+            std::string_view clean = parsed.delim_prefix;
             while (!clean.empty() && (clean.back() == '=' || clean.back() == ' ')) {
                 clean.remove_suffix(1);
             }
@@ -347,7 +354,9 @@ namespace lotm::ini {
             std::string_view child_delimiter,
             std::optional<std::size_t> level = std::nullopt
         ) const noexcept {
-            if (detail::count_rule_tokens(parent_delimiter) > MAX_RULE_TOKENS ||
+            if (!detail::parse_template_spec(parent_delimiter).valid ||
+                !detail::parse_template_spec(child_delimiter).valid ||
+                detail::count_rule_tokens(parent_delimiter) > MAX_RULE_TOKENS ||
                 detail::count_rule_tokens(child_delimiter) > MAX_RULE_TOKENS) {
                 return false;
             }
@@ -392,7 +401,8 @@ namespace lotm::ini {
                 return out;
             }
 
-            if (detail::count_rule_tokens(*parent_delimiter) > MAX_RULE_TOKENS) {
+            if (!detail::parse_template_spec(*parent_delimiter).valid ||
+                detail::count_rule_tokens(*parent_delimiter) > MAX_RULE_TOKENS) {
                 return out;
             }
             const DelimiterRule parent_q = compile_delimiter_rule(*parent_delimiter);
