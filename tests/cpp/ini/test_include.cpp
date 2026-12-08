@@ -35,13 +35,14 @@ TEST_CASE("Virtual chroot #include path validation and traversal defense", "[ini
 
     SECTION("Blocks path traversal escaping virtual_root") {
         const IncludeNode escape_rel{ "\"..\\..\\..\\secret.ini\"" };
-        CHECK_THROWS_AS(validate_include(escape_rel, current_ini, vroot), IniParseError);
+        CHECK_THROWS_AS(validate_include(escape_rel, current_ini, vroot), IniSecurityError);
+        CHECK_THROWS_AS(validate_include(escape_rel, current_ini, vroot), IniError);
 
         const IncludeNode escape_root{ "\"..\\secret.ini\"" };
-        CHECK_THROWS_AS(validate_include(escape_root, current_ini, vroot), IniParseError);
+        CHECK_THROWS_AS(validate_include(escape_root, vroot / "root.ini", vroot), IniSecurityError);
 
         const IncludeNode escape_to_fs_root{ "\"..\\..\\..\\..\\..\\..\\..\"" };
-        CHECK_THROWS_AS(validate_include(escape_to_fs_root, current_ini, vroot), IniParseError);
+        CHECK_THROWS_AS(validate_include(escape_to_fs_root, current_ini, vroot), IniSecurityError);
     }
 
     SECTION("Distinguishes missing relative files inside virtual_root from traversal escapes") {
@@ -61,7 +62,7 @@ TEST_CASE("Virtual chroot #include path validation and traversal defense", "[ini
         CHECK_THROWS_AS(validate_include(dir_node, current_ini, vroot), IniParseError);
     }
 
-#ifdef _WIN32
+    // Windows specific. Change for POSIX
     SECTION("Handles case-insensitive drive/folder matching on Windows") {
         std::string upper_root_str = vroot.string();
         std::ranges::transform(upper_root_str, upper_root_str.begin(), [](unsigned char c) {
@@ -70,5 +71,4 @@ TEST_CASE("Virtual chroot #include path validation and traversal defense", "[ini
         const IncludeNode local_node{ "\"local_macros.inc\"" };
         CHECK_NOTHROW(validate_include(local_node, current_ini, fs::path{ upper_root_str }));
     }
-#endif
 }

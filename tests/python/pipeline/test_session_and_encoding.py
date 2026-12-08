@@ -188,8 +188,15 @@ def test_archive_editor_interactive_session_controls_and_dirty_tracking(
         assert not editor.has_changes
 
         # Mutating an opened INI AST marks it dirty; discard() evicts cached AST and restores clean state
-        wpn_blk = wpn_doc.find_block("Weapon", "GondorSword")
+        wpn_blk = wpn_doc.find_block("Weapon", "*Sword")
         assert wpn_blk is not None
+        dmg_node = wpn_blk[0]
+        assert isinstance(dmg_node, ini.StatementNode)
+        assert (dmg_node.key, dmg_node.value, dmg_node.has_equals) == (
+            "Damage",
+            "50",
+            True,
+        )
         wpn_blk.set_value("Damage", "999")
         assert editor.has_changes
         assert editor.is_staged("data/ini/weapon.ini")

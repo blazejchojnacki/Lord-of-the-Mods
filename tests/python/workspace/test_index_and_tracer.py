@@ -290,7 +290,7 @@ def test_trace_str_usage_across_contexts(tmp_path: Path) -> None:
     gondor_doc = idx.ini_documents["data/ini/object/gondor.ini"]
     anim_blk = gondor_doc.find_block("AnimationState", "MOVING", recursive=True)
     assert anim_blk is not None
-    anim_blk.identifier = "OBJECT:GondorAragorn"
+    anim_blk.args = [*anim_blk.args, "OBJECT:GondorAragorn"]
     aragorn_with_hdr = workspace.trace_str_usage(idx, "OBJECT:GondorAragorn")
     assert {(r.context, r.property_key) for r in aragorn_with_hdr.references} == {
         ("statement", "DisplayName"),

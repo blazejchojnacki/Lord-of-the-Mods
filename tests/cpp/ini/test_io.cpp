@@ -26,7 +26,9 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
 
     SECTION("load_file handles .ini, multi-group .ini, empty .ini fallback, .txt, and propagates security exceptions") {
         CHECK_THROWS_AS(load_file(""), IniParseError);
-        CHECK_THROWS_AS(load_file((temp.root() / "nonexistent.ini").string()), IniParseError);
+        CHECK_THROWS_AS(load_file((temp.root() / "nonexistent.ini").string()), IniIoError);
+        CHECK_THROWS_AS(load_file((temp.root() / "nonexistent.ini").string()), IniError);
+        CHECK_THROWS_AS(ConstructFile((temp.root() / "nonexistent.ini").string(), false), IniIoError);
 
         const fs::path valid_ini = temp.write_file("armor.ini", "Armor TestArmor\n  Armor = DEFAULT 10%\nEnd\n");
         const auto [ini_text, ini_delims] = load_file(valid_ini.string());
@@ -61,12 +63,13 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
         const fs::path str_ext = temp.write_file("lotr.str", "OBJECT:Hero\n    \"Hero\"\nEnd\n");
         CHECK_THROWS_AS(load_file(str_ext.string()), IniParseError);
 
-        // Security violation in .ini must throw IniParseError instead of falling back to raw file text
+        // Security violation in .ini must throw IniSecurityError instead of falling back to raw file text
         const fs::path exploit_ini = temp.write_file(
             "exploit.ini",
             "Object " + std::string(300, 'X') + "\nEnd\n"
         );
-        CHECK_THROWS_AS(load_file(exploit_ini.string()), IniParseError);
+        CHECK_THROWS_AS(load_file(exploit_ini.string()), IniSecurityError);
+        CHECK_THROWS_AS(load_file(exploit_ini.string()), IniError);
     }
 
     SECTION("Handles non-ASCII UTF-8 filesystem paths across ConstructFile and validate_include") {
@@ -100,14 +103,14 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
         CHECK(fatal_errs[0].find("Fatal error while processing") != std::string::npos);
     }
 
-#ifdef _WIN32
+    // Windows specific. Change for POSIX
     SECTION("Deterministic Windows _fsopen(_SH_DENYRW) lock triggers read_file_bytes failure paths") {
         const fs::path locked_ini = temp.write_file("locked.ini", "Weapon Sword\nEnd\n");
         ScopedExclusiveFileLock lock{ locked_ini };
         REQUIRE(lock.is_locked());
 
-        CHECK_THROWS_AS(ConstructFile(locked_ini.string(), false), IniParseError);
-        CHECK_THROWS_AS(load_file(locked_ini.string()), IniParseError);
+        CHECK_THROWS_AS(ConstructFile(locked_ini.string(), false), IniIoError);
+        CHECK_THROWS_AS(load_file(locked_ini.string()), IniIoError);
+        CHECK_THROWS_AS(recognize_structure(locked_ini.string()), IniIoError);
     }
-#endif
 }

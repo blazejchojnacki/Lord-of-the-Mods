@@ -52,7 +52,7 @@ TEST_CASE("UTF-8 BOM stripping, UTF-16LE/BE, Windows-1252 fallback, and binary s
         ConstructFile cf_disk{ lotm::core::to_utf8(ini_path), true };
         REQUIRE(cf_disk.size() == 1);
         CHECK(cf_disk.source_encoding == "utf-8-sig");
-        CHECK(std::get<ConstructLevel>(cf_disk[0])._class == "Weapon");
+        CHECK(std::get<ConstructLevel>(cf_disk[0]).delimiter == "Weapon");
 
         ConstructFile cf_mem{ "bom_mem.ini", true, bom_ini };
         REQUIRE(cf_mem.size() == 1);
@@ -62,13 +62,13 @@ TEST_CASE("UTF-8 BOM stripping, UTF-16LE/BE, Windows-1252 fallback, and binary s
         ConstructFile cf_le{ lotm::core::to_utf8(le_path), true };
         REQUIRE(cf_le.size() == 1);
         CHECK(cf_le.source_encoding == "utf-16-le");
-        CHECK(cf_le.find_block("Weapon", "Sword")->get_value("Damage") == "25");
+        CHECK(cf_le.find_block("Weapon", { "Sword" })->get_value("Damage") == "25");
 
         const fs::path be_path = temp.write_file("be_weapon.ini", make_utf16_ini("Weapon Bow\n    Damage = 35\nEnd\n", true));
         ConstructFile cf_be{ lotm::core::to_utf8(be_path), true };
         REQUIRE(cf_be.size() == 1);
         CHECK(cf_be.source_encoding == "utf-16-be");
-        CHECK(cf_be.find_block("Weapon", "Bow")->get_value("Damage") == "35");
+        CHECK(cf_be.find_block("Weapon", { "Bow" })->get_value("Damage") == "35");
     }
 
     SECTION("ConstructFile std::span<const uint8_t> constructor handles valid UTF-8, Windows-1252, UTF-16, and empty buffers") {

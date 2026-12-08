@@ -256,6 +256,69 @@ TEST_CASE("lotm::core StableVector and SequenceMixin address stability and conta
         CHECK(diff_elem.empty());
     }
 
+    SECTION("extract_ptr_at and insert_ptr_at transfer ownership without retiring and preserve exact addresses") {
+        StableVector<std::string> source{ "alpha", "beta", "gamma" };
+        StableVector<std::string> dest{ "first", "last" };
+
+        const std::string* beta_ptr = &source[1];
+        const std::string* gamma_ptr = &source[2];
+
+        CHECK_THROWS_AS((void)source.extract_ptr_at(3), std::out_of_range);
+        CHECK_THROWS_AS((void)source.extract_ptr_at(99), std::out_of_range);
+
+        auto extracted = source.extract_ptr_at(1);
+        REQUIRE(extracted != nullptr);
+        CHECK(extracted.get() == beta_ptr);
+        CHECK(*extracted == "beta");
+        REQUIRE(source.size() == 2);
+        CHECK(&source[1] == gamma_ptr);
+
+        CHECK_THROWS_AS(dest.insert_ptr_at(0, std::unique_ptr<std::string>{}), std::invalid_argument);
+
+        dest.insert_ptr_at(1, std::move(extracted));
+        REQUIRE(dest.size() == 3);
+        CHECK(&dest[1] == beta_ptr);
+        CHECK(dest[1] == "beta");
+
+        // Clamps out-of-range insert index to size()
+        auto extracted_tail = source.extract_ptr_at(1);
+        CHECK(extracted_tail.get() == gamma_ptr);
+        dest.insert_ptr_at(100, std::move(extracted_tail));
+        REQUIRE(dest.size() == 4);
+        CHECK(&dest.back() == gamma_ptr);
+        CHECK(dest.back() == "gamma");
+
+        // Extracting from empty vector throws std::out_of_range
+        StableVector<std::string> empty_vec;
+        CHECK_THROWS_AS((void)empty_vec.extract_ptr_at(0), std::out_of_range);
+
+        // move_element handles self-move, forward move, and backward move without changing addresses
+        const std::string* first_ptr = &dest[0];
+        const std::string* last_ptr = &dest[2];
+        dest.move_element(1, 1);
+        CHECK(&dest[1] == beta_ptr);
+        dest.move_element(0, 2);
+        CHECK(&dest[2] == first_ptr);
+        CHECK(&dest[0] == beta_ptr);
+        CHECK(&dest[1] == last_ptr);
+        dest.move_element(2, 0);
+        CHECK(&dest[0] == first_ptr);
+        CHECK(&dest[1] == beta_ptr);
+        CHECK(&dest[2] == last_ptr);
+
+        // Construct from std::vector<T>, reserve, insert_at clamping, and pop_at
+        StableVector<std::string> from_vec{ std::vector<std::string>{ "x", "y" } };
+        from_vec.reserve(8);
+        from_vec.insert_at(50, "z");
+        REQUIRE(from_vec.size() == 3);
+        CHECK(from_vec[2] == "z");
+        const std::string* y_ptr = &from_vec[1];
+        const std::string popped = from_vec.pop_at(1);
+        CHECK(popped == "y");
+        CHECK(*y_ptr == "y");
+        REQUIRE(from_vec.size() == 2);
+    }
+
     SECTION("Random-access iterators, reverse iterators, and SequenceMixin over items and entries") {
         ItemsHolder holder;
         holder.append(10);

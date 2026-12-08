@@ -110,8 +110,10 @@ def test_archive_editor_delta_patch_and_raw_override_precedence(
                 "data/ini/staged_unit.ini", b"Object StagedHero\n    Side = Men\nEnd\n"
             )
             staged_doc = editor.open_ini("data/ini/staged_unit.ini", strict=True)
-            hero = staged_doc.find_block("Object", "StagedHero")
+            hero = staged_doc.find_block("Object", "Staged*")
             assert hero is not None
+            assert hero.delimiter == "Object"
+            assert hero.args == ["StagedHero"]
             hero.set_value("Side", "Dunedain")
 
             # Also stage raw override for .str and open_str

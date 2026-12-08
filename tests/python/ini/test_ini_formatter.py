@@ -146,13 +146,13 @@ def test_format_ini_structured_value_lossless_and_enforce_equals() -> None:
     raw_ini = (
         "Object GondorHero\n"
         "    Behavior = EmotionTrackerUpdate ModuleTag_Emotion\n"
-        "        AddEmotion OVERRIDE\n"
+        "        AddEmotion OVERRIDE Tag0\n"
         "            Duration = 5000\n"
         "        End\n"
         "        CustomEmotion = OVERRIDE Tag1\n"
         "            Duration = 2000\n"
         "        End\n"
-        "        Size FCurve TopCurve\n"
+        "        Size FCurve\n"
         "            ControlPoint = 0 1\n"
         "        End\n"
         "        Color = FCurve\n"
@@ -167,9 +167,9 @@ def test_format_ini_structured_value_lossless_and_enforce_equals() -> None:
     assert len(doc.warnings) == 2
 
     lossless = ini.format_ini("sv_format.ini", file_content=raw_ini, strict=True)
-    assert "        AddEmotion OVERRIDE\n" in lossless
+    assert "        AddEmotion OVERRIDE Tag0\n" in lossless
     assert "        CustomEmotion = OVERRIDE Tag1\n" in lossless
-    assert "        Size FCurve TopCurve\n" in lossless
+    assert "        Size FCurve\n" in lossless
     assert "        Color = FCurve\n" in lossless
 
     enforced = ini.format_ini(
@@ -178,11 +178,11 @@ def test_format_ini_structured_value_lossless_and_enforce_equals() -> None:
         strict=True,
         enforce_equals=True,
     )
-    assert "        AddEmotion OVERRIDE\n" not in enforced
-    assert "        AddEmotion = OVERRIDE\n" in enforced
+    assert "        AddEmotion OVERRIDE Tag0\n" not in enforced
+    assert "        AddEmotion = OVERRIDE Tag0\n" in enforced
     assert "        CustomEmotion = OVERRIDE Tag1\n" in enforced
-    assert "        Size FCurve TopCurve\n" not in enforced
-    assert "        Size = FCurve TopCurve\n" in enforced
+    assert "        Size FCurve\n" not in enforced
+    assert "        Size = FCurve\n" in enforced
     assert "        Color = FCurve\n" in enforced
 
     direct_enforced = doc.print(ini.IniFormatOptions(enforce_equals=True))
@@ -232,6 +232,9 @@ def test_format_ini_atomic_file_output_and_cleanup_on_failure(
     out_formatted = tmp_path / "formatted_out" / "hero.ini"
     ini.format_ini(sample_ini_file, output_path=out_formatted, strict=True)
     assert out_formatted.is_file()
+
+    with pytest.raises(ini.IniIoError):
+        ini.format_ini(tmp_path / "missing_input.ini")
 
     strict_fail_dest = tmp_path / "formatted_out" / "strict_fail.ini"
     with pytest.raises(ini.IniParseError):

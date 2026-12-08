@@ -439,12 +439,17 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
         };
         CHECK_FALSE(custom == same_rules_mandatory);
 
-        // Structural equality between custom group and equivalent built-in group (G_ARMY_SUMMARY_DESCRIPTION)
+        // Custom group with default Arity::Any differs from built-in Arity::Zero rules, but equals identical custom groups
         const DelimiterGroup custom_army{ std::vector<std::vector<std::string>>{
             { "ArmySummaryDescription" },
             { "UnitCategory" }
         } };
-        CHECK(custom_army == DelimiterGroup::from_builtin(army_idx));
+        const DelimiterGroup custom_army_2{ std::vector<std::vector<std::string>>{
+            { "ArmySummaryDescription" },
+            { "UnitCategory" }
+        } };
+        CHECK(custom_army == custom_army_2);
+        CHECK_FALSE(custom_army == DelimiterGroup::from_builtin(army_idx));
 
         // Structural inequality checks (different level count, different level size, different rule)
         const DelimiterGroup diff_levels{ std::vector<std::vector<std::string>>{
@@ -716,8 +721,8 @@ TEST_CASE("DelimiterGroup canonical PascalCase names, custom names, and validati
         CHECK(empty_named.name() == "EmptyProfile");
 
         // Structural equality ignores name differences
-        CHECK(short_named == DelimiterGroup::from_builtin(army_idx));
         CHECK(short_named == move_assigned);
+        CHECK_FALSE(short_named == DelimiterGroup::from_builtin(army_idx));
     }
 
     SECTION("Custom DelimiterGroup rejects invalid names with newlines or overlong lengths") {
@@ -726,5 +731,178 @@ TEST_CASE("DelimiterGroup canonical PascalCase names, custom names, and validati
         CHECK_THROWS_AS(DelimiterGroup(levels, {}, "Bad\nName"), std::invalid_argument);
         CHECK_THROWS_AS(DelimiterGroup(levels, {}, "Bad\rName"), std::invalid_argument);
         CHECK_THROWS_AS(DelimiterGroup(levels, {}, std::string(MAX_DELIMITER_LEN + 1, 'N')), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Arity constraints, RuleSpec compilation, and DelimiterGroup nesting queries", "[ini][schema][arity][nesting]") {
+    constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
+    constexpr auto fx_ps_idx = find_builtin_group_index(schema_tables::G_FX_PARTICLE_SYSTEM).value();
+    constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
+
+    SECTION("Arity labels, RuleSpec, and DelimiterRule::matches_arity work at compile time and runtime") {
+        STATIC_REQUIRE(arity_label(Arity::Zero) == "0");
+        STATIC_REQUIRE(arity_label(Arity::One) == "1");
+        STATIC_REQUIRE(arity_label(Arity::Two) == "2");
+        STATIC_REQUIRE(arity_label(Arity::Any) == "any");
+
+        CHECK(arity_label(Arity::Zero) == "0");
+        CHECK(arity_label(Arity::One) == "1");
+        CHECK(arity_label(Arity::Two) == "2");
+        CHECK(arity_label(Arity::Any) == "any");
+
+        constexpr RuleSpec default_spec{};
+        STATIC_REQUIRE(default_spec.raw.empty());
+        STATIC_REQUIRE(default_spec.arity == Arity::Any);
+
+        constexpr auto r0 = compile_delimiter_rule("IdleAnimationState", Arity::Zero);
+        constexpr auto r1 = compile_delimiter_rule("Object", Arity::One);
+        constexpr auto r2 = compile_delimiter_rule("Draw =", Arity::Two);
+        constexpr auto r_any = compile_delimiter_rule("AnimationState =", Arity::Any);
+
+        STATIC_REQUIRE(r0.matches_arity(0));
+        STATIC_REQUIRE_FALSE(r0.matches_arity(1));
+        STATIC_REQUIRE(r1.matches_arity(1));
+        STATIC_REQUIRE_FALSE(r1.matches_arity(0));
+        STATIC_REQUIRE_FALSE(r1.matches_arity(2));
+        STATIC_REQUIRE(r2.matches_arity(2));
+        STATIC_REQUIRE_FALSE(r2.matches_arity(1));
+        STATIC_REQUIRE(r_any.matches_arity(0));
+        STATIC_REQUIRE(r_any.matches_arity(4));
+
+        // Runtime evaluations for coverage instrumentation
+        CHECK(r0.matches_arity(0));
+        CHECK_FALSE(r0.matches_arity(1));
+        CHECK(r1.matches_arity(1));
+        CHECK_FALSE(r1.matches_arity(0));
+        CHECK(r2.matches_arity(2));
+        CHECK_FALSE(r2.matches_arity(3));
+        CHECK(r_any.matches_arity(0));
+        CHECK(r_any.matches_arity(5));
+
+        // Equality distinguishes arity
+        CHECK_FALSE(compile_delimiter_rule("Object", Arity::One) == compile_delimiter_rule("Object", Arity::Two));
+
+        // Spot-check built-in schema arities across Object, FXParticleSystem, and SingleLevel
+        const auto obj_rule = match_delimiter_rule(lex_line("Object Hero").line_tokens, schema_tables::G_OBJECT_L0);
+        REQUIRE(obj_rule != nullptr);
+        CHECK(obj_rule->arity == Arity::One);
+
+        const auto child_rule = match_delimiter_rule(lex_line("ChildObject Sub Base").line_tokens, schema_tables::G_OBJECT_L0);
+        REQUIRE(child_rule != nullptr);
+        CHECK(child_rule->arity == Arity::Two);
+
+        const auto draw_obj = match_delimiter_rule(lex_line("Draw = W3D Tag").line_tokens, schema_tables::G_OBJECT_L2);
+        REQUIRE(draw_obj != nullptr);
+        CHECK(draw_obj->arity == Arity::Two);
+
+        const auto draw_fx = match_delimiter_rule(lex_line("Draw = Default").line_tokens, schema_tables::G_FX_PARTICLE_SYSTEM_L1);
+        REQUIRE(draw_fx != nullptr);
+        CHECK(draw_fx->arity == Arity::One);
+
+        const auto override_rule = match_delimiter_rule(lex_line("AddEmotion = OVERRIDE Fear").line_tokens, schema_tables::G_OBJECT_L3);
+        REQUIRE(override_rule != nullptr);
+        CHECK(override_rule->arity == Arity::One);
+
+        const auto fcurve_rule = match_delimiter_rule(lex_line("Angle = FCurve").line_tokens, schema_tables::G_OBJECT_L3);
+        REQUIRE(fcurve_rule != nullptr);
+        CHECK(fcurve_rule->arity == Arity::Zero);
+
+        const auto ctrl_resizer = match_delimiter_rule(lex_line("ControlBarResizer A B").line_tokens, schema_tables::G_SINGLE_LEVEL_L0);
+        REQUIRE(ctrl_resizer != nullptr);
+        CHECK(ctrl_resizer->arity == Arity::Two);
+    }
+
+    SECTION("DelimiterGroup::can_nest handles optional fallthrough, StructuredValue rules, level pinning, and negative cases") {
+        const DelimiterGroup empty_grp;
+        CHECK_FALSE(empty_grp.can_nest("Object", "Draw"));
+
+        const DelimiterGroup g_object = DelimiterGroup::from_builtin(object_idx);
+        CHECK(g_object.can_nest("Object", "AddModule"));
+        CHECK(g_object.can_nest("object", "Draw ="));
+        CHECK(g_object.can_nest("Object", "Draw"));
+        CHECK(g_object.can_nest("AddModule", "Draw ="));
+        CHECK_FALSE(g_object.can_nest("AddModule", "ReplaceModule"));
+        CHECK(g_object.can_nest("Draw =", "DefaultModelConditionState"));
+        CHECK(g_object.can_nest("Behavior", "= FCurve"));
+        CHECK(g_object.can_nest("Behavior =", "FCurve"));
+        CHECK(g_object.can_nest("Behavior", "= OVERRIDE"));
+        CHECK(g_object.can_nest("AnimationState", "Animation ="));
+        CHECK_FALSE(g_object.can_nest("Object", "Animation ="));
+        CHECK_FALSE(g_object.can_nest("Animation =", "Object"));
+        CHECK_FALSE(g_object.can_nest("", "Draw"));
+        CHECK_FALSE(g_object.can_nest("Object", " = "));
+        CHECK_FALSE(g_object.can_nest("UnknownParent", "Draw"));
+
+        // Explicit level disambiguation (UnitSpecificSounds appears at L2 and L4 in G_OBJECT)
+        CHECK(g_object.can_nest("UnitSpecificSounds", "LodOptions =", 2));
+        CHECK_FALSE(g_object.can_nest("UnitSpecificSounds", "LodOptions =", 4));
+        CHECK_FALSE(g_object.can_nest("Draw", "LodOptions =", 0));
+        CHECK_FALSE(g_object.can_nest("Object", "Draw", g_object.size()));
+
+        const DelimiterGroup g_single = DelimiterGroup::from_builtin(single_idx);
+        CHECK_FALSE(g_single.can_nest("Armor", "Armor"));
+
+        const DelimiterGroup g_fx_ps = DelimiterGroup::from_builtin(fx_ps_idx);
+        CHECK(g_fx_ps.can_nest("FXParticleSystem", "Draw ="));
+        CHECK_FALSE(g_fx_ps.can_nest("Draw =", "FXParticleSystem"));
+    }
+
+    SECTION("DelimiterGroup::allowed_children returns raw schema strings across root, parent, optional, and level-pinned queries") {
+        const DelimiterGroup empty_grp;
+        CHECK(empty_grp.allowed_children().empty());
+        CHECK(empty_grp.allowed_children("Object").empty());
+
+        const DelimiterGroup g_object = DelimiterGroup::from_builtin(object_idx);
+
+        // Root L0 children
+        const auto root_children = g_object.allowed_children();
+        CHECK(root_children.size() == schema_tables::G_OBJECT_L0.size());
+        CHECK(std::ranges::find(root_children, "Object") != root_children.end());
+        CHECK(std::ranges::find(root_children, "ChildObject") != root_children.end());
+        CHECK(std::ranges::find(root_children, "ObjectReskin") != root_children.end());
+
+        // Explicit level without parent (level 1 is optional -> includes both L1 and L2)
+        const auto l1_reachable = g_object.allowed_children(std::nullopt, 1);
+        CHECK(std::ranges::find(l1_reachable, "AddModule") != l1_reachable.end());
+        CHECK(std::ranges::find(l1_reachable, "Draw =") != l1_reachable.end());
+        CHECK(g_object.allowed_children(std::nullopt, g_object.size()).empty());
+
+        // Parent L0 ("Object") -> includes optional L1 wrappers AND L2 modules
+        const auto obj_children = g_object.allowed_children("Object");
+        CHECK(std::ranges::find(obj_children, "AddModule") != obj_children.end());
+        CHECK(std::ranges::find(obj_children, "ReplaceModule") != obj_children.end());
+        CHECK(std::ranges::find(obj_children, "Draw =") != obj_children.end());
+        CHECK(std::ranges::find(obj_children, "Behavior =") != obj_children.end());
+
+        // Parent L2 ("Draw" / "Draw =") -> L3 rules including StructuredValue raw specs
+        const auto draw_children = g_object.allowed_children("Draw");
+        CHECK(std::ranges::find(draw_children, "DefaultModelConditionState") != draw_children.end());
+        CHECK(std::ranges::find(draw_children, "AnimationState =") != draw_children.end());
+        CHECK(std::ranges::find(draw_children, "= OVERRIDE") != draw_children.end());
+        CHECK(std::ranges::find(draw_children, "= FCurve") != draw_children.end());
+
+        // Leaf parent, unknown parent, invalid parent, level-pinned, kind-mismatched, and overlong queries
+        CHECK(g_object.allowed_children("Animation =").empty());
+        CHECK(g_object.allowed_children("NonExistent").empty());
+        CHECK(g_object.allowed_children(" = ").empty());
+        CHECK(g_object.allowed_children("= Object").empty());
+        CHECK_FALSE(g_object.can_nest("= Object", "Draw"));
+        CHECK_FALSE(g_object.can_nest("T1 T2 T3 T4 T5 T6 T7 T8 T9", "Draw"));
+        CHECK_FALSE(g_object.can_nest("Object", "T1 T2 T3 T4 T5 T6 T7 T8 T9"));
+        CHECK(g_object.allowed_children("T1 T2 T3 T4 T5 T6 T7 T8 T9").empty());
+        CHECK(g_object.allowed_children("UnitSpecificSounds", 2).size() == schema_tables::G_OBJECT_L3.size());
+        CHECK(g_object.allowed_children("UnitSpecificSounds", 4).empty());
+        CHECK(g_object.allowed_children("Draw", 0).empty());
+        CHECK(g_object.allowed_children("Object", 99).empty());
+
+        // Deduplicates children when the same parent appears on multiple levels
+        const DelimiterGroup dup_custom{ std::vector<std::vector<std::string>>{
+            { "Node" },
+            { "Node", "SharedChild" },
+            { "SharedChild", "DeepLeaf" }
+        } };
+        const auto deduped = dup_custom.allowed_children("Node");
+        CHECK(deduped.size() == 3);
+        CHECK(std::ranges::count(deduped, "SharedChild") == 1);
     }
 }

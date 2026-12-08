@@ -91,7 +91,10 @@ def test_utf8_bom_and_cp1252_encoding_fallback(tmp_path: Path) -> None:
     bom_doc = ini.parse_ini(bom_ini_path, strict=True)
     assert len(bom_doc) == 1
     assert isinstance(bom_doc[0], ini.ConstructLevel)
-    assert bom_doc[0]._class == "Object"
+    assert bom_doc[0].delimiter == "Object"
+    assert bom_doc[0].args == ["GondorArcher"]
+    assert bom_doc[0].property == ""
+    assert not bom_doc[0].has_equals
 
     # Windows-1252 encoded .ini payloads (smart quotes 0x93/0x94, Euro 0x80, é 0xE9)
     cp1252_ini_bytes = (
@@ -184,13 +187,13 @@ def test_structured_value_delimiters_parsing_and_recognition() -> None:
     payload = (
         "Object GondorHero\n"
         "    Behavior = EmotionTrackerUpdate ModuleTag_Emotion\n"
-        "        AddEmotion = OVERRIDE\n"
+        "        AddEmotion = OVERRIDE Tag0\n"
         "            Duration = 5000\n"
         "        End\n"
         "        CustomEmotion OVERRIDE Tag1\n"
         "            Duration = 1000\n"
         "        End\n"
-        "        Size = FCurve TopCurve\n"
+        "        Size = FCurve\n"
         "            ControlPoint = 0 1\n"
         "        End\n"
         "        Color FCurve\n"
@@ -244,3 +247,100 @@ def test_parse_ini_source_encoding_detection(tmp_path: Path) -> None:
     bow = be_doc.find_block("Weapon", "Bow")
     assert bow is not None
     assert bow.get_value("Damage") == "30"
+
+
+def test_parse_ini_io_security_and_arity_warnings(tmp_path: Path) -> None:
+    """Verify IniIoError on missing files, IniSecurityError on depth/size limits, and arity/equals warnings."""
+    missing = tmp_path / "does_not_exist.ini"
+    with pytest.raises(ini.IniIoError):
+        ini.parse_ini(missing)
+    with pytest.raises(ini.IniIoError):
+        ini.ConstructFile(missing)
+    with pytest.raises(ini.IniIoError):
+        ini.recognize_structure(missing)
+
+    # Exceeding MAX_INI_DEPTH with nested blocks raises IniSecurityError
+    deep_levels = [[f"Lvl{i}"] for i in range(ini.MAX_INI_DEPTH + 2)]
+    deep_group = ini.DelimiterGroup(deep_levels)
+    deep_lines = [f"Lvl{i}" for i in range(ini.MAX_INI_DEPTH + 1)] + [
+        "End" for _ in range(ini.MAX_INI_DEPTH + 1)
+    ]
+    with pytest.raises(ini.IniSecurityError, match="Maximum INI depth"):
+        ini.ConstructFile(
+            name="too_deep.ini",
+            delimiters=[deep_group],
+            start_level=0,
+            strict=True,
+            file_content="\n".join(deep_lines) + "\n",
+        )
+
+    # Reaching MAX_INI_DEPTH then opening BeginScript also raises IniSecurityError
+    script_deep_lines = (
+        [f"Lvl{i}" for i in range(ini.MAX_INI_DEPTH)]
+        + ["BeginScript", "EndScript"]
+        + ["End" for _ in range(ini.MAX_INI_DEPTH)]
+    )
+    with pytest.raises(ini.IniSecurityError, match="Maximum INI depth"):
+        ini.ConstructFile(
+            name="script_too_deep.ini",
+            delimiters=[deep_group],
+            start_level=0,
+            strict=True,
+            file_content="\n".join(script_deep_lines) + "\n",
+        )
+
+    # Exceeding MAX_INI_FILE_SIZE raises IniSecurityError on both parse_ini and recognize_structure
+    oversized_buf = b" " * (ini.MAX_INI_FILE_SIZE + 1)
+    with pytest.raises(ini.IniSecurityError):
+        ini.parse_ini("oversized.ini", file_content=oversized_buf)
+    with pytest.raises(ini.IniSecurityError):
+        ini.recognize_structure("oversized.ini", oversized_buf)
+
+    # Arity mismatch warnings and unexpected '=' warnings
+    warn_payload = (
+        "Object = BadEqualsHero\n"
+        "    Draw =\n"
+        "    End\n"
+        "    Draw = W3DScriptedModelDraw\n"
+        "        DefaultModelConditionState UnexpectedArg\n"
+        "        End\n"
+        "        AnimationState = MOVING ATTACKING DAMAGED\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    warn_doc = ini.parse_ini("arity_warns.ini", strict=True, file_content=warn_payload)
+    assert warn_doc.errors == []
+    assert any(
+        "unexpected '=' after delimiter 'Object'" in w for w in warn_doc.warnings
+    )
+    assert any("unexpected '=' after delimiter 'Draw'" in w for w in warn_doc.warnings)
+    assert any(
+        "arity mismatch for delimiter 'Draw' (expected 2, got 0)" in w
+        for w in warn_doc.warnings
+    )
+    assert any(
+        "arity mismatch for delimiter 'Draw' (expected 2, got 1)" in w
+        for w in warn_doc.warnings
+    )
+    assert any(
+        "arity mismatch for delimiter 'DefaultModelConditionState' (expected 0, got 1)"
+        in w
+        for w in warn_doc.warnings
+    )
+    assert not any("AnimationState" in w for w in warn_doc.warnings)
+
+    # Verify Zero-arity mismatch explicitly on GameData (Arity.Zero) and One-arity mismatch on Armor (Arity.One)
+    arity_doc = ini.parse_ini(
+        "single_arity.ini",
+        strict=True,
+        file_content="GameData ExtraArg\nEnd\nArmor\nEnd\n",
+    )
+    assert any(
+        "arity mismatch for delimiter 'GameData' (expected 0, got 1)" in w
+        for w in arity_doc.warnings
+    )
+    assert any(
+        "arity mismatch for delimiter 'Armor' (expected 1, got 0)" in w
+        for w in arity_doc.warnings
+    )

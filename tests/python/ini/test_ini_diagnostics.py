@@ -23,8 +23,9 @@ def test_scan_ini_across_files_and_directories(
     ini_mod_directory: Path,
 ) -> None:
     """Verify scan_ini across missing paths, single files, warnings, fatal parse errors, and directory trees."""
-    with pytest.raises(ini.IniParseError, match="Target path does not exist"):
+    with pytest.raises(ini.IniIoError, match="Target path does not exist") as exc_info:
         ini.scan_ini(tmp_path / "nonexistent_dir")
+    assert isinstance(exc_info.value, ini.IniError)
 
     single_scan = ini.scan_ini(sample_ini_file, strict=True)
     assert single_scan == {sample_ini_file: []}
@@ -35,12 +36,23 @@ def test_scan_ini_across_files_and_directories(
     with pytest.raises(ini.IniParseError):
         ini.scan_ini(malformed_ini_file, strict=True)
 
-    # Non-strict scan captures fatal IniParseError (e.g. unsupported extension) without aborting
+    # Non-strict scan captures fatal IniError subclasses (unsupported ext + security bounds) without aborting
     bad_ext = tmp_path / "notes.txt"
     bad_ext.write_text("plain text", encoding="utf-8")
     fatal_scan = ini.scan_ini(bad_ext, strict=False)
     assert len(fatal_scan[bad_ext]) == 1
     assert "Fatal error while processing" in fatal_scan[bad_ext][0]
+
+    bounds_file = tmp_path / "overlong_bounds.ini"
+    bounds_file.write_text(
+        f"Object {'X' * (ini.SAGE_MAX_BLOCK_NAME_LEN + 5)}\nEnd\n",
+        encoding="utf-8",
+    )
+    security_scan = ini.scan_ini(bounds_file, strict=False)
+    assert len(security_scan[bounds_file]) == 1
+    assert "Fatal error while processing" in security_scan[bounds_file][0]
+    with pytest.raises(ini.IniSecurityError):
+        ini.scan_ini(bounds_file, strict=True)
 
     # Warnings are omitted by default, included when include_warnings=True, and raise under warn_as_error=True
     warn_file = tmp_path / "missing_equals.ini"
@@ -64,9 +76,13 @@ def test_scan_ini_across_files_and_directories(
 
 
 def test_inspect_ini_across_ini_and_buffers(
+    tmp_path: Path,
     sample_ini_file: Path,
 ) -> None:
-    """Verify inspect_ini report fields including schemas and warnings across .ini and Buffer inputs."""
+    """Verify inspect_ini report fields including schemas, missing-file IniIoError, and warnings across .ini and Buffer inputs."""
+    with pytest.raises(ini.IniIoError):
+        ini.inspect_ini(tmp_path / "missing_inspect.ini")
+
     ini_report = ini.inspect_ini(sample_ini_file, strict=True)
     assert ini_report.file_type == ".ini"
     assert ini_report.start_level == 0

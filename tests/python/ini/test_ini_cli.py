@@ -60,6 +60,12 @@ def test_ini_cli_scan_with_errors_non_strict_and_strict(
     _, stderr_strict = capsys.readouterr()
     assert "Command 'ini scan' failed: Strict scan failed:" in stderr_strict
 
+    # Missing target fails cleanly with IniIoError message on stderr
+    rc_missing = umbrella_cli.main(["ini", "scan", str(tmp_path / "does_not_exist")])
+    assert rc_missing == umbrella_cli.EXIT_ERROR
+    _, stderr_missing = capsys.readouterr()
+    assert "Command 'ini scan' failed: Target path does not exist:" in stderr_missing
+
 
 def test_ini_cli_scan_warnings_and_warn_as_error(
     tmp_path: Path,
