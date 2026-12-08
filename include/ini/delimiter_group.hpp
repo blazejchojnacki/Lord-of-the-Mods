@@ -425,6 +425,26 @@ namespace lotm::ini {
             return out;
         }
 
+        /**
+         * @brief Finds the schema level index matching `delimiter_spec` starting at `start_idx`
+         *        with optional wrapper fallthrough, or `std::nullopt` if no reachable level matches.
+         */
+        [[nodiscard]] std::optional<std::size_t> match_level_with_fallthrough(
+            std::size_t start_idx,
+            std::string_view delimiter_spec
+        ) const noexcept {
+            if (start_idx >= levels_.size() ||
+                !detail::parse_template_spec(delimiter_spec).valid ||
+                detail::count_rule_tokens(delimiter_spec) > MAX_RULE_TOKENS) {
+                return std::nullopt;
+            }
+            const DelimiterRule query = compile_delimiter_rule(delimiter_spec);
+            if (query.token_count == 0) {
+                return std::nullopt;
+            }
+            return find_reachable_from(start_idx, query);
+        }
+
         [[nodiscard]] SchemaOrigin origin() const noexcept { return origin_; }
         [[nodiscard]] std::string_view name() const noexcept { return name_; }
         [[nodiscard]] bool is_static() const noexcept { return origin_ == SchemaOrigin::BuiltinIni; }
@@ -528,21 +548,28 @@ namespace lotm::ini {
             return false;
         }
 
-        [[nodiscard]] bool reachable_from_matches_query(
+        [[nodiscard]] std::optional<std::size_t> find_reachable_from(
             std::size_t start_idx,
             const DelimiterRule& query
         ) const noexcept {
             std::size_t idx = start_idx;
             while (idx < levels_.size()) {
                 if (level_matches_query(idx, query)) {
-                    return true;
+                    return idx;
                 }
                 if (!levels_[idx].optional) {
                     break;
                 }
                 ++idx;
             }
-            return false;
+            return std::nullopt;
+        }
+
+        [[nodiscard]] bool reachable_from_matches_query(
+            std::size_t start_idx,
+            const DelimiterRule& query
+        ) const noexcept {
+            return find_reachable_from(start_idx, query).has_value();
         }
 
         void append_reachable_from(
@@ -571,4 +598,3 @@ namespace lotm::ini {
     };
 
 } // namespace lotm::ini
-

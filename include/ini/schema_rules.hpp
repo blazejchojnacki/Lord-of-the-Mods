@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -44,6 +45,31 @@ namespace lotm::ini {
         Two,
         Any
     };
+
+    /**
+     * @brief Returns the fixed argument count for bounded Arity values, or nullopt for Arity::Any.
+     */
+    [[nodiscard]] constexpr std::optional<std::size_t> fixed_arity_count(Arity arity) noexcept {
+        switch (arity) {
+        case Arity::Zero:
+            return std::size_t{ 0 };
+        case Arity::One:
+            return std::size_t{ 1 };
+        case Arity::Two:
+            return std::size_t{ 2 };
+        case Arity::Any:
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Checks whether `arg_count` satisfies an `Arity` constraint.
+     */
+    [[nodiscard]] constexpr bool matches_arity(Arity arity, std::size_t arg_count) noexcept {
+        const auto expected = fixed_arity_count(arity);
+        return !expected.has_value() || arg_count == *expected;
+    }
 
     /**
      * @brief Returns a concise diagnostic label for an Arity expectation.
@@ -88,17 +114,7 @@ namespace lotm::ini {
         }
 
         [[nodiscard]] constexpr bool matches_arity(std::size_t arg_count) const noexcept {
-            switch (arity) {
-            case Arity::Zero:
-                return arg_count == 0;
-            case Arity::One:
-                return arg_count == 1;
-            case Arity::Two:
-                return arg_count == 2;
-            case Arity::Any:
-                return true;
-            }
-            return true;
+            return lotm::ini::matches_arity(arity, arg_count);
         }
 
         [[nodiscard]] constexpr bool operator==(const DelimiterRule& other) const noexcept {

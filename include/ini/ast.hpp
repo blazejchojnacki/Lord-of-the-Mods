@@ -96,6 +96,46 @@ namespace lotm::ini {
     }
 
     /**
+     * @brief Checks ConstructLevel header fields against legacy 32-bit SAGE buffer limits without throwing.
+     * @return An error message string if bounds are exceeded, or `std::nullopt` when valid.
+     */
+    [[nodiscard]] inline std::optional<std::string> check_construct_level_bounds_error(
+        std::string_view property,
+        std::string_view delimiter,
+        std::span<const std::string> args
+    ) {
+        if (property.size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block property length (" + std::to_string(property.size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
+        }
+        if (delimiter.size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block delimiter length (" + std::to_string(delimiter.size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
+        }
+        if (property.empty() && !args.empty() && args[0].size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block name length (" + std::to_string(args[0].size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
+        }
+
+        std::size_t joined_len = 0;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (args[i].size() > SAGE_MAX_IDENTIFIER_LEN) {
+                return "Security abort: Block argument length (" + std::to_string(args[i].size()) +
+                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")";
+            }
+            if (i > 0) {
+                ++joined_len;
+            }
+            joined_len += args[i].size();
+            if (joined_len > SAGE_MAX_IDENTIFIER_LEN) {
+                return "Security abort: Joined block arguments length (" + std::to_string(joined_len) +
+                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")";
+            }
+        }
+        return std::nullopt;
+    }
+
+    /**
      * @brief Validates ConstructLevel header fields against legacy 32-bit SAGE buffer limits.
      * @throws IniSecurityError if property, delimiter, or header arguments exceed SAGE limits.
      */
@@ -104,44 +144,29 @@ namespace lotm::ini {
         std::string_view delimiter,
         std::span<const std::string> args
     ) {
-        if (property.size() > SAGE_MAX_BLOCK_NAME_LEN) {
-            throw IniSecurityError(
-                "Security abort: Block property length (" + std::to_string(property.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")"
-            );
+        if (const auto err = check_construct_level_bounds_error(property, delimiter, args)) {
+            throw IniSecurityError(*err);
         }
-        if (delimiter.size() > SAGE_MAX_BLOCK_NAME_LEN) {
-            throw IniSecurityError(
-                "Security abort: Block delimiter length (" + std::to_string(delimiter.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")"
-            );
-        }
-        if (property.empty() && !args.empty() && args[0].size() > SAGE_MAX_BLOCK_NAME_LEN) {
-            throw IniSecurityError(
-                "Security abort: Block name length (" + std::to_string(args[0].size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")"
-            );
-        }
+    }
 
-        std::size_t joined_len = 0;
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            if (args[i].size() > SAGE_MAX_IDENTIFIER_LEN) {
-                throw IniSecurityError(
-                    "Security abort: Block argument length (" + std::to_string(args[i].size()) +
-                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")"
-                );
-            }
-            if (i > 0) {
-                ++joined_len;
-            }
-            joined_len += args[i].size();
-            if (joined_len > SAGE_MAX_IDENTIFIER_LEN) {
-                throw IniSecurityError(
-                    "Security abort: Joined block arguments length (" + std::to_string(joined_len) +
-                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")"
-                );
-            }
+    /**
+     * @brief Checks ScriptNode header fields against legacy 32-bit SAGE buffer limits without throwing.
+     * @return An error message string if bounds are exceeded, or `std::nullopt` when valid.
+     */
+    [[nodiscard]] inline std::optional<std::string> check_script_bounds_error(
+        std::string_view name,
+        std::string_view identifier
+    ) {
+        if (name.size() <= SAGE_MAX_BLOCK_NAME_LEN && identifier.size() <= SAGE_MAX_IDENTIFIER_LEN) {
+            return std::nullopt;
         }
+        try {
+            validate_sage_bounds(name, identifier);
+        }
+        catch (const IniSecurityError& err) {
+            return std::string{ err.what() };
+        }
+        return std::nullopt;
     }
 
     /**

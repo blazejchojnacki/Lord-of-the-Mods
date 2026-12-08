@@ -8,6 +8,7 @@
  */
 
 #include "parser_utils.hpp"
+#include "validation_rules.hpp"
 #include "ini/parser.hpp"
 #include <core/path_utils.hpp>
 
@@ -455,11 +456,8 @@ namespace lotm::ini {
         }
 
         if (detail::iequals_ascii(lexed.words[0], "beginscript")) {
-            if (current_level >= static_cast<int>(MAX_INI_DEPTH)) {
-                throw IniSecurityError(
-                    "Security abort: Maximum INI depth (" + std::to_string(MAX_INI_DEPTH) +
-                    ") exceeded in " + name + "."
-                );
+            if (detail::is_depth_exceeded(current_level)) {
+                throw IniSecurityError(detail::format_depth_exceeded_error(name));
             }
 
             const auto ident_span = std::span<const std::string_view>{ lexed.words }.subspan(1);
@@ -474,7 +472,7 @@ namespace lotm::ini {
                 std::move(ident),
                 std::move(pending_comment.text),
                 lexed.comment,
-                "EndScript",
+                "",
                 "",
                 {},
                 line_num,
@@ -578,52 +576,28 @@ namespace lotm::ini {
         const DelimiterRule* matched_rule = match->first;
         const std::size_t matched_schema_idx = match->second;
 
-        if (current_level >= static_cast<int>(MAX_INI_DEPTH)) {
-            throw IniSecurityError(
-                "Security abort: Maximum INI depth (" + std::to_string(MAX_INI_DEPTH) +
-                ") exceeded in " + name + "."
-            );
+        if (detail::is_depth_exceeded(current_level)) {
+            throw IniSecurityError(detail::format_depth_exceeded_error(name));
         }
 
         ParsedBlockHeader header = build_block_header(lexed, *matched_rule);
 
-        if (matched_rule->kind == DelimiterKind::StructuredValue) {
-            if (!header.has_equals) {
-                warnings.push_back(
-                    "Style warning: missing '=' after property '" + header.property +
-                    "' for delimiter '" + header.delimiter + "' at " +
-                    name + ":" + std::to_string(line_num)
-                );
-            }
-        }
-        else if (matched_rule->expects_equals) {
-            if (!header.args.empty() && !header.has_equals) {
-                warnings.push_back(
-                    "Style warning: missing '=' after delimiter '" + header.delimiter + "' at " +
-                    name + ":" + std::to_string(line_num)
-                );
-            }
-            else if (header.args.empty() && header.has_equals) {
-                warnings.push_back(
-                    "Style warning: unexpected '=' after delimiter '" + header.delimiter + "' at " +
-                    name + ":" + std::to_string(line_num)
-                );
-            }
-        }
-        else if (header.has_equals) {
-            warnings.push_back(
-                "Style warning: unexpected '=' after delimiter '" + header.delimiter + "' at " +
-                name + ":" + std::to_string(line_num)
-            );
+        const detail::EqualsIssue eq_issue = detail::check_equals_issue(
+            header.property,
+            matched_rule->expects_equals,
+            header.has_equals,
+            header.args.size()
+        );
+        if (eq_issue != detail::EqualsIssue::None) {
+            warnings.push_back(detail::format_equals_warning(
+                eq_issue, header.property, header.delimiter, name, line_num
+            ));
         }
 
         if (!matched_rule->matches_arity(header.args.size())) {
-            warnings.push_back(
-                "Style warning: arity mismatch for delimiter '" + header.delimiter +
-                "' (expected " + std::string{ arity_label(matched_rule->arity) } +
-                ", got " + std::to_string(header.args.size()) + ") at " +
-                name + ":" + std::to_string(line_num)
-            );
+            warnings.push_back(detail::format_arity_warning(
+                header.delimiter, matched_rule->arity, header.args.size(), name, line_num
+            ));
         }
 
         validate_construct_level_bounds(header.property, header.delimiter, header.args);

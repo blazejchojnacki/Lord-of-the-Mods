@@ -443,6 +443,24 @@ namespace lotm::python {
                 " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } + ">";
                 });
 
+        nb::class_<lotm::ini::IniDiagnostic>(sub, "IniDiagnostic",
+            "Structured AST validation or repair diagnostic for a SAGE .ini/.inc document")
+            .def_ro("message", &lotm::ini::IniDiagnostic::message, "Human-readable diagnostic description")
+            .def_prop_ro("severity", [](const lotm::ini::IniDiagnostic& self) {
+            return std::string{ lotm::ini::diagnostic_severity_label(self.severity) };
+                }, "Diagnostic severity ('error' or 'warning')")
+            .def_ro("line", &lotm::ini::IniDiagnostic::line, "1-based source line number (0 for synthetic nodes)")
+            .def_ro("column", &lotm::ini::IniDiagnostic::column, "1-based source column number")
+            .def_ro("code", &lotm::ini::IniDiagnostic::code, "Machine-readable diagnostic code")
+            .def("__eq__", [](const lotm::ini::IniDiagnostic& self, const lotm::ini::IniDiagnostic& other) {
+            return self == other;
+                })
+            .def("__repr__", [](const lotm::ini::IniDiagnostic& self) {
+            return "<IniDiagnostic code='" + self.code + "' severity='" +
+                std::string{ lotm::ini::diagnostic_severity_label(self.severity) } +
+                "' line=" + std::to_string(self.line) + " column=" + std::to_string(self.column) + ">";
+                });
+
         nb::class_<lotm::ini::CommentNode>(sub, "CommentNode", "Represents a standalone or block-internal comment")
             .def("__init__", [](lotm::ini::CommentNode* t, std::string text) {
             new (t) lotm::ini::CommentNode{ std::move(text), 0, 0 };
@@ -788,6 +806,17 @@ namespace lotm::python {
         bind_ast_query_methods(cls_construct_file);
 
         cls_construct_file
+            .def("validate", [](const lotm::ini::ConstructFile& self) {
+            nb::gil_scoped_release release;
+            return self.validate();
+                },
+                "Validates the live AST iteratively and returns structured IniDiagnostic findings")
+            .def("repair", [](lotm::ini::ConstructFile& self, bool unsafe) {
+            nb::gil_scoped_release release;
+            return self.repair(unsafe);
+                },
+                nb::arg("unsafe") = false,
+                "Applies non-destructive in-place AST repairs (pass unsafe=True to also comment out excess header tokens)")
             .def("print", [](const lotm::ini::ConstructFile& self,
                 const std::optional<lotm::ini::IniFormatOptions>& options) {
                     const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});

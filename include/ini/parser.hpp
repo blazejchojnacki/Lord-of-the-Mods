@@ -10,6 +10,7 @@
 #pragma once
 
 #include <core/encoding.hpp>
+#include "ini/diagnostics.hpp"
 #include "ini/lexer.hpp"
 #include "ini/schema.hpp"
 #include "ini/ast.hpp"
@@ -217,6 +218,9 @@ namespace lotm::ini {
 
         bool move_to(const void* node_ptr, ConstructFile& destination, std::size_t index);
         bool move_to(const void* node_ptr, ConstructLevel& destination, std::size_t index);
+
+        [[nodiscard]] std::vector<IniDiagnostic> validate() const;
+        std::vector<IniDiagnostic> repair(bool unsafe = false);
 
         [[nodiscard]] std::string print(const IniFormatOptions& options = {}) const;
 

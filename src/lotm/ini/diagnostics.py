@@ -13,15 +13,18 @@ import os
 from collections.abc import Buffer
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal, TypeAlias
 
 from lotm._core import ini as _ini
 
-from .parser import SUPPORTED_EXTENSIONS, AstNode
+from .parser import SUPPORTED_EXTENSIONS, AstNode, parse_ini
 
 ConstructFile = _ini.ConstructFile
 ConstructLevel = _ini.ConstructLevel
 DefineNode = _ini.DefineNode
+DiagnosticSeverity: TypeAlias = Literal["error", "warning"]
 IncludeNode = _ini.IncludeNode
+IniDiagnostic = _ini.IniDiagnostic
 IniError = _ini.IniError
 IniIoError = _ini.IniIoError
 IniParseError = _ini.IniParseError
@@ -79,8 +82,12 @@ class IniInspectionReport:
     schemas: list[str] = field(default_factory=list)
 
 
-def _discover_scan_targets(target_path: str | os.PathLike[str]) -> list[Path]:
-    """Resolve a single file or recursively discover supported config files under a directory."""
+def _discover_scan_targets(
+    target_path: str | os.PathLike[str],
+    *,
+    recursive: bool = True,
+) -> list[Path]:
+    """Resolve a single file or discover supported config files under a directory."""
     target = Path(target_path)
     if not target.exists():
         raise IniIoError(f"Target path does not exist: {target}")
@@ -88,10 +95,9 @@ def _discover_scan_targets(target_path: str | os.PathLike[str]) -> list[Path]:
     if target.is_file():
         return [target]
 
+    iterator = target.rglob("*") if recursive else target.glob("*")
     return sorted(
-        p
-        for p in target.rglob("*")
-        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+        p for p in iterator if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
     )
 
 
@@ -254,3 +260,42 @@ def inspect_ini(
         warnings=warnings,
         schemas=schemas,
     )
+
+
+def validate_ini(
+    file_path: str | os.PathLike[str],
+    *,
+    file_content: str | Buffer | None = None,
+) -> list[IniDiagnostic]:
+    """
+    Parse a SAGE `.ini` or `.inc` file in non-strict mode and run iterative AST validation.
+
+    Parameters
+    ----------
+    file_path : str | os.PathLike[str]
+        Source configuration file path.
+    file_content : str | Buffer | None, default=None
+        Optional in-memory string or binary buffer protocol object.
+
+    Returns
+    -------
+    list[IniDiagnostic]
+        Structured AST validation diagnostics in document order.
+
+    Raises
+    ------
+    IniIoError
+        If reading the source file from disk fails.
+    IniSecurityError
+        If file size, nesting depth, or 32-bit SAGE buffer limits are exceeded.
+    IniParseError
+        If the file extension is unsupported.
+
+    Examples
+    --------
+    >>> diags = validate_ini("Armor.ini", file_content="Armor HeroArmor\\n")
+    >>> [d.code for d in diags]
+    ['unclosed-block']
+    """
+    doc = parse_ini(file_path, strict=False, file_content=file_content)
+    return doc.validate()
