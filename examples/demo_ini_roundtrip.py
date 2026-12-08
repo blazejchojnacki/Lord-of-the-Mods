@@ -87,7 +87,7 @@ def main() -> int:
         print("Parsing AST...")
         try:
             ast_doc = ini.parse_ini(original_path, strict=True)
-        except ini.IniParseError as e:
+        except ini.IniError as e:
             print(f"Fatal parsing error: {e}", file=sys.stderr)
             return 1
 
