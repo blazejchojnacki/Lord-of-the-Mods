@@ -208,7 +208,7 @@ def check_ini_format(
 
     Examples
     --------
-    >>> ok, diff = check_ini_format("Armor.ini", file_content="Armor A\\n    Armor = DEFAULT 10%\\nEnd\\n")
+    >>> ok, diff = check_ini_format("Armor.ini", file_content="Armor A\\n    Armor = DEFAULT 10%\\nEnd\\n\\n")
     >>> ok
     True
     >>> diff
@@ -295,7 +295,7 @@ def repair_ini(
     >>> text, repairs = repair_ini("Armor.ini", file_content="Armor A\\n    Armor = DEFAULT 10%\\n")
     >>> [r.code for r in repairs]
     ['unclosed-block']
-    >>> text.endswith("End\\n")
+    >>> text.endswith("End\\n\\n")
     True
     """
     doc = ConstructFile(os.fspath(file_path), False, file_content)
