@@ -7,6 +7,8 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 from lotm._core.ini import (
     DEFAULT_END as DEFAULT_END,
 )
@@ -24,6 +26,9 @@ from lotm._core.ini import (
 )
 from lotm._core.ini import (
     SAGE_MAX_IDENTIFIER_LEN as SAGE_MAX_IDENTIFIER_LEN,
+)
+from lotm._core.ini import (
+    Arity as Arity,
 )
 from lotm._core.ini import (
     CommentNode as CommentNode,
@@ -44,10 +49,22 @@ from lotm._core.ini import (
     IncludeNode as IncludeNode,
 )
 from lotm._core.ini import (
+    IniAmbiguousMatchError as IniAmbiguousMatchError,
+)
+from lotm._core.ini import (
+    IniError as IniError,
+)
+from lotm._core.ini import (
     IniFormatOptions as IniFormatOptions,
 )
 from lotm._core.ini import (
+    IniIoError as IniIoError,
+)
+from lotm._core.ini import (
     IniParseError as IniParseError,
+)
+from lotm._core.ini import (
+    IniSecurityError as IniSecurityError,
 )
 from lotm._core.ini import (
     ScriptNode as ScriptNode,
@@ -98,6 +115,7 @@ __all__ = [
     "SAGE_MAX_BLOCK_NAME_LEN",
     "SAGE_MAX_IDENTIFIER_LEN",
     "SUPPORTED_EXTENSIONS",
+    "Arity",
     "AstNode",
     "CommentNode",
     "ConstructFile",
@@ -105,9 +123,13 @@ __all__ = [
     "DefineNode",
     "DelimiterGroup",
     "IncludeNode",
+    "IniAmbiguousMatchError",
+    "IniError",
     "IniFormatOptions",
     "IniInspectionReport",
+    "IniIoError",
     "IniParseError",
+    "IniSecurityError",
     "ScriptNode",
     "StatementNode",
     "format_ini",

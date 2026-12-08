@@ -15,6 +15,7 @@ from typing import TypeAlias
 
 from lotm._core import ini as _ini
 
+Arity = _ini.Arity
 DelimiterGroup = _ini.DelimiterGroup
 CommentNode = _ini.CommentNode
 StatementNode = _ini.StatementNode
@@ -23,7 +24,11 @@ DefineNode = _ini.DefineNode
 ScriptNode = _ini.ScriptNode
 ConstructLevel = _ini.ConstructLevel
 ConstructFile = _ini.ConstructFile
+IniError = _ini.IniError
 IniParseError = _ini.IniParseError
+IniIoError = _ini.IniIoError
+IniSecurityError = _ini.IniSecurityError
+IniAmbiguousMatchError = _ini.IniAmbiguousMatchError
 
 AstNode: TypeAlias = (
     CommentNode | StatementNode | IncludeNode | DefineNode | ScriptNode | ConstructLevel
@@ -56,9 +61,10 @@ def recognize_structure(
 
     Raises
     ------
-    IniParseError
-        If `file_content` is `None` and the file cannot be opened or mapped from disk,
-        or if the input exceeds `MAX_INI_FILE_SIZE`.
+    IniIoError
+        If `file_content` is `None` and the file cannot be opened or mapped from disk.
+    IniSecurityError
+        If the input exceeds `MAX_INI_FILE_SIZE`.
 
     Examples
     --------
@@ -100,8 +106,11 @@ def parse_ini(
     Raises
     ------
     IniParseError
-        If the file path or extension is invalid, if strict mode detects structural
-        mismatches, or if SAGE engine depth/buffer bounds are exceeded.
+        If the file path extension is invalid or strict mode detects structural mismatches.
+    IniIoError
+        If `file_content` is `None` and the file cannot be opened or mapped from disk.
+    IniSecurityError
+        If SAGE engine depth, file-size, or buffer bounds are exceeded.
 
     Examples
     --------

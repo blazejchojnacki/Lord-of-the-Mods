@@ -22,6 +22,8 @@ ConstructFile = _ini.ConstructFile
 ConstructLevel = _ini.ConstructLevel
 DefineNode = _ini.DefineNode
 IncludeNode = _ini.IncludeNode
+IniError = _ini.IniError
+IniIoError = _ini.IniIoError
 IniParseError = _ini.IniParseError
 ScriptNode = _ini.ScriptNode
 
@@ -81,7 +83,7 @@ def _discover_scan_targets(target_path: str | os.PathLike[str]) -> list[Path]:
     """Resolve a single file or recursively discover supported config files under a directory."""
     target = Path(target_path)
     if not target.exists():
-        raise IniParseError(f"Target path does not exist: {target}")
+        raise IniIoError(f"Target path does not exist: {target}")
 
     if target.is_file():
         return [target]
@@ -106,7 +108,7 @@ def _scan_file_diagnostics(
     try:
         doc = ConstructFile(str(file_path), False)
         return list(doc.errors), list(doc.warnings)
-    except IniParseError as exc:
+    except IniError as exc:
         return [f"Fatal error while processing {file_path}: {exc}"], []
 
 
@@ -139,10 +141,11 @@ def scan_ini(
 
     Raises
     ------
-    IniParseError
-        If `target_path` does not exist, if `strict` is True and a scanned file contains
-        structural errors, or if `warn_as_error` is True and a scanned file contains
-        style warnings.
+    IniIoError
+        If `target_path` does not exist.
+    IniError
+        If `strict` is True and a scanned file contains structural, I/O, or security errors,
+        or if `warn_as_error` is True and a scanned file contains style warnings.
 
     Examples
     --------
@@ -208,8 +211,8 @@ def inspect_ini(
 
     Raises
     ------
-    IniParseError
-        If the file cannot be parsed, if `strict` is True and structural errors exist,
+    IniError
+        If the file cannot be opened or parsed, if `strict` is True and structural errors exist,
         or if `warn_as_error` is True and style warnings exist.
 
     Examples
@@ -234,7 +237,7 @@ def inspect_ini(
     block_counts: dict[str, int] = {}
     for item in top_items:
         if isinstance(item, ConstructLevel):
-            key = item._class or "<AnonymousBlock>"
+            key = item.delimiter or "<AnonymousBlock>"
             block_counts[key] = block_counts.get(key, 0) + 1
         elif isinstance(item, ScriptNode):
             block_counts["BeginScript"] = block_counts.get("BeginScript", 0) + 1

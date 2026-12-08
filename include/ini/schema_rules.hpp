@@ -36,12 +36,52 @@ namespace lotm::ini {
     };
 
     /**
+     * @brief Expected argument count constraint for a block header delimiter rule.
+     */
+    enum class Arity : std::uint8_t {
+        Zero,
+        One,
+        Two,
+        Any
+    };
+
+    /**
+     * @brief Returns a concise diagnostic label for an Arity expectation.
+     */
+    [[nodiscard]] constexpr std::string_view arity_label(Arity arity) noexcept {
+        switch (arity) {
+        case Arity::Zero:
+            return "0";
+        case Arity::One:
+            return "1";
+        case Arity::Two:
+            return "2";
+        case Arity::Any:
+            return "any";
+        }
+        return "any";
+    }
+
+    /**
+     * @brief Compile-time delimiter specification pairing raw rule syntax with expected header arity.
+     */
+    struct RuleSpec {
+        std::string_view raw{};
+        Arity arity{ Arity::Any };
+
+        constexpr RuleSpec() noexcept = default;
+        constexpr RuleSpec(std::string_view r, Arity a = Arity::Any) noexcept
+            : raw(r), arity(a) {
+        }
+    };
+
+    /**
      * @brief Pre-tokenized delimiter rule isomorphic to a constexpr table entry.
      *
      * Trailing or infix '=' in a `ConstructClass` rule (e.g. "Draw =") and leading '=' in a
      * `StructuredValue` rule (e.g. "= FCurve") are treated as optional separator tokens during
      * matching, while `expects_equals` and `equals_after_word` record the canonical '=' position
-     * for style warnings and `FormatOptions::enforce_equals`.
+     * for style warnings and `IniFormatOptions::enforce_equals`.
      */
     struct DelimiterRule {
         std::string_view raw{};
@@ -51,14 +91,30 @@ namespace lotm::ini {
         std::size_t equals_after_word{ 0 };
         DelimiterKind kind{ DelimiterKind::ConstructClass };
         bool expects_equals{ false };
+        Arity arity{ Arity::Any };
 
         [[nodiscard]] constexpr std::span<const std::string_view> tokens() const noexcept {
             return std::span<const std::string_view>{match_tokens.data(), token_count};
         }
 
+        [[nodiscard]] constexpr bool matches_arity(std::size_t arg_count) const noexcept {
+            switch (arity) {
+            case Arity::Zero:
+                return arg_count == 0;
+            case Arity::One:
+                return arg_count == 1;
+            case Arity::Two:
+                return arg_count == 2;
+            case Arity::Any:
+                return true;
+            }
+            return true;
+        }
+
         [[nodiscard]] constexpr bool operator==(const DelimiterRule& other) const noexcept {
             if (kind != other.kind ||
                 expects_equals != other.expects_equals ||
+                arity != other.arity ||
                 equals_after_word != other.equals_after_word ||
                 token_count != other.token_count ||
                 word_count != other.word_count ||
@@ -353,9 +409,13 @@ namespace lotm::ini {
      *
      * Note: For runtime usage, the backing memory of `delim` must outlive the returned DelimiterRule.
      */
-    [[nodiscard]] constexpr DelimiterRule compile_delimiter_rule(std::string_view delim) noexcept {
+    [[nodiscard]] constexpr DelimiterRule compile_delimiter_rule(
+        std::string_view delim,
+        Arity arity = Arity::Any
+    ) noexcept {
         DelimiterRule rule{};
         rule.raw = delim;
+        rule.arity = arity;
 
         std::size_t pos = 0;
         const std::size_t len = delim.size();
@@ -402,15 +462,15 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Compiles, stably sorts, and first-character-buckets an array of raw delimiter strings at compile time.
+     * @brief Compiles, stably sorts, and first-character-buckets an array of RuleSpec entries at compile time.
      */
     template <std::size_t N>
     [[nodiscard]] constexpr CompiledRuleLevel<N> compile_static_rules(
-        const std::array<std::string_view, N>& raw_delims
+        const std::array<RuleSpec, N>& specs
     ) noexcept {
         CompiledRuleLevel<N> level{};
         for (std::size_t i = 0; i < N; ++i) {
-            level.rules[i] = compile_delimiter_rule(raw_delims[i]);
+            level.rules[i] = compile_delimiter_rule(specs[i].raw, specs[i].arity);
         }
         for (std::size_t i = 1; i < N; ++i) {
             const DelimiterRule key = level.rules[i];
@@ -430,6 +490,20 @@ namespace lotm::ini {
             level.sv_count
         );
         return level;
+    }
+
+    /**
+     * @brief Compiles, stably sorts, and first-character-buckets an array of raw delimiter strings at compile time.
+     */
+    template <std::size_t N>
+    [[nodiscard]] constexpr CompiledRuleLevel<N> compile_static_rules(
+        const std::array<std::string_view, N>& raw_delims
+    ) noexcept {
+        std::array<RuleSpec, N> specs{};
+        for (std::size_t i = 0; i < N; ++i) {
+            specs[i] = RuleSpec{ raw_delims[i], Arity::Any };
+        }
+        return compile_static_rules(specs);
     }
 
     /**

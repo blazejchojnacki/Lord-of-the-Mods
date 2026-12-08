@@ -16,6 +16,7 @@ from lotm._core import ini as _ini
 from lotm._io import write_atomic_text
 
 ConstructFile = _ini.ConstructFile
+IniError = _ini.IniError
 IniFormatOptions = _ini.IniFormatOptions
 IniParseError = _ini.IniParseError
 
@@ -61,7 +62,7 @@ def format_ini(
         If True, normalizes block closing keywords (`END`, `end`, `ENd`) to
         canonical `"End"` and script closures to `"EndScript"`.
     normalize_header_spacing : bool, default=False
-        If True, normalizes whitespace in block headers (`_class`, `name`, `identifier`,
+        If True, normalizes whitespace in block headers (`property`, `delimiter`, `args`,
         and `BeginScript` headers).
     normalize_statement_equals : bool, default=False
         If True, normalizes spacing around `=` in key-value statements to `Key = Value`.
@@ -77,8 +78,8 @@ def format_ini(
 
     Raises
     ------
-    IniParseError
-        If parsing fails or strict mode detects delimiter or level mismatches.
+    IniError
+        If reading or parsing fails, or if strict mode detects delimiter or level mismatches.
     OSError
         If writing or atomically replacing `output_path` fails.
 

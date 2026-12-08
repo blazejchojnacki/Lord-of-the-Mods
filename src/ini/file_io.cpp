@@ -36,7 +36,7 @@ namespace lotm::ini {
         }
         const std::filesystem::path fs_path = lotm::core::utf8_to_path(full_path);
         if (!std::filesystem::is_regular_file(fs_path)) {
-            throw IniParseError("wrong path: " + std::string{ full_path });
+            throw IniIoError("wrong path: " + std::string{ full_path });
         }
 
         if (detail::is_supported_config_ext(full_path)) {

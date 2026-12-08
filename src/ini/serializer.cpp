@@ -74,17 +74,90 @@ namespace lotm::ini {
             return detail::collapse_whitespace(part);
         }
 
-        [[nodiscard]] std::string select_effective_class(const ConstructLevel& node, const IniFormatOptions& options) {
-            if (!options.enforce_equals) {
-                return node._class;
+        [[nodiscard]] std::string format_header_arg(std::string_view arg, bool normalize_spacing) {
+            if (!normalize_spacing || arg.empty()) {
+                return std::string{ arg };
             }
-            if (!node.canonical_class.empty()) {
-                return node.canonical_class;
+            const std::string_view trimmed = detail::trim_view(arg);
+            if (trimmed.empty()) {
+                return {};
             }
-            if (node.missing_equals && !node._class.empty() && !node._class.ends_with('=')) {
-                return node._class + " =";
+            std::string out;
+            out.reserve(trimmed.size());
+            bool in_quotes = false;
+            bool in_space = false;
+            for (std::size_t i = 0; i < trimmed.size(); ++i) {
+                const char c = trimmed[i];
+                if (in_quotes) {
+                    if (c == '\\' && (i + 1) < trimmed.size() && trimmed[i + 1] == '"') {
+                        out.push_back(c);
+                        out.push_back(trimmed[i + 1]);
+                        ++i;
+                        continue;
+                    }
+                    if (c == '"') {
+                        in_quotes = false;
+                    }
+                    out.push_back(c);
+                }
+                else if (detail::is_lex_space(c)) {
+                    if (!in_space && !out.empty()) {
+                        out.push_back(' ');
+                        in_space = true;
+                    }
+                }
+                else {
+                    if (c == '"') {
+                        in_quotes = true;
+                    }
+                    in_space = false;
+                    out.push_back(c);
+                }
             }
-            return node._class;
+            return out;
+        }
+
+        [[nodiscard]] std::string format_construct_header(
+            const ConstructLevel& node,
+            const IniFormatOptions& options
+        ) {
+            const bool emit_equals = options.enforce_equals
+                ? (!node.property.empty() || (node.expects_equals && !node.args.empty()))
+                : node.has_equals;
+
+            std::string header;
+            if (!node.property.empty()) {
+                const std::string prop_part = format_header_part(node.property, options.normalize_header_spacing);
+                const std::string delim_part = format_header_part(node.delimiter, options.normalize_header_spacing);
+                header.append(prop_part);
+                if (!delim_part.empty()) {
+                    header.append(emit_equals ? " = " : " ");
+                    header.append(delim_part);
+                }
+                else if (emit_equals) {
+                    header.append(" =");
+                }
+            }
+            else {
+                const std::string delim_part = format_header_part(node.delimiter, options.normalize_header_spacing);
+                if (!delim_part.empty()) {
+                    header.append(delim_part);
+                    if (emit_equals) {
+                        header.append(" =");
+                    }
+                }
+            }
+
+            for (const std::string& arg : node.args) {
+                const std::string arg_part = format_header_arg(arg, options.normalize_header_spacing);
+                if (!arg_part.empty()) {
+                    if (!header.empty()) {
+                        header.push_back(' ');
+                    }
+                    header.append(arg_part);
+                }
+            }
+            return header;
         }
 
     } // namespace
@@ -96,7 +169,6 @@ namespace lotm::ini {
         const IniFormatOptions& options
     ) {
         std::string output;
-        constexpr std::string_view sep = " ";
         const std::string_view indent_unit = options.indent;
 
         std::vector<SerializationFrame> stack;
@@ -142,24 +214,7 @@ namespace lotm::ini {
                         append_indented_text(output, lead_cmt, frame.level, indent_unit);
                     }
 
-                    const std::string raw_cls = select_effective_class(*node_ptr, options);
-                    const std::string cls_part = format_header_part(raw_cls, options.normalize_header_spacing);
-                    const std::string name_part = format_header_part(node_ptr->name, options.normalize_header_spacing);
-                    const std::string id_part = format_header_part(node_ptr->identifier, options.normalize_header_spacing);
-
-                    std::string header_joined;
-                    for (const std::string_view part : {
-                        std::string_view{ cls_part },
-                            std::string_view{ name_part },
-                            std::string_view{ id_part }
-                    }) {
-                        if (!part.empty()) {
-                            if (!header_joined.empty()) {
-                                header_joined.append(sep);
-                            }
-                            header_joined.append(part);
-                        }
-                    }
+                    const std::string header_joined = format_construct_header(*node_ptr, options);
 
                     if (!header_joined.empty()) {
                         const std::string hdr_cmt = format_single_comment(
