@@ -292,12 +292,16 @@ class WorkspaceIndex:
             while stack:
                 node, block_path = stack.pop()
                 if isinstance(node, ConstructLevel):
-                    norm_class = _normalize_block_class(node._class)
+                    norm_class = _normalize_block_class(node.delimiter)
+                    block_name = node.args[0].strip() if node.args else ""
+                    block_ident = (
+                        " ".join(node.args[1:]).strip() if len(node.args) > 1 else ""
+                    )
                     constructs.append(
                         ConstructDefinition(
                             block_class=norm_class,
-                            name=node.name.strip(),
-                            identifier=node.identifier.strip(),
+                            name=block_name,
+                            identifier=block_ident,
                             source_entry=entry,
                             block_path=block_path,
                             is_top_level=doc_is_root and len(block_path) == 0,

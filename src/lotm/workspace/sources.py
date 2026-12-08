@@ -26,6 +26,7 @@ from lotm.ini import (
     ConstructFile,
     IncludeNode,
     IniParseError,
+    IniSecurityError,
     parse_ini,
     validate_include,
 )
@@ -535,12 +536,10 @@ class WorkspaceSource:
                 resolved_path = validate_include(
                     node, current_entry.disk_path, self._disk_virtual_root
                 )
+            except IniSecurityError as exc:
+                return None, "security_violation", str(exc)
             except IniParseError as exc:
-                msg = str(exc)
-                status: IncludeStatus = (
-                    "security_violation" if "Security violation" in msg else "missing"
-                )
-                return None, status, msg
+                return None, "missing", str(exc)
 
             disk_key = _normalize_disk_key(resolved_path)
             existing = self._entries_by_disk_path.get(disk_key)

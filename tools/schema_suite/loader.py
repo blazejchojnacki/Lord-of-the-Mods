@@ -14,7 +14,7 @@ import json
 import os
 import re
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,10 +27,10 @@ _GROUP_HEADER_COMMENT_RE = re.compile(r"//\s*Group(?::\s*(.+)|\s+\d+(?:\s*-\s*(.
 _GROUP_L0_DECL_RE = re.compile(
     r"inline\s+constexpr\s+auto\s+(G_[A-Z0-9_]+|G\d+)_L0\s*="
 )
-_GROUP_LEVEL_ARRAY_RE = re.compile(
+_GROUP_LEVEL_HEADER_RE = re.compile(
     r"inline\s+constexpr\s+auto\s+(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*=\s*"
     r"(?:compile_static_rules\s*\(\s*)?"
-    r"std::to_array<std::string_view>\s*\(\s*\{(.*?)\}\s*\)\s*(?:\)\s*)?;",
+    r"std::to_array<(?:RuleSpec|std::string_view)>\s*\(\s*\{",
     re.DOTALL,
 )
 _OPTIONAL_LEVEL_RE = re.compile(r"\{\s*(G_[A-Z0-9_]+|G\d+)_L(\d+)\s*,\s*true\s*\}")
@@ -46,7 +46,9 @@ _GROUP_NAMES_ARRAY_RE = re.compile(
     re.DOTALL,
 )
 _QUOTED_STR_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
-_LINE_QUOTED_DELIM_RE = re.compile(r'^\s*"((?:\\.|[^"\\])*)"\s*,?\s*(?://\s*(.*))?$')
+_LINE_QUOTED_DELIM_RE = re.compile(
+    r'^\s*(?:\{\s*)?"((?:\\.|[^"\\])*)"(?:\s*,\s*Arity::[A-Za-z]+)?\s*(?:\}\s*)?,?\s*(?://\s*(.*))?$'
+)
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9]+")
 
 
@@ -297,6 +299,44 @@ def _strip_line_comments_outside_quotes(text: str) -> str:
     return "".join(out)
 
 
+def _iter_group_level_arrays(raw_hpp: str) -> Iterator[tuple[str, int, str]]:
+    """Yield `(group_const, level_idx, body_text)` using balanced-brace scanning for `RuleSpec` or `string_view` arrays."""
+    n = len(raw_hpp)
+    for match in _GROUP_LEVEL_HEADER_RE.finditer(raw_hpp):
+        grp_const = match.group(1)
+        lvl_idx = int(match.group(2))
+        body_start = match.end()
+        depth = 1
+        in_quotes = False
+        i = body_start
+        while i < n and depth > 0:
+            ch = raw_hpp[i]
+            if in_quotes:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_quotes = False
+                i += 1
+                continue
+            if ch == '"':
+                in_quotes = True
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and raw_hpp[i + 1] == "/":
+                while i < n and raw_hpp[i] not in ("\n", "\r"):
+                    i += 1
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    yield grp_const, lvl_idx, raw_hpp[body_start:i]
+                    break
+            i += 1
+
+
 def _resolve_tables_header(schema_header: Path) -> Path:
     """Resolve `schema.hpp` or fallback to sibling `schema_tables.hpp` if tables are split."""
     header_path = Path(schema_header)
@@ -306,13 +346,13 @@ def _resolve_tables_header(schema_header: Path) -> Path:
         )
 
     raw_text = header_path.read_text(encoding="utf-8", errors="replace")
-    if _GROUP_LEVEL_ARRAY_RE.search(raw_text):
+    if _GROUP_LEVEL_HEADER_RE.search(raw_text):
         return header_path
 
     sibling = header_path.with_name("schema_tables.hpp")
     if sibling.is_file():
         sibling_text = sibling.read_text(encoding="utf-8", errors="replace")
-        if _GROUP_LEVEL_ARRAY_RE.search(sibling_text):
+        if _GROUP_LEVEL_HEADER_RE.search(sibling_text):
             return sibling
 
     raise ValueError(
@@ -438,10 +478,7 @@ def _parse_cpp_schema_groups(schema_header: Path) -> list[_ParsedCppGroup]:
 
     groups_map: dict[str, dict[int, list[tuple[str, str]]]] = {}
     declared_order: list[str] = []
-    for match in _GROUP_LEVEL_ARRAY_RE.finditer(raw_hpp):
-        grp_const = match.group(1)
-        lvl_idx = int(match.group(2))
-        body = match.group(3)
+    for grp_const, lvl_idx, body in _iter_group_level_arrays(raw_hpp):
         if grp_const not in groups_map:
             groups_map[grp_const] = {}
             declared_order.append(grp_const)
