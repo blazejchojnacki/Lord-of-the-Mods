@@ -120,17 +120,59 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert "optional=[1]" in repr(custom_opt)
     assert custom_opt != ini.DelimiterGroup(opt_levels)
 
-    # Built-in rules carry compile-time Arity (Zero for ArmySummaryDescription),
-    # whereas custom groups default to Arity.Any, so structural equality distinguishes arity.
+    # Structural equality against built-in G_ARMY_SUMMARY_DESCRIPTION (both Arity.Zero)
     custom_army = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
     assert custom_army.to_list() == g_army.to_list()
-    assert custom_army != g_army
-    assert custom_army == ini.DelimiterGroup(
-        [["ArmySummaryDescription"], ["UnitCategory"]]
+    assert custom_army == g_army
+    assert custom_army != ini.DelimiterGroup(
+        [["ArmySummaryDescription <arg>"], ["UnitCategory"]]
     )
     assert single_idx != object_idx
 
-    # Prevalidation rejects malformed delimiter specs
+    # Inline template placeholders compile into Arity on custom DelimiterGroup rules
+    tpl_group = ini.DelimiterGroup(
+        [
+            ["CustomObj <name>"],
+            [
+                "CustomPair = <arg> <arg>",
+                "CustomList = <*list>",
+                "CustomFlags = <flags*>",
+            ],
+        ]
+    )
+    assert tpl_group[0] == ["CustomObj"]
+    assert "CustomPair =" in tpl_group[1]
+    assert "CustomList =" in tpl_group[1]
+    assert "CustomFlags =" in tpl_group[1]
+    tpl_doc = ini.ConstructFile(
+        "tpl.ini",
+        [tpl_group],
+        0,
+        True,
+        (
+            "CustomObj Hero\n"
+            "    CustomPair = A B\n"
+            "    End\n"
+            "    CustomList = X Y Z\n"
+            "    End\n"
+            "    CustomFlags =\n"
+            "    End\n"
+            "End\n"
+        ),
+        0,
+    )
+    hero_tpl = tpl_doc.find_block("CustomObj", "Hero")
+    assert hero_tpl is not None
+    assert hero_tpl.expected_arity == ini.Arity.One
+    pair_tpl = hero_tpl.find_block("CustomPair")
+    list_tpl = hero_tpl.find_block("CustomList")
+    flags_tpl = hero_tpl.find_block("CustomFlags")
+    assert pair_tpl is not None and pair_tpl.expected_arity == ini.Arity.Two
+    assert list_tpl is not None and list_tpl.expected_arity == ini.Arity.Any
+    assert flags_tpl is not None and flags_tpl.expected_arity == ini.Arity.Any
+    assert not any("arity mismatch" in w for w in tpl_doc.warnings)
+
+    # Prevalidation rejects malformed delimiter specs and malformed template placeholders
     for bad_spec in (
         "",
         "   \t  ",
@@ -142,6 +184,14 @@ def test_delimiter_group_bindings_and_validation() -> None:
         "Object // comment",
         "T1 T2 T3 T4 T5 T6 T7 T8 T9",
         "X" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1),
+        "Object <arg",
+        "Object arg>",
+        "Object <>",
+        "Object <   >",
+        "Object <a<b>>",
+        "Object <arg> Extra",
+        "Object <a> <b> <c>",
+        "<arg>",
     ):
         with pytest.raises(ValueError):
             ini.DelimiterGroup([[bad_spec]])
@@ -913,7 +963,7 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     # Custom StructuredValue delimiter supplied through explicit ConstructFile metadata
     custom_cf = ini.ConstructFile(
         name="custom_sv.inc",
-        delimiters=[ini.DelimiterGroup([["CustomRoot"], ["= CustomCurve"]])],
+        delimiters=[ini.DelimiterGroup([["CustomRoot"], ["= CustomCurve <arg>"]])],
         start_level=1,
         strict=True,
         file_content="Height = CustomCurve CurveTag\n    Point = 1\nEnd\n",
@@ -927,7 +977,7 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     assert custom_blk.delimiter == "CustomCurve"
     assert custom_blk.has_equals is True
     assert custom_blk.expects_equals is True
-    assert custom_blk.expected_arity == ini.Arity.Any
+    assert custom_blk.expected_arity == ini.Arity.One
     assert custom_blk.args == ["CurveTag"]
 
 
@@ -963,7 +1013,7 @@ def test_delimiter_group_names() -> None:
     )
     assert [grp.name for grp in multi_doc.delimiters] == ["SingleLevel", "Object"]
 
-    # Custom DelimiterGroup with optional name preserves structural equality with unnamed peers
+    # Custom DelimiterGroup with optional name preserves structural equality
     named_custom = ini.DelimiterGroup(
         [["ArmySummaryDescription"], ["UnitCategory"]],
         name="CustomArmyProfile",
@@ -972,7 +1022,7 @@ def test_delimiter_group_names() -> None:
     assert named_custom.name == "CustomArmyProfile"
     assert "name='CustomArmyProfile'" in repr(named_custom)
     assert named_custom == unnamed_custom
-    assert named_custom != g_army
+    assert named_custom == g_army
 
     empty_named = ini.DelimiterGroup([], name="EmptyProfile")
     assert len(empty_named) == 0

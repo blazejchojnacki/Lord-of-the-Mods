@@ -84,12 +84,12 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         meta_cf.name = "custom.inc";
         meta_cf.delimiters = {
             DelimiterGroup{ std::vector<std::vector<std::string>>{
-                { "CustomRoot" },
-                { "CustomInner", "Custom = Pair", "Tag : Key", "= CustomCurve", "= Multi Word" }
+                { "CustomRoot <arg>" },
+                { "CustomInner <arg>", "Custom = Pair <*>", "Tag : Key <arg>", "= CustomCurve <arg>", "= Multi Word <arg>" }
             } },
             DelimiterGroup{ std::vector<std::vector<std::string>>{
-                { "AltRoot" },
-                { "AltInner" }
+                { "AltRoot <arg>" },
+                { "AltInner <arg>" }
             } }
         };
         meta_cf.start_level = 1;

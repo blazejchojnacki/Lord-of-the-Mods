@@ -439,17 +439,17 @@ TEST_CASE("DelimiterGroup .rodata views, optional levels, prevalidation, move sa
         };
         CHECK_FALSE(custom == same_rules_mandatory);
 
-        // Custom group with default Arity::Any differs from built-in Arity::Zero rules, but equals identical custom groups
+        // Bare custom rules compile to Arity::Zero, matching built-in G_ARMY_SUMMARY_DESCRIPTION structurally
         const DelimiterGroup custom_army{ std::vector<std::vector<std::string>>{
             { "ArmySummaryDescription" },
             { "UnitCategory" }
         } };
-        const DelimiterGroup custom_army_2{ std::vector<std::vector<std::string>>{
-            { "ArmySummaryDescription" },
+        const DelimiterGroup custom_army_arity_one{ std::vector<std::vector<std::string>>{
+            { "ArmySummaryDescription <arg>" },
             { "UnitCategory" }
         } };
-        CHECK(custom_army == custom_army_2);
-        CHECK_FALSE(custom_army == DelimiterGroup::from_builtin(army_idx));
+        CHECK(custom_army == DelimiterGroup::from_builtin(army_idx));
+        CHECK_FALSE(custom_army == custom_army_arity_one);
 
         // Structural inequality checks (different level count, different level size, different rule)
         const DelimiterGroup diff_levels{ std::vector<std::vector<std::string>>{
@@ -722,7 +722,7 @@ TEST_CASE("DelimiterGroup canonical PascalCase names, custom names, and validati
 
         // Structural equality ignores name differences
         CHECK(short_named == move_assigned);
-        CHECK_FALSE(short_named == DelimiterGroup::from_builtin(army_idx));
+        CHECK(short_named == DelimiterGroup::from_builtin(army_idx));
     }
 
     SECTION("Custom DelimiterGroup rejects invalid names with newlines or overlong lengths") {
@@ -734,12 +734,12 @@ TEST_CASE("DelimiterGroup canonical PascalCase names, custom names, and validati
     }
 }
 
-TEST_CASE("Arity constraints, RuleSpec compilation, and DelimiterGroup nesting queries", "[ini][schema][arity][nesting]") {
+TEST_CASE("Arity constraints, inline template compilation, and DelimiterGroup nesting queries", "[ini][schema][arity][nesting]") {
     constexpr auto object_idx = find_builtin_group_index(schema_tables::G_OBJECT).value();
     constexpr auto fx_ps_idx = find_builtin_group_index(schema_tables::G_FX_PARTICLE_SYSTEM).value();
     constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
 
-    SECTION("Arity labels, RuleSpec, and DelimiterRule::matches_arity work at compile time and runtime") {
+    SECTION("Arity labels, inline <arg>/<*> templates, and DelimiterRule::matches_arity work at compile time and runtime") {
         STATIC_REQUIRE(arity_label(Arity::Zero) == "0");
         STATIC_REQUIRE(arity_label(Arity::One) == "1");
         STATIC_REQUIRE(arity_label(Arity::Two) == "2");
@@ -750,14 +750,35 @@ TEST_CASE("Arity constraints, RuleSpec compilation, and DelimiterGroup nesting q
         CHECK(arity_label(Arity::Two) == "2");
         CHECK(arity_label(Arity::Any) == "any");
 
-        constexpr RuleSpec default_spec{};
-        STATIC_REQUIRE(default_spec.raw.empty());
-        STATIC_REQUIRE(default_spec.arity == Arity::Any);
+        constexpr auto r0 = compile_delimiter_rule("IdleAnimationState");
+        constexpr auto r1 = compile_delimiter_rule("Object <arg>");
+        constexpr auto r2 = compile_delimiter_rule("Draw = <arg> <arg>");
+        constexpr auto r_any_star = compile_delimiter_rule("AnimationState = <*>");
+        constexpr auto r_any_prefix = compile_delimiter_rule("Delimiter2 = <*list>");
+        constexpr auto r_any_suffix = compile_delimiter_rule("Delimiter3 = <flags*>");
+        constexpr auto r_any_combo = compile_delimiter_rule("Delimiter4 <arg> <*>");
 
-        constexpr auto r0 = compile_delimiter_rule("IdleAnimationState", Arity::Zero);
-        constexpr auto r1 = compile_delimiter_rule("Object", Arity::One);
-        constexpr auto r2 = compile_delimiter_rule("Draw =", Arity::Two);
-        constexpr auto r_any = compile_delimiter_rule("AnimationState =", Arity::Any);
+        STATIC_REQUIRE(r0.raw == "IdleAnimationState");
+        STATIC_REQUIRE(r0.template_raw == "IdleAnimationState");
+        STATIC_REQUIRE(r0.arity == Arity::Zero);
+
+        STATIC_REQUIRE(r1.raw == "Object");
+        STATIC_REQUIRE(r1.template_raw == "Object <arg>");
+        STATIC_REQUIRE(r1.arity == Arity::One);
+
+        STATIC_REQUIRE(r2.raw == "Draw =");
+        STATIC_REQUIRE(r2.template_raw == "Draw = <arg> <arg>");
+        STATIC_REQUIRE(r2.arity == Arity::Two);
+        STATIC_REQUIRE(r2.expects_equals);
+
+        STATIC_REQUIRE(r_any_star.raw == "AnimationState =");
+        STATIC_REQUIRE(r_any_star.arity == Arity::Any);
+        STATIC_REQUIRE(r_any_prefix.raw == "Delimiter2 =");
+        STATIC_REQUIRE(r_any_prefix.arity == Arity::Any);
+        STATIC_REQUIRE(r_any_suffix.raw == "Delimiter3 =");
+        STATIC_REQUIRE(r_any_suffix.arity == Arity::Any);
+        STATIC_REQUIRE(r_any_combo.raw == "Delimiter4");
+        STATIC_REQUIRE(r_any_combo.arity == Arity::Any);
 
         STATIC_REQUIRE(r0.matches_arity(0));
         STATIC_REQUIRE_FALSE(r0.matches_arity(1));
@@ -766,8 +787,8 @@ TEST_CASE("Arity constraints, RuleSpec compilation, and DelimiterGroup nesting q
         STATIC_REQUIRE_FALSE(r1.matches_arity(2));
         STATIC_REQUIRE(r2.matches_arity(2));
         STATIC_REQUIRE_FALSE(r2.matches_arity(1));
-        STATIC_REQUIRE(r_any.matches_arity(0));
-        STATIC_REQUIRE(r_any.matches_arity(4));
+        STATIC_REQUIRE(r_any_star.matches_arity(0));
+        STATIC_REQUIRE(r_any_star.matches_arity(4));
 
         // Runtime evaluations for coverage instrumentation
         CHECK(r0.matches_arity(0));
@@ -776,39 +797,68 @@ TEST_CASE("Arity constraints, RuleSpec compilation, and DelimiterGroup nesting q
         CHECK_FALSE(r1.matches_arity(0));
         CHECK(r2.matches_arity(2));
         CHECK_FALSE(r2.matches_arity(3));
-        CHECK(r_any.matches_arity(0));
-        CHECK(r_any.matches_arity(5));
+        CHECK(r_any_star.matches_arity(0));
+        CHECK(r_any_star.matches_arity(5));
+        CHECK(r_any_prefix.arity == Arity::Any);
+        CHECK(r_any_suffix.arity == Arity::Any);
 
-        // Equality distinguishes arity
-        CHECK_FALSE(compile_delimiter_rule("Object", Arity::One) == compile_delimiter_rule("Object", Arity::Two));
+        // Equality distinguishes arity, while ignoring placeholder label names
+        CHECK(compile_delimiter_rule("Object <arg>") == compile_delimiter_rule("Object <name>"));
+        CHECK(compile_delimiter_rule("AnimationState = <*>") == compile_delimiter_rule("AnimationState = <flags*>"));
+        CHECK_FALSE(compile_delimiter_rule("Object <arg>") == compile_delimiter_rule("Object <arg> <arg>"));
+        CHECK_FALSE(compile_delimiter_rule("Object") == compile_delimiter_rule("Object <arg>"));
+
+        // Malformed template placeholder syntax is rejected by DelimiterGroup prevalidation
+        for (const std::string bad_tpl : {
+            "Object <arg",
+            "Object arg>",
+            "Object <>",
+            "Object <   >",
+            "Object <a<b>>",
+            "Object <arg> Extra",
+            "Object <a> <b> <c>",
+            "<arg>"
+        }) {
+            CHECK_THROWS_AS(
+                (DelimiterGroup{ std::vector<std::vector<std::string>>{ { bad_tpl } } }),
+                std::invalid_argument
+            );
+        }
 
         // Spot-check built-in schema arities across Object, FXParticleSystem, and SingleLevel
         const auto obj_rule = match_delimiter_rule(lex_line("Object Hero").line_tokens, schema_tables::G_OBJECT_L0);
         REQUIRE(obj_rule != nullptr);
+        CHECK(obj_rule->raw == "Object");
         CHECK(obj_rule->arity == Arity::One);
 
         const auto child_rule = match_delimiter_rule(lex_line("ChildObject Sub Base").line_tokens, schema_tables::G_OBJECT_L0);
         REQUIRE(child_rule != nullptr);
+        CHECK(child_rule->raw == "ChildObject");
         CHECK(child_rule->arity == Arity::Two);
 
         const auto draw_obj = match_delimiter_rule(lex_line("Draw = W3D Tag").line_tokens, schema_tables::G_OBJECT_L2);
         REQUIRE(draw_obj != nullptr);
+        CHECK(draw_obj->raw == "Draw =");
         CHECK(draw_obj->arity == Arity::Two);
 
         const auto draw_fx = match_delimiter_rule(lex_line("Draw = Default").line_tokens, schema_tables::G_FX_PARTICLE_SYSTEM_L1);
         REQUIRE(draw_fx != nullptr);
+        CHECK(draw_fx->raw == "Draw =");
         CHECK(draw_fx->arity == Arity::One);
 
         const auto override_rule = match_delimiter_rule(lex_line("AddEmotion = OVERRIDE Fear").line_tokens, schema_tables::G_OBJECT_L3);
         REQUIRE(override_rule != nullptr);
+        CHECK(override_rule->raw == "= OVERRIDE");
         CHECK(override_rule->arity == Arity::One);
 
         const auto fcurve_rule = match_delimiter_rule(lex_line("Angle = FCurve").line_tokens, schema_tables::G_OBJECT_L3);
         REQUIRE(fcurve_rule != nullptr);
+        CHECK(fcurve_rule->raw == "= FCurve");
         CHECK(fcurve_rule->arity == Arity::Zero);
 
         const auto ctrl_resizer = match_delimiter_rule(lex_line("ControlBarResizer A B").line_tokens, schema_tables::G_SINGLE_LEVEL_L0);
         REQUIRE(ctrl_resizer != nullptr);
+        CHECK(ctrl_resizer->raw == "ControlBarResizer");
         CHECK(ctrl_resizer->arity == Arity::Two);
     }
 
