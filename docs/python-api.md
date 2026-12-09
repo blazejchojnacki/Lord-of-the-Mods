@@ -41,7 +41,7 @@ print(lotm.__all__)  # ['__version__', 'big', 'ini', 'pipeline', 'strings', 'wor
 * **Virtual archive entry paths (`str`)**: Internal `.big` entry paths use `str`. Lookups in `BigArchive`, `BigOverlay`, `ArchiveEditor`, and `WorkspaceSource` match case-insensitively with slash normalization, while EA BIG4 serialization normalizes separators to Windows backslashes (`\`).
 
 ### Zero-Copy Buffer Protocol & Thread Safety
-* Native C++ bindings (`lotm._core`) accept Python Buffer Protocol objects (`bytes`, `bytearray`, `memoryview`) directly without intermediate copies in `pack_to_memory()`, `parse_ini()`, `format_ini()`, `inspect_ini()`, `recognize_structure()`, `parse_str()`, `format_str()`, `check_str_format()`, and `inspect_str()`.
+* Native C++ bindings (`lotm._core`) accept Python Buffer Protocol objects (`bytes`, `bytearray`, `memoryview`) directly without intermediate copies in `pack_to_memory()`, `parse_ini()`, `format_ini()`, `check_ini_format()`, `repair_ini()`, `validate_ini()`, `inspect_ini()`, `recognize_structure()`, `parse_str()`, `format_str()`, `check_str_format()`, and `inspect_str()`.
 * Heavy native I/O, parsing, and serialization release the Python GIL (`nb::gil_scoped_release`), enabling concurrent multi-threaded execution from caller-managed thread pools.
 * Core archive and overlay objects are intentionally lock-free; callers are responsible for keeping handles open until worker operations finish.
 
@@ -53,7 +53,11 @@ print(lotm.__all__)  # ['__version__', 'big', 'ini', 'pipeline', 'strings', 'wor
 * **`lotm.big.BigArchiveError`** (`RuntimeError` subclass): Base exception for archive I/O failures, missing entries, closed handles, and cooperative cancellation.
   * **`lotm.big.BigFormatError`**: Malformed BIG4 headers, truncated indices, out-of-bounds offsets, or 4 GiB (32-bit) size overflows.
   * **`lotm.big.BigSecurityError`**: Zip-Slip traversals, directory symlinks, reserved Windows DOS device names, NTFS Alternate Data Streams (`:`), extended Win32 prefixes, drive-relative paths, reserved `.lotm_stg_` prefixes, or Zip-Bomb amplification limits.
-* **`lotm.ini.IniParseError`** (`ValueError` subclass): Invalid `.ini`/`.inc` paths/extensions, strict delimiter or nesting mismatches, `MAX_INI_DEPTH` (16) or `MAX_INI_FILE_SIZE` (64 MiB) guards, `#include` virtual-root escapes, and 32-bit SAGE identifier buffer limits.
+* **`lotm.ini.IniError`** (`ValueError` subclass): Base exception for `.ini`/`.inc` configuration operations.
+  * **`lotm.ini.IniParseError`**: Invalid `.ini`/`.inc` extension, strict delimiter/nesting/EOF mismatches, invalid `start_level`/`active_group`, or missing `#include` targets.
+  * **`lotm.ini.IniIoError`**: Missing, unreadable, or locked `.ini`/`.inc` files on disk.
+  * **`lotm.ini.IniSecurityError`**: Files exceeding `MAX_INI_FILE_SIZE` (64 MiB), `MAX_INI_DEPTH` (16), `#include` virtual-root escapes, or 32-bit SAGE block/identifier buffer limits.
+  * **`lotm.ini.IniAmbiguousMatchError`**: Raised by `find_block()` when multiple blocks match a query.
 * **`lotm.strings.StrError`** (`ValueError` subclass): Base exception for `.str` localization operations.
   * **`lotm.strings.StrParseError`**: Invalid `.str` extension or strict syntax/nesting errors (unclosed entries, missing identifiers, stray `End`, orphaned statements).
   * **`lotm.strings.StrIoError`**: Missing, unreadable, or locked `.str` files on disk.

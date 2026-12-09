@@ -33,7 +33,7 @@ namespace lotm::ini {
 
     std::vector<IniDiagnostic> ConstructFile::validate() const {
         std::vector<IniDiagnostic> diagnostics;
-        const int base_depth = std::max(0, start_level);
+        const int base_depth = std::clamp(start_level, 0, static_cast<int>(MAX_INI_DEPTH));
 
         std::vector<ValidationFrame> stack;
         stack.reserve(items.size() + 8);
@@ -166,9 +166,12 @@ namespace lotm::ini {
                                 matched_schema_idx = *hit;
                             }
                             else {
+                                const std::string_view schema_label = frame.group->name().empty()
+                                    ? std::string_view{ "<custom>" }
+                                    : frame.group->name();
                                 diagnostics.push_back(IniDiagnostic{
                                     "Invalid nested block '" + node.delimiter + "' inside schema '" +
-                                        std::string{ frame.group->name() } + "'" +
+                                        std::string{ schema_label } + "'" +
                                         detail::format_location_suffix(name, node.source_line),
                                     DiagnosticSeverity::Error,
                                     node.source_line,

@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import argparse
+import difflib
 import sys
 from pathlib import Path
 
@@ -190,10 +191,13 @@ def _handle_fix(args: argparse.Namespace) -> int:
         if changed:
             changed_count += 1
             if args.diff and text_changed:
-                _, diff_text = check_str_format(
-                    file_path, strict=args.strict, options=opts
+                diff_lines = difflib.unified_diff(
+                    original.splitlines(keepends=True),
+                    new_text.splitlines(keepends=True),
+                    fromfile=f"{file_path} (original)",
+                    tofile=f"{file_path} (formatted)",
                 )
-                print(diff_text, end="")
+                print("".join(diff_lines), end="")
 
         if not args.dry_run:
             if args.output:

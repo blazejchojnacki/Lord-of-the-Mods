@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -353,6 +354,35 @@ TEST_CASE("INI Diagnostics: ConstructFile::validate() structural, security, and 
         neg_start.start_level = -5;
         neg_start.append(ConstructLevel{ "Object", { "Hero" }, "", false, "", "", "End", "", false, Arity::One, 1, 2 });
         CHECK(neg_start.validate().empty());
+
+        // Extreme start_level (INT_MAX) clamps cleanly to MAX_INI_DEPTH without signed overflow
+        ConstructFile max_start;
+        max_start.name = "max_start.ini";
+        max_start.start_level = std::numeric_limits<int>::max();
+        {
+            ConstructLevel outer{ "Object", { "Hero" }, "", false, "", "", "End", "", false, Arity::One, 1, 4 };
+            outer.append(ConstructLevel{ "ArmorSet", {}, "", false, "", "", "End", "", false, Arity::Zero, 2, 3 });
+            max_start.append(std::move(outer));
+        }
+        const auto max_diags = max_start.validate();
+        CHECK(count_by_code(max_diags, DIAG_DEPTH_EXCEEDED) == 2);
+
+        // Unnamed custom DelimiterGroup renders '<custom>' in invalid-nesting message
+        const DelimiterGroup unnamed_custom{
+            std::vector<std::vector<std::string>>{ { "RootBlock" }, { "ChildBlock" } }
+        };
+        ConstructFile unnamed_cf;
+        unnamed_cf.name = "unnamed_custom.ini";
+        unnamed_cf.delimiters = { unnamed_custom };
+        {
+            ConstructLevel root{ "RootBlock", {}, "", false, "", "", "End", "", false, Arity::Zero, 1, 4 };
+            root.append(ConstructLevel{ "WrongChild", {}, "", false, "", "", "End", "", false, Arity::Zero, 2, 3 });
+            unnamed_cf.append(std::move(root));
+        }
+        const auto unnamed_diags = unnamed_cf.validate();
+        REQUIRE(unnamed_diags.size() == 1);
+        CHECK(unnamed_diags[0].code == DIAG_INVALID_NESTING);
+        CHECK(unnamed_diags[0].message.find("inside schema '<custom>'") != std::string::npos);
     }
 
     SECTION("bounds-exceeded: programmatically mutated ConstructLevel and ScriptNode fields") {
@@ -363,37 +393,37 @@ TEST_CASE("INI Diagnostics: ConstructFile::validate() structural, security, and 
         ConstructFile cf;
         cf.name = "mutated_bounds.ini";
 
-        // 1. Mutated property > 256
+        // Mutated property > 256
         ConstructLevel bad_prop{ "FCurve", {}, "Curve", true, "", "", "End", "", true, Arity::Zero, 1, 2 };
         bad_prop.property = over_256;
         cf.append(std::move(bad_prop));
 
-        // 2. Mutated delimiter > 256
+        // Mutated delimiter > 256
         ConstructLevel bad_delim{ "Object", { "Hero" }, "", false, "", "", "End", "", false, Arity::One, 3, 4 };
         bad_delim.delimiter = over_256;
         cf.append(std::move(bad_delim));
 
-        // 3. Mutated args[0] > 256 (empty property)
+        // Mutated args[0] > 256 (empty property)
         ConstructLevel bad_arg0{ "Object", { "Hero" }, "", false, "", "", "End", "", false, Arity::One, 5, 6 };
         bad_arg0.args[0] = over_256;
         cf.append(std::move(bad_arg0));
 
-        // 4. Mutated args[1] > 512
+        // Mutated args[1] > 512
         ConstructLevel bad_arg1{ "ChildObject", { "Hero", "Parent" }, "", false, "", "", "End", "", false, Arity::Two, 7, 8 };
         bad_arg1.args[1] = over_512;
         cf.append(std::move(bad_arg1));
 
-        // 5. Mutated joined args > 512 (256 + 1 + 256 = 513)
+        // Mutated joined args > 512 (256 + 1 + 256 = 513)
         ConstructLevel bad_joined{ "ChildObject", { "A", "B" }, "", false, "", "", "End", "", false, Arity::Two, 9, 10 };
         bad_joined.args = { exact_256, exact_256 };
         cf.append(std::move(bad_joined));
 
-        // 6. Mutated ScriptNode name > 256
+        // Mutated ScriptNode name > 256
         ScriptNode bad_script_name{ "BeginScript", "", "", "", "EndScript", "", {}, 11, 12 };
         bad_script_name.name = over_256;
         cf.append(std::move(bad_script_name));
 
-        // 7. Mutated ScriptNode identifier > 512
+        // Mutated ScriptNode identifier > 512
         ScriptNode bad_script_id{ "BeginScript", "Ok", "", "", "EndScript", "", {}, 13, 14 };
         bad_script_id.identifier = over_512;
         cf.append(std::move(bad_script_id));
@@ -613,21 +643,21 @@ TEST_CASE("INI Diagnostics: ConstructFile::validate() schema nesting, equals, an
         ConstructFile cf;
         cf.name = "equals.ini";
 
-        // 1. StructuredValue missing '=' -> missing-equals
+        // StructuredValue missing '=' -> missing-equals
         cf.append(ConstructLevel{ "FCurve", {}, "Curve", false, "", "", "End", "", true, Arity::Zero, 1, 2 });
-        // 2. StructuredValue with '=' -> valid
+        // StructuredValue with '=' -> valid
         cf.append(ConstructLevel{ "FCurve", {}, "Curve", true, "", "", "End", "", true, Arity::Zero, 3, 4 });
-        // 3. ConstructClass expects_equals=true, non-empty args, has_equals=false -> missing-equals
+        // ConstructClass expects_equals=true, non-empty args, has_equals=false -> missing-equals
         cf.append(ConstructLevel{ "Draw", { "W3D", "Tag_01" }, "", false, "", "", "End", "", true, Arity::Two, 5, 6 });
-        // 4. ConstructClass expects_equals=true, non-empty args, has_equals=true -> valid
+        // ConstructClass expects_equals=true, non-empty args, has_equals=true -> valid
         cf.append(ConstructLevel{ "Draw", { "W3D", "Tag_01" }, "", true, "", "", "End", "", true, Arity::Two, 7, 8 });
-        // 5. ConstructClass expects_equals=true, empty args, has_equals=true -> unexpected-equals
+        // ConstructClass expects_equals=true, empty args, has_equals=true -> unexpected-equals
         cf.append(ConstructLevel{ "Animation", {}, "", true, "", "", "End", "", true, Arity::Any, 9, 10 });
-        // 6. ConstructClass expects_equals=true, empty args, has_equals=false -> valid
+        // ConstructClass expects_equals=true, empty args, has_equals=false -> valid
         cf.append(ConstructLevel{ "Animation", {}, "", false, "", "", "End", "", true, Arity::Any, 11, 12 });
-        // 7. ConstructClass expects_equals=false, has_equals=true -> unexpected-equals
+        // ConstructClass expects_equals=false, has_equals=true -> unexpected-equals
         cf.append(ConstructLevel{ "Object", { "Hero" }, "", true, "", "", "End", "", false, Arity::One, 13, 14 });
-        // 8. ConstructClass expects_equals=false, has_equals=false -> valid
+        // ConstructClass expects_equals=false, has_equals=false -> valid
         cf.append(ConstructLevel{ "Object", { "Hero" }, "", false, "", "", "End", "", false, Arity::One, 15, 16 });
 
         const auto diags = cf.validate();
@@ -808,13 +838,13 @@ TEST_CASE("INI Repair: ConstructFile::repair(false) safe mode fixes", "[ini][rep
         ConstructFile cf;
         cf.name = "safe_equals.ini";
 
-        // 1. StructuredValue missing '='
+        // StructuredValue missing '='
         cf.append(ConstructLevel{ "FCurve", {}, "Curve", false, "", "", "End", "", true, Arity::Zero, 1, 2 });
-        // 2. ConstructClass missing '='
+        // ConstructClass missing '='
         cf.append(ConstructLevel{ "Draw", { "W3D", "Tag_01" }, "", false, "", "", "End", "", true, Arity::Two, 3, 4 });
-        // 3. ConstructClass unexpected '=' (expects_equals=false)
+        // ConstructClass unexpected '=' (expects_equals=false)
         cf.append(ConstructLevel{ "Object", { "Hero", "(Extra)" }, "", true, "", "", "End", "", false, Arity::One, 5, 6 });
-        // 4. ConstructClass unexpected '=' (expects_equals=true, 0 args)
+        // ConstructClass unexpected '=' (expects_equals=true, 0 args)
         cf.append(ConstructLevel{ "Animation", {}, "", true, "", "", "End", "", true, Arity::Any, 7, 8 });
 
         const auto applied = cf.repair(false);
@@ -963,8 +993,8 @@ TEST_CASE("INI Repair: ConstructFile::repair(true) unsafe mode, 0-arg '=' rule, 
         ConstructFile cf;
         cf.name = "zero_arg_eq.ini";
 
-        // 1. ConstructClass Arity::Zero, expects_equals=true, has_equals=true, 1 excess arg ->
-        //    shrinks to 0 args and clears has_equals=false in the unsafe pass (no extra equals diagnostic).
+        // ConstructClass Arity::Zero, expects_equals=true, has_equals=true, 1 excess arg ->
+        // shrinks to 0 args and clears has_equals=false in the unsafe pass (no extra equals diagnostic).
         cf.append(ConstructLevel{
             "ZeroEqBlock",
             { "Junk" },
@@ -980,8 +1010,8 @@ TEST_CASE("INI Repair: ConstructFile::repair(true) unsafe mode, 0-arg '=' rule, 
             2
         });
 
-        // 2. ConstructClass Arity::Zero, expects_equals=true, has_equals=false, 1 excess arg ->
-        //    shrinks to 0 args BEFORE equals check, so no spurious missing-equals is emitted.
+        // ConstructClass Arity::Zero, expects_equals=true, has_equals=false, 1 excess arg ->
+        // shrinks to 0 args BEFORE equals check, so no spurious missing-equals is emitted.
         cf.append(ConstructLevel{
             "ZeroNoEqBlock",
             { "Junk" },
@@ -997,8 +1027,8 @@ TEST_CASE("INI Repair: ConstructFile::repair(true) unsafe mode, 0-arg '=' rule, 
             4
         });
 
-        // 3. ConstructClass Arity::Zero, expects_equals=false, has_equals=true, 1 excess arg ->
-        //    shrinks to 0 args and clears has_equals=false cleanly.
+        // ConstructClass Arity::Zero, expects_equals=false, has_equals=true, 1 excess arg ->
+        // shrinks to 0 args and clears has_equals=false cleanly.
         cf.append(ConstructLevel{
             "IdleAnimationState",
             { "ExtraIdle" },
@@ -1014,8 +1044,8 @@ TEST_CASE("INI Repair: ConstructFile::repair(true) unsafe mode, 0-arg '=' rule, 
             6
         });
 
-        // 4. StructuredValue Arity::Zero, property non-empty, has_equals=true, 1 excess arg ->
-        //    shrinks to 0 args and KEEPS has_equals=true because property is non-empty!
+        // StructuredValue Arity::Zero, property non-empty, has_equals=true, 1 excess arg ->
+        // shrinks to 0 args and keeps has_equals=true because property is non-empty.
         cf.append(ConstructLevel{
             "FCurve",
             { "ExtraCurveArg" },
