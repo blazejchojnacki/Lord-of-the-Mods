@@ -3,7 +3,7 @@
 
 [← Back to Python API Reference](../python-api.md) | [`lotm.ini`](ini.md) | [`lotm.pipeline`](pipeline.md) | [`lotm.workspace`](workspace.md)
 
-The `lotm.strings` package provides a native C++20 parser, AST query/mutation API, formatter, format diff checker, and structural validator for SAGE `.str` localization files. All public symbols from `lotm.strings.parser`, `lotm.strings.formatter`, and `lotm.strings.diagnostics` are re-exported directly under `lotm.strings`.
+The `lotm.strings` package provides a native C++20 parser, AST query/mutation API, formatter, format diff checker, and structural validator for SAGE `.str` localization files. All public symbols from `lotm.strings.parser`, `lotm.strings.formatter`, and `lotm.strings.diagnostics` are re-exported directly under `lotm.strings`. See [CLI Reference](../cli.md#9-checking-localization-files-lotm-strings-check) for action-first `lotm strings check`, `lotm strings fix` (help-by-default with `--format` and `--to-utf8`), and `lotm strings inspect`.
 
 Unlike `lotm.ini`, `lotm.strings` accepts any valid `<Category>:<Identifier>` header without requiring a hardcoded category allowlist or schema recognition step.
 
