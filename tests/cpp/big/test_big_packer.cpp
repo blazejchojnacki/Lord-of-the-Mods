@@ -21,7 +21,56 @@
 #include <cstdio>
 #include <cstring>
 
+// Windows specific. Change for POSIX
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <winioctl.h>
+
 using namespace lotm::big;
+
+namespace {
+
+    // Windows specific. Change for POSIX
+    void create_sparse_file(const std::filesystem::path& path, std::uint64_t size) {
+        HANDLE handle = CreateFileW(
+            path.c_str(),
+            GENERIC_WRITE,
+            0,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+        REQUIRE(handle != INVALID_HANDLE_VALUE);
+
+        DWORD bytes_returned = 0;
+        const BOOL sparse_ok = DeviceIoControl(
+            handle,
+            FSCTL_SET_SPARSE,
+            nullptr,
+            0,
+            nullptr,
+            0,
+            &bytes_returned,
+            nullptr
+        );
+        REQUIRE(sparse_ok != 0);
+
+        LARGE_INTEGER target_size{};
+        target_size.QuadPart = static_cast<LONGLONG>(size);
+        const BOOL seek_ok = SetFilePointerEx(handle, target_size, nullptr, FILE_BEGIN);
+        const BOOL eof_ok = (seek_ok != 0) ? SetEndOfFile(handle) : FALSE;
+        CloseHandle(handle);
+        REQUIRE(seek_ok != 0);
+        REQUIRE(eof_ok != 0);
+    }
+
+} // namespace
 
 // RAII Helper to create temporary environments and files
 class ScopedPackEnv {
@@ -208,12 +257,9 @@ TEST_CASE("BigPacker Output Path Handling and Boundary Limits", "[big_pack][limi
 
     SECTION("Negative scenario: Archive payload exceeding 4GB format limits throws BigFormatError") {
         std::filesystem::path huge_file = env.src_dir / "large_payload.dat";
-        std::ofstream out(huge_file, std::ios::binary);
-        out.write("X", 1);
-        out.close();
 
-        // Resize sparse allocation to 4.1 GB to trigger 32-bit format limit validation
-        std::filesystem::resize_file(huge_file, 4402341478ULL);
+        // Allocate a true NTFS sparse 4.1 GB file (~0 bytes on disk) to trigger 32-bit format limit validation
+        create_sparse_file(huge_file, 4402341478ULL);
 
         REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file), BigFormatError);
     }
@@ -313,13 +359,10 @@ TEST_CASE("BigPacker Cumulative Limits and RAII Cleanup", "[big_pack][limits][ra
         std::filesystem::path huge1 = env.src_dir / "huge1.dat";
         std::filesystem::path huge2 = env.src_dir / "huge2.dat";
 
-        std::ofstream(huge1).put('X');
-        std::ofstream(huge2).put('X');
-
-        // Resize each sparse file to ~2.1 GB. 
+        // Allocate true NTFS sparse ~2.1 GB files (~0 bytes on disk).
         // Individually they pass the single-file 32-bit limit, but their sum overflows 4GB.
-        std::filesystem::resize_file(huge1, 2200000000ULL);
-        std::filesystem::resize_file(huge2, 2200000000ULL);
+        create_sparse_file(huge1, 2200000000ULL);
+        create_sparse_file(huge2, 2200000000ULL);
 
         REQUIRE_THROWS_AS(
             BigPacker::pack_from_directory(env.src_dir, env.out_file),
@@ -563,18 +606,15 @@ TEST_CASE("BigPacker In-Memory Serialization", "[big_pack][memory]") {
 
         // Single-file 4GB overflow check
         std::filesystem::path huge_file = env.src_dir / "huge.dat";
-        std::ofstream(huge_file).put('X');
-        std::filesystem::resize_file(huge_file, 4402341478ULL);
+        create_sparse_file(huge_file, 4402341478ULL);
         REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file), BigFormatError);
         std::filesystem::remove(huge_file);
 
         // Cumulative 4GB overflow check inside allocate_and_write_header
         std::filesystem::path huge1 = env.src_dir / "huge1.dat";
         std::filesystem::path huge2 = env.src_dir / "huge2.dat";
-        std::ofstream(huge1).put('X');
-        std::filesystem::resize_file(huge1, 2200000000ULL);
-        std::ofstream(huge2).put('X');
-        std::filesystem::resize_file(huge2, 2200000000ULL);
+        create_sparse_file(huge1, 2200000000ULL);
+        create_sparse_file(huge2, 2200000000ULL);
         REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file), BigFormatError);
     }
 
