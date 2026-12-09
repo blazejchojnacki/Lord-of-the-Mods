@@ -18,28 +18,42 @@
 
 namespace lotm::ini {
 
+    namespace {
+
+        struct RepairFrame {
+            StableVector<AstNode>* owner{ nullptr };
+            std::size_t index{ 0 };
+        };
+
+    } // namespace
+
     std::vector<IniDiagnostic> ConstructFile::repair(bool unsafe) {
         std::vector<IniDiagnostic> applied;
 
-        std::vector<AstNode*> stack;
+        std::vector<RepairFrame> stack;
         stack.reserve(items.size() + 8);
         for (std::size_t i = items.size(); i > 0; --i) {
-            stack.push_back(&items[i - 1]);
+            stack.push_back(RepairFrame{ &items, i - 1 });
         }
 
         while (!stack.empty()) {
-            AstNode* node_ptr = stack.back();
+            const RepairFrame frame = stack.back();
             stack.pop_back();
+
+            AstNode* node_ptr = &(*frame.owner)[frame.index];
 
             if (auto* stmt = std::get_if<StatementNode>(node_ptr)) {
                 if (detail::is_stray_end_statement(*stmt)) {
                     const std::size_t line = stmt->source_line;
                     const std::string combined = detail::combine_text_and_comment(stmt->text, stmt->comment);
-                    *node_ptr = CommentNode{
-                        "; [lotm] " + combined,
-                        line,
-                        line
-                    };
+                    frame.owner->replace_at(
+                        frame.index,
+                        CommentNode{
+                            "; [lotm] " + combined,
+                            line,
+                            line
+                        }
+                    );
                     applied.push_back(IniDiagnostic{
                         "Commented out stray closing keyword '" + combined + "'" +
                             detail::format_location_suffix(name, line),
@@ -147,7 +161,7 @@ namespace lotm::ini {
                 }
 
                 for (std::size_t i = lvl->items.size(); i > 0; --i) {
-                    stack.push_back(&lvl->items[i - 1]);
+                    stack.push_back(RepairFrame{ &lvl->items, i - 1 });
                 }
             }
         }

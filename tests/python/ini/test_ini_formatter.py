@@ -429,3 +429,32 @@ def test_repair_ini_and_construct_file_repair_safe_unsafe_encoding_and_atomic_cl
     assert not created_tmp[0].exists()
     assert not fail_dest.exists()
     assert list((tmp_path / "repair_out").glob("*.lotm_tmp")) == []
+
+
+def test_construct_file_repair_preserves_live_statement_proxy_stability() -> None:
+    """Verify replacing stray End via repair() retires the old StatementNode safely for live Python proxies."""
+    doc = ini.parse_ini(
+        "stray_proxy.ini",
+        file_content="Object UnitA\nEnd\nEnd ; root stray\n",
+    )
+    blk = doc[0]
+    assert isinstance(blk, ini.ConstructLevel)
+    blk.append(ini.StatementNode("END", "; nested stray"))
+
+    root_stmt = doc[1]
+    nested_stmt = blk[0]
+    assert isinstance(root_stmt, ini.StatementNode)
+    assert isinstance(nested_stmt, ini.StatementNode)
+
+    repairs = doc.repair(unsafe=False)
+    assert [r.code for r in repairs] == ["stray-end", "stray-end"]
+    assert isinstance(doc[1], ini.CommentNode)
+    assert isinstance(blk[0], ini.CommentNode)
+    assert doc[1].text == "; [lotm] End ; root stray"
+    assert blk[0].text == "; [lotm] END ; nested stray"
+
+    # Live Python references obtained before repair() must remain safe and intact
+    assert root_stmt.text == "End"
+    assert root_stmt.comment == "; root stray"
+    assert nested_stmt.text == "END"
+    assert nested_stmt.comment == "; nested stray"

@@ -1082,4 +1082,27 @@ TEST_CASE("INI Repair: ConstructFile::repair(true) unsafe mode, 0-arg '=' rule, 
         CHECK(reparsed.warnings.empty());
         CHECK(reparsed.validate().empty());
     }
+
+    SECTION("Replacing stray End retires the old StatementNode via StableVector::replace_at for pointer stability") {
+        ConstructFile cf{ "stable_repair.ini", false, "Object UnitA\nEnd\nEnd ; root stray\n" };
+        auto& blk = std::get<ConstructLevel>(cf[0]);
+        blk.append(StatementNode{ "END", "; nested stray", 9 });
+
+        const StatementNode* root_stmt_ptr = &std::get<StatementNode>(cf[1]);
+        const StatementNode* nested_stmt_ptr = &std::get<StatementNode>(blk[0]);
+
+        const auto applied = cf.repair(false);
+        CHECK(count_by_code(applied, DIAG_STRAY_END) == 2);
+
+        REQUIRE(std::holds_alternative<CommentNode>(cf[1]));
+        REQUIRE(std::holds_alternative<CommentNode>(blk[0]));
+        CHECK(std::get<CommentNode>(cf[1]).text == "; [lotm] End ; root stray");
+        CHECK(std::get<CommentNode>(blk[0]).text == "; [lotm] END ; nested stray");
+
+        // Retired StatementNode pointers remain intact and readable while the container lives
+        CHECK(root_stmt_ptr->text == "End");
+        CHECK(root_stmt_ptr->comment == "; root stray");
+        CHECK(nested_stmt_ptr->text == "END");
+        CHECK(nested_stmt_ptr->comment == "; nested stray");
+    }
 }
