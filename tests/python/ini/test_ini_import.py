@@ -32,6 +32,8 @@ def test_public_ini_exports_all_symbols() -> None:
         "SAGE_MAX_IDENTIFIER_LEN",
         "SUPPORTED_EXTENSIONS",
         "Arity",
+        "DiagnosticSeverity",
+        "IniDiagnostic",
         "IniError",
         "IniParseError",
         "IniIoError",
@@ -53,9 +55,12 @@ def test_public_ini_exports_all_symbols() -> None:
         "load_file",
         "scan_file_for_errors",
         "parse_ini",
+        "check_ini_format",
         "format_ini",
+        "repair_ini",
         "scan_ini",
         "inspect_ini",
+        "validate_ini",
     }
     assert set(ini.__all__) == expected_exports
     for symbol in expected_exports:
@@ -71,6 +76,8 @@ def test_public_ini_exports_all_symbols() -> None:
     ):
         assert getattr(ini_parser, reexported) is getattr(_core.ini, reexported)
         assert getattr(ini, reexported) is getattr(_core.ini, reexported)
+
+    assert ini.IniDiagnostic is _core.ini.IniDiagnostic
 
 
 def test_constants_arity_and_exception_inheritance() -> None:

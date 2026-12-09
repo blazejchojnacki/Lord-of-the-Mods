@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from lotm import ini
+from lotm.ini.diagnostics import _discover_scan_targets
 
 
 def test_scan_ini_across_files_and_directories(
@@ -126,3 +127,131 @@ def test_inspect_ini_across_ini_and_buffers(
         ini.inspect_ini(
             "warn.ini", strict=True, warn_as_error=True, file_content=warn_content
         )
+
+
+def test_ini_diagnostic_properties_equality_and_repr() -> None:
+    """Verify IniDiagnostic properties, value equality, inequality, and repr output."""
+    diags_a = ini.validate_ini("Armor.ini", file_content="Armor HeroArmor\n")
+    diags_b = ini.validate_ini("Armor.ini", file_content="Armor HeroArmor\n")
+    diags_other = ini.validate_ini(
+        "Object.ini",
+        file_content="Object MoriaDebrisPileA (Rocks)\nEnd\n",
+    )
+
+    assert len(diags_a) == 1
+    diag = diags_a[0]
+    assert isinstance(diag, ini.IniDiagnostic)
+    assert "Unclosed 'Armor' block" in diag.message
+    assert diag.severity == "error"
+    assert diag.line == 1
+    assert diag.column == 1
+    assert diag.code == "unclosed-block"
+
+    assert diag == diags_b[0]
+    assert diag != diags_other[0]
+
+    rendered_repr = repr(diag)
+    assert "IniDiagnostic" in rendered_repr
+    assert "unclosed-block" in rendered_repr
+
+
+def test_validate_ini_and_construct_file_validate_all_diagnostic_kinds(
+    tmp_path: Path,
+    sample_ini_file: Path,
+    malformed_ini_file: Path,
+) -> None:
+    """Verify validate_ini and ConstructFile.validate across disk, str, bytes, memoryview, and all diagnostic codes."""
+    # Clean disk file produces no diagnostics
+    assert ini.validate_ini(sample_ini_file) == []
+
+    # Malformed disk file surfaces stray-end and unclosed-block in document order
+    disk_diags = ini.validate_ini(malformed_ini_file)
+    assert [(d.code, d.severity) for d in disk_diags] == [
+        ("stray-end", "error"),
+        ("unclosed-block", "error"),
+    ]
+
+    # Unsupported extension or missing file propagates IniParseError / IniIoError
+    with pytest.raises(ini.IniIoError):
+        ini.validate_ini(tmp_path / "does_not_exist.ini")
+    bad_ext = tmp_path / "bad.txt"
+    bad_ext.write_text("Armor A\nEnd\n", encoding="utf-8")
+    with pytest.raises(ini.IniParseError):
+        ini.validate_ini(bad_ext)
+
+    # str, bytes, and memoryview inputs produce identical diagnostics
+    payload = "Armor HeroArmor\n    Armor = DEFAULT 10%\n"
+    str_diags = ini.validate_ini("armor.ini", file_content=payload)
+    bytes_diags = ini.validate_ini("armor.ini", file_content=payload.encode("utf-8"))
+    mv_diags = ini.validate_ini(
+        "armor.ini", file_content=memoryview(payload.encode("utf-8"))
+    )
+    assert str_diags == bytes_diags == mv_diags
+    assert len(str_diags) == 1
+    assert str_diags[0].code == "unclosed-block"
+
+    # Unclosed BeginScript block
+    script_diags = ini.validate_ini(
+        "script.ini",
+        file_content="BeginScript TopScript\n    x = 1\n",
+    )
+    assert [(d.code, d.severity) for d in script_diags] == [("unclosed-block", "error")]
+    assert "BeginScript" in script_diags[0].message
+
+    # Missing '=', unexpected '=', and arity mismatch warnings
+    warn_payload = (
+        "Object = GondorSoldier\n"
+        "    Draw W3DScriptedModelDraw ModuleTag_01\n"
+        "    End\n"
+        "End\n"
+        "Object MoriaDebrisPileA (Rocks)\n"
+        "End\n"
+    )
+    warn_doc = ini.parse_ini("warnings.ini", strict=False, file_content=warn_payload)
+    warn_diags = warn_doc.validate()
+    assert warn_diags == ini.validate_ini("warnings.ini", file_content=warn_payload)
+    assert [(d.code, d.severity) for d in warn_diags] == [
+        ("unexpected-equals", "warning"),
+        ("missing-equals", "warning"),
+        ("arity-mismatch", "warning"),
+    ]
+
+    # Invalid root and nested blocks detected via post-mutation ConstructFile.validate()
+    mutated = ini.parse_ini(
+        "nested.ini",
+        strict=True,
+        file_content="Object GondorSoldier\n    Side = Men\nEnd\n",
+    )
+    root_obj = mutated[0]
+    assert isinstance(root_obj, ini.ConstructLevel)
+    root_obj.append(ini.ConstructLevel("Armor", ["InvalidChild"], end_token="End"))
+    mutated.append(ini.ConstructLevel("NotARootBlock", ["BadRoot"], end_token="End"))
+    nesting_diags = mutated.validate()
+    assert [(d.code, d.severity) for d in nesting_diags] == [
+        ("invalid-nesting", "error"),
+        ("invalid-nesting", "error"),
+    ]
+
+
+def test_discover_scan_targets_recursive_and_non_recursive(tmp_path: Path) -> None:
+    """Verify _discover_scan_targets honors recursive=True vs recursive=False."""
+    root = tmp_path / "scan_tree"
+    nested = root / "sub"
+    nested.mkdir(parents=True)
+
+    top_ini = root / "top.ini"
+    top_inc = root / "top.inc"
+    nested_ini = nested / "deep.ini"
+    nested_inc = nested / "deep.inc"
+    top_ini.write_text("Armor A\nEnd\n", encoding="utf-8")
+    top_inc.write_text("ArmorSet\nEnd\n", encoding="utf-8")
+    nested_ini.write_text("Armor B\nEnd\n", encoding="utf-8")
+    nested_inc.write_text("ArmorSet\nEnd\n", encoding="utf-8")
+    (root / "ignore.txt").write_text("ignored", encoding="utf-8")
+    (nested / "ignore.str").write_text('GUI:X\n    "X"\nEnd\n', encoding="utf-8")
+
+    non_recursive = _discover_scan_targets(root, recursive=False)
+    assert non_recursive == sorted([top_ini, top_inc])
+
+    recursive = _discover_scan_targets(root, recursive=True)
+    assert recursive == sorted([top_ini, top_inc, nested_ini, nested_inc])

@@ -261,3 +261,171 @@ def test_format_ini_atomic_file_output_and_cleanup_on_failure(
 
     leftovers = list((tmp_path / "formatted_out").glob("*.lotm_tmp"))
     assert leftovers == []
+
+
+def test_check_ini_format_clean_dirty_disk_str_buffer_and_style_options(
+    tmp_path: Path,
+) -> None:
+    """Verify check_ini_format across clean, dirty, disk, BOM/CRLF str, bytes buffer, and style options."""
+    clean_text = "Armor A\n    Armor = DEFAULT 10%\nEnd\n\n"
+    ok_clean, diff_clean = ini.check_ini_format("clean.ini", file_content=clean_text)
+    assert ok_clean is True
+    assert diff_clean == ""
+
+    # BOM and CRLF/CR line endings normalize cleanly against formatted LF output
+    bom_crlf = "\ufeffArmor A\r\n    Armor = DEFAULT 10%\r\nEnd\r\n\r\n"
+    ok_bom, diff_bom = ini.check_ini_format("bom.ini", file_content=bom_crlf)
+    assert ok_bom is True
+    assert diff_bom == ""
+
+    # Dirty string produces a unified diff with file headers
+    dirty_text = "Armor A\nArmor=DEFAULT 10%\nEND\n"
+    ok_dirty, diff_dirty = ini.check_ini_format(
+        "dirty.ini",
+        file_content=dirty_text,
+        normalize_end_tokens=True,
+        normalize_statement_equals=True,
+    )
+    assert ok_dirty is False
+    assert "--- dirty.ini (original)" in diff_dirty
+    assert "+++ dirty.ini (formatted)" in diff_dirty
+    assert "-END" in diff_dirty
+    assert "+End" in diff_dirty
+    assert "+    Armor = DEFAULT 10%" in diff_dirty
+
+    # Bytes / memoryview buffer inputs
+    ok_buf_clean, diff_buf_clean = ini.check_ini_format(
+        "buf.ini", file_content=clean_text.encode("utf-8")
+    )
+    assert (ok_buf_clean, diff_buf_clean) == (True, "")
+
+    ok_buf_dirty, diff_buf_dirty = ini.check_ini_format(
+        "buf.ini",
+        file_content=memoryview(b"Armor A\n  Armor = DEFAULT 10%\nEND\n"),
+        options=ini.IniFormatOptions.canonical(),
+    )
+    assert ok_buf_dirty is False
+    assert "+End" in diff_buf_dirty
+
+    # Disk files (clean and dirty)
+    clean_disk = tmp_path / "disk_clean.ini"
+    clean_disk.write_text(clean_text, encoding="utf-8")
+    assert ini.check_ini_format(clean_disk) == (True, "")
+
+    dirty_disk = tmp_path / "disk_dirty.ini"
+    dirty_disk.write_text(
+        "Object GondorGuard\n    Draw W3DScriptedModelDraw ModuleTag_01\n    End\nEnd\n\n",
+        encoding="utf-8",
+    )
+    assert ini.check_ini_format(dirty_disk) == (True, "")
+    ok_enforced, diff_enforced = ini.check_ini_format(dirty_disk, enforce_equals=True)
+    assert ok_enforced is False
+    assert "+    Draw = W3DScriptedModelDraw ModuleTag_01" in diff_enforced
+
+
+def test_repair_ini_and_construct_file_repair_safe_unsafe_encoding_and_atomic_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify repair_ini and ConstructFile.repair across safe, unsafe, encoding, options, and atomic failure."""
+    broken_payload = (
+        "Object = MoriaDebrisPileA (Rocks)\n"
+        "    Draw W3DScriptedModelDraw ModuleTag_01\n"
+        "        Damage=50\n"
+        "    End\n"
+        "END\n"
+        "End ; stray close\n"
+        "BeginScript OrphanScript\n"
+        "    x = 1\n"
+    )
+
+    # Direct ConstructFile.repair(unsafe=False) repairs structural/equals issues only
+    safe_doc = ini.parse_ini("broken.ini", strict=False, file_content=broken_payload)
+    safe_repairs = safe_doc.repair(unsafe=False)
+    assert [r.code for r in safe_repairs] == [
+        "unexpected-equals",
+        "missing-equals",
+        "stray-end",
+        "unclosed-block",
+    ]
+    safe_rendered = safe_doc.print()
+    assert "Object MoriaDebrisPileA (Rocks)\n" in safe_rendered
+    assert "    Draw = W3DScriptedModelDraw ModuleTag_01\n" in safe_rendered
+    assert "; [lotm] End ; stray close\n" in safe_rendered
+    assert "EndScript\n" in safe_rendered
+
+    # Direct ConstructFile.repair(unsafe=True) also moves excess header tokens into inline comment
+    unsafe_doc = ini.parse_ini("broken.ini", strict=False, file_content=broken_payload)
+    unsafe_repairs = unsafe_doc.repair(unsafe=True)
+    assert [r.code for r in unsafe_repairs] == [
+        "arity-mismatch",
+        "unexpected-equals",
+        "missing-equals",
+        "stray-end",
+        "unclosed-block",
+    ]
+    unsafe_rendered = unsafe_doc.print()
+    assert "Object MoriaDebrisPileA ; (Rocks)\n" in unsafe_rendered
+
+    # repair_ini in-memory with safe vs unsafe and options merging
+    base_opts = ini.IniFormatOptions(indent="  ", normalize_end_tokens=True)
+    repaired_safe, repairs_safe = ini.repair_ini(
+        "broken.ini",
+        file_content=broken_payload,
+        unsafe=False,
+        options=base_opts,
+        normalize_statement_equals=True,
+    )
+    assert [r.code for r in repairs_safe] == [
+        "unexpected-equals",
+        "missing-equals",
+        "stray-end",
+        "unclosed-block",
+    ]
+    assert "Object MoriaDebrisPileA (Rocks)\n" in repaired_safe
+    assert "    Damage = 50\n" in repaired_safe
+    assert "End\n" in repaired_safe
+
+    repaired_unsafe, repairs_unsafe = ini.repair_ini(
+        "broken.ini",
+        file_content=broken_payload,
+        unsafe=True,
+        options=ini.IniFormatOptions.canonical(),
+    )
+    assert any(r.code == "arity-mismatch" for r in repairs_unsafe)
+    assert "Object MoriaDebrisPileA ; (Rocks)\n" in repaired_unsafe
+
+    # Encoding preservation (CP1252) vs explicit UTF-8 encoding with atomic output_path
+    cp1252_src = tmp_path / "cp1252_broken.ini"
+    cp1252_src.write_bytes(b"Weapon Sword ; \x93\xc9omer \x97 Blade\x94\nDamage = 40\n")
+
+    preserved_out = tmp_path / "repair_out" / "preserved.ini"
+    _, preserved_repairs = ini.repair_ini(cp1252_src, output_path=preserved_out)
+    assert [r.code for r in preserved_repairs] == ["unclosed-block"]
+    assert b"\x93\xc9omer \x97 Blade\x94" in preserved_out.read_bytes()
+    assert ini.parse_ini(preserved_out, strict=True).source_encoding == "cp1252"
+
+    utf8_out = tmp_path / "repair_out" / "explicit_utf8.ini"
+    ini.repair_ini(cp1252_src, output_path=utf8_out, encoding="utf-8")
+    assert "\u201c\xc9omer \u2014 Blade\u201d" in utf8_out.read_text(encoding="utf-8")
+    assert ini.parse_ini(utf8_out, strict=True).source_encoding == "utf-8"
+
+    # Atomic temp-file cleanup when os.replace raises OSError
+    fail_dest = tmp_path / "repair_out" / "repair_atomic_fail.ini"
+    created_tmp: list[Path] = []
+
+    def _mock_replace_fail(src: os.PathLike[str], dst: os.PathLike[str]) -> None:
+        src_path = Path(src)
+        assert src_path.is_file()
+        created_tmp.append(src_path)
+        raise OSError("Simulated repair atomic rename failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", _mock_replace_fail)
+        with pytest.raises(OSError, match="Simulated repair atomic rename failure"):
+            ini.repair_ini(cp1252_src, output_path=fail_dest)
+
+    assert len(created_tmp) == 1
+    assert not created_tmp[0].exists()
+    assert not fail_dest.exists()
+    assert list((tmp_path / "repair_out").glob("*.lotm_tmp")) == []

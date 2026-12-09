@@ -114,7 +114,7 @@ def test_strings_cli_fix_dry_run_output_and_batch(
 
     # -o on directory fails cleanly
     rc_bad_out = umbrella_cli.main(
-        ["strings", "fix", str(batch_dir), "-o", str(tmp_path / "out.str")]
+        ["strings", "fix", str(batch_dir), "--format", "-o", str(tmp_path / "out.str")]
     )
     assert rc_bad_out == umbrella_cli.EXIT_ERROR
     _, stderr_bad_out = capsys.readouterr()
@@ -157,11 +157,98 @@ def test_strings_cli_fix_dry_run_output_and_batch(
 
     # --strict fails on malformed input
     rc_strict = umbrella_cli.main(
-        ["strings", "fix", str(malformed_str_file), "--strict"]
+        ["strings", "fix", str(malformed_str_file), "--format", "--strict"]
     )
     assert rc_strict == umbrella_cli.EXIT_ERROR
     _, stderr_strict = capsys.readouterr()
     assert "Command 'strings fix' failed:" in stderr_strict
+
+
+def test_strings_cli_fix_help_by_default_lossless_and_to_utf8(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify `lotm strings fix` help-by-default, missing-target guard, --format lossless mode, and --to-utf8."""
+    # Bare `lotm strings fix` prints help and returns EXIT_SUCCESS
+    rc_bare = umbrella_cli.main(["strings", "fix"])
+    assert rc_bare == umbrella_cli.EXIT_SUCCESS
+    stdout_bare, stderr_bare = capsys.readouterr()
+    assert "usage:" in stdout_bare
+    assert "--format" in stdout_bare
+    assert stderr_bare == ""
+
+    # Target without action flags prints help, returns EXIT_SUCCESS, and does not modify disk
+    untouched = tmp_path / "untouched.str"
+    untouched_raw = 'OBJECT:Hero // keep\n  "Hero"\nEND\n'
+    untouched.write_text(untouched_raw, encoding="utf-8")
+
+    rc_no_action = umbrella_cli.main(["strings", "fix", str(untouched)])
+    assert rc_no_action == umbrella_cli.EXIT_SUCCESS
+    stdout_na, stderr_na = capsys.readouterr()
+    assert "usage:" in stdout_na
+    assert stderr_na == ""
+    assert untouched.read_text(encoding="utf-8") == untouched_raw
+
+    # Action flag without target fails cleanly via StrIoError
+    rc_no_target = umbrella_cli.main(["strings", "fix", "--format"])
+    assert rc_no_target == umbrella_cli.EXIT_ERROR
+    _, stderr_nt = capsys.readouterr()
+    assert "Target file or directory path is required." in stderr_nt
+
+    # --format performs lossless formatting (fixes indentation while keeping END and //)
+    rc_lossless = umbrella_cli.main(["strings", "fix", str(untouched), "--format"])
+    assert rc_lossless == umbrella_cli.EXIT_SUCCESS
+    stdout_ll, _ = capsys.readouterr()
+    assert "Formatted 1 of 1 file(s)." in stdout_ll
+    assert untouched.read_text(encoding="utf-8") == (
+        'OBJECT:Hero // keep\n    "Hero"\nEND\n\n'
+    )
+
+    # --to-utf8 alone re-encodes legacy CP1252 without reformatting text
+    cp1252_file = tmp_path / "legacy_cp1252.str"
+    cp1252_file.write_bytes(b'OBJECT:Hero\n  "\x93\xc9omer \x97 King\x94"\nEND\n')
+
+    rc_cp = umbrella_cli.main(
+        ["strings", "fix", str(cp1252_file), "--to-utf8", "--diff"]
+    )
+    assert rc_cp == umbrella_cli.EXIT_SUCCESS
+    stdout_cp, _ = capsys.readouterr()
+    assert "Formatted 1 of 1 file(s)." in stdout_cp
+    assert "--- " not in stdout_cp
+    assert cp1252_file.read_text(encoding="utf-8") == (
+        'OBJECT:Hero\n  "\u201c\xc9omer \u2014 King\u201d"\nEND\n'
+    )
+
+    # Second --to-utf8 run on already-UTF-8 file is a no-op
+    rc_cp_idem = umbrella_cli.main(["strings", "fix", str(cp1252_file), "--to-utf8"])
+    assert rc_cp_idem == umbrella_cli.EXIT_SUCCESS
+    stdout_cp_idem, _ = capsys.readouterr()
+    assert "Formatted 0 of 1 file(s)." in stdout_cp_idem
+
+    # --to-utf8 alone re-encodes legacy UTF-16 without reformatting text
+    utf16_file = tmp_path / "legacy_utf16.str"
+    utf16_raw = 'GUI:Title\n  "Title"\nEND\n'
+    utf16_file.write_bytes(utf16_raw.encode("utf-16"))
+
+    rc_u16 = umbrella_cli.main(["strings", "fix", str(utf16_file), "--to-utf8"])
+    assert rc_u16 == umbrella_cli.EXIT_SUCCESS
+    stdout_u16, _ = capsys.readouterr()
+    assert "Formatted 1 of 1 file(s)." in stdout_u16
+    raw_u16 = utf16_file.read_bytes()
+    assert not raw_u16.startswith(b"\xff\xfe")
+    assert raw_u16.decode("utf-8") == utf16_raw
+
+    # Combined --format --to-utf8 both formats and re-encodes CP1252 to UTF-8
+    combo_cp = tmp_path / "combo_cp1252.str"
+    combo_cp.write_bytes(b'OBJECT:Axe\n  "\x93Gimli\x94"\nEnd\n')
+    rc_combo = umbrella_cli.main(
+        ["strings", "fix", str(combo_cp), "--format", "--to-utf8"]
+    )
+    assert rc_combo == umbrella_cli.EXIT_SUCCESS
+    capsys.readouterr()
+    assert combo_cp.read_text(encoding="utf-8") == (
+        'OBJECT:Axe\n    "\u201cGimli\u201d"\nEnd\n\n'
+    )
 
 
 def test_strings_cli_inspect_clean_empty_and_malformed(
