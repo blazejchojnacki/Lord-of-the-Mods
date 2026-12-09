@@ -132,12 +132,16 @@ namespace lotm::ini {
                     std::optional<std::size_t> matched_schema_idx = std::nullopt;
 
                     if (!delimiters.empty()) {
-                        const std::string query = detail::make_delimiter_query(node.property, node.delimiter);
+                        const DelimiterKind required_kind = node.property.empty()
+                            ? DelimiterKind::ConstructClass
+                            : DelimiterKind::StructuredValue;
 
                         if (frame.is_root) {
                             for (const auto& candidate : delimiters) {
                                 const std::size_t root_idx = candidate.first_schema_index_for_depth(base_depth);
-                                if (const auto hit = candidate.match_level_with_fallthrough(root_idx, query)) {
+                                if (const auto hit = candidate.match_level_with_fallthrough(
+                                    root_idx, node.delimiter, required_kind
+                                )) {
                                     matched_group = &candidate;
                                     matched_schema_idx = *hit;
                                     break;
@@ -156,7 +160,7 @@ namespace lotm::ini {
                         }
                         else if (frame.group != nullptr && frame.parent_schema_idx.has_value()) {
                             if (const auto hit = frame.group->match_level_with_fallthrough(
-                                *frame.parent_schema_idx + 1, query
+                                *frame.parent_schema_idx + 1, node.delimiter, required_kind
                             )) {
                                 matched_group = frame.group;
                                 matched_schema_idx = *hit;

@@ -82,6 +82,7 @@ def test_strings_cli_check_syntax_and_format(
     rc_fatal = umbrella_cli.main(["strings", "check", str(bad_ext), "--format"])
     assert rc_fatal == umbrella_cli.EXIT_ERROR
     _, stderr_fatal = capsys.readouterr()
+    assert "0 clean, 1 with syntax errors, 0 would reformat." in stderr_fatal
     assert "Fatal error while processing" in stderr_fatal
 
 

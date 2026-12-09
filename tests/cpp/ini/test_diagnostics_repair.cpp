@@ -545,6 +545,28 @@ TEST_CASE("INI Diagnostics: ConstructFile::validate() schema nesting, equals, an
         REQUIRE(wrong_kind_diags.size() == 1);
         CHECK(wrong_kind_diags[0].code == DIAG_INVALID_NESTING);
         CHECK(wrong_kind_diags[0].line == 2);
+
+        // Bare ConstructClass FCurve (empty property) and spoofed '= FCurve' must not match '= FCurve'
+        ConstructFile cc_spoof_sv;
+        cc_spoof_sv.name = "cc_spoof_sv.ini";
+        cc_spoof_sv.delimiters = { DelimiterGroup::from_builtin(object_idx) };
+        {
+            ConstructLevel obj{ "Object", { "Host" }, "", false, "", "", "End", "", false, Arity::One, 1, 9 };
+            ConstructLevel beh{ "Behavior", { "SlowDeathBehavior", "Tag_01" }, "", true, "", "", "End", "", true, Arity::Two, 2, 8 };
+            beh.append(ConstructLevel{ "FCurve", {}, "", false, "", "", "End", "", false, Arity::Zero, 3, 4 });
+            beh.append(ConstructLevel{ "= FCurve", {}, "", false, "", "", "End", "", false, Arity::Zero, 5, 6 });
+            beh.append(ConstructLevel{ "= FCurve", {}, "Angle", true, "", "", "End", "", true, Arity::Zero, 7, 7 });
+            obj.append(std::move(beh));
+            cc_spoof_sv.append(std::move(obj));
+        }
+        const auto spoof_diags = cc_spoof_sv.validate();
+        REQUIRE(spoof_diags.size() == 3);
+        CHECK(spoof_diags[0].code == DIAG_INVALID_NESTING);
+        CHECK(spoof_diags[0].line == 3);
+        CHECK(spoof_diags[1].code == DIAG_INVALID_NESTING);
+        CHECK(spoof_diags[1].line == 5);
+        CHECK(spoof_diags[2].code == DIAG_INVALID_NESTING);
+        CHECK(spoof_diags[2].line == 7);
     }
 
     SECTION(".inc fragment with start_level > 0 validates Draw = and AddModule at root and rejects L0 Object") {

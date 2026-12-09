@@ -428,10 +428,14 @@ namespace lotm::ini {
         /**
          * @brief Finds the schema level index matching `delimiter_spec` starting at `start_idx`
          *        with optional wrapper fallthrough, or `std::nullopt` if no reachable level matches.
+         *
+         * When `required_kind` is provided, `delimiter_spec` must be a bare delimiter keyword (no leading `=`)
+         * and matched rules must have exact `rule.kind == *required_kind`.
          */
         [[nodiscard]] std::optional<std::size_t> match_level_with_fallthrough(
             std::size_t start_idx,
-            std::string_view delimiter_spec
+            std::string_view delimiter_spec,
+            std::optional<DelimiterKind> required_kind = std::nullopt
         ) const noexcept {
             if (start_idx >= levels_.size() ||
                 !detail::parse_template_spec(delimiter_spec).valid ||
@@ -442,7 +446,10 @@ namespace lotm::ini {
             if (query.token_count == 0) {
                 return std::nullopt;
             }
-            return find_reachable_from(start_idx, query);
+            if (required_kind.has_value() && query.kind != DelimiterKind::ConstructClass) {
+                return std::nullopt;
+            }
+            return find_reachable_from(start_idx, query, required_kind);
         }
 
         [[nodiscard]] SchemaOrigin origin() const noexcept { return origin_; }
@@ -516,12 +523,18 @@ namespace lotm::ini {
 
         [[nodiscard]] static constexpr bool rule_matches_query(
             const DelimiterRule& rule,
-            const DelimiterRule& query
+            const DelimiterRule& query,
+            std::optional<DelimiterKind> required_kind = std::nullopt
         ) noexcept {
             if (rule.token_count != query.token_count || rule.token_count == 0) {
                 return false;
             }
-            if (query.kind == DelimiterKind::StructuredValue &&
+            if (required_kind.has_value()) {
+                if (rule.kind != *required_kind) {
+                    return false;
+                }
+            }
+            else if (query.kind == DelimiterKind::StructuredValue &&
                 rule.kind != DelimiterKind::StructuredValue) {
                 return false;
             }
@@ -535,13 +548,14 @@ namespace lotm::ini {
 
         [[nodiscard]] bool level_matches_query(
             std::size_t schema_idx,
-            const DelimiterRule& query
+            const DelimiterRule& query,
+            std::optional<DelimiterKind> required_kind = std::nullopt
         ) const noexcept {
             if (schema_idx >= levels_.size()) {
                 return false;
             }
             for (const auto& rule : levels_[schema_idx].rules) {
-                if (rule_matches_query(rule, query)) {
+                if (rule_matches_query(rule, query, required_kind)) {
                     return true;
                 }
             }
@@ -550,11 +564,12 @@ namespace lotm::ini {
 
         [[nodiscard]] std::optional<std::size_t> find_reachable_from(
             std::size_t start_idx,
-            const DelimiterRule& query
+            const DelimiterRule& query,
+            std::optional<DelimiterKind> required_kind = std::nullopt
         ) const noexcept {
             std::size_t idx = start_idx;
             while (idx < levels_.size()) {
-                if (level_matches_query(idx, query)) {
+                if (level_matches_query(idx, query, required_kind)) {
                     return idx;
                 }
                 if (!levels_[idx].optional) {

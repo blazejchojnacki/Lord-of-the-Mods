@@ -85,23 +85,6 @@ namespace lotm::ini::detail {
     }
 
     /**
-     * @brief Builds a delimiter specification query string preserving StructuredValue kind when `property` is non-empty.
-     */
-    [[nodiscard]] inline std::string make_delimiter_query(
-        std::string_view property,
-        std::string_view delimiter
-    ) {
-        if (property.empty()) {
-            return std::string{ delimiter };
-        }
-        std::string query;
-        query.reserve(delimiter.size() + 2);
-        query.append("= ");
-        query.append(delimiter);
-        return query;
-    }
-
-    /**
      * @brief Formats a consistent location suffix (" at <file>:<line>").
      */
     [[nodiscard]] inline std::string format_location_suffix(

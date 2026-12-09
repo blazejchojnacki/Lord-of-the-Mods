@@ -113,7 +113,7 @@ def _handle_check(args: argparse.Namespace) -> int:
     clean_files = total_files - len(issue_files)
 
     summary_parts = [f"Checked {total_files} file(s): {clean_files} clean"]
-    if check_syntax:
+    if check_syntax or syntax_errors:
         summary_parts.append(f"{len(syntax_errors)} with syntax errors")
     if check_format:
         summary_parts.append(f"{len(format_diffs)} would reformat")
