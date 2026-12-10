@@ -93,10 +93,57 @@ namespace lotm::big {
         };
     }
 
+    struct PackSourceItem {
+        std::string entry_name;
+        std::span<const uint8_t> memory_data{};
+        std::filesystem::path archive_path{};
+        uint32_t source_offset{ 0 };
+        uint32_t size{ 0 };
+        bool is_archive_slice{ false };
+
+        [[nodiscard]] static PackSourceItem from_memory(
+            std::string entry_name,
+            std::span<const uint8_t> data
+        ) noexcept {
+            PackSourceItem item;
+            item.entry_name = std::move(entry_name);
+            item.memory_data = data;
+            item.is_archive_slice = false;
+            return item;
+        }
+
+        [[nodiscard]] static PackSourceItem from_archive_slice(
+            std::string entry_name,
+            std::filesystem::path archive_path,
+            uint32_t source_offset,
+            uint32_t size
+        ) noexcept {
+            PackSourceItem item;
+            item.entry_name = std::move(entry_name);
+            item.archive_path = std::move(archive_path);
+            item.source_offset = source_offset;
+            item.size = size;
+            item.is_archive_slice = true;
+            return item;
+        }
+    };
+
     class BigPacker {
     public:
         static void pack_from_directory(
             const std::filesystem::path& source_dir,
+            const std::filesystem::path& output_file,
+            ProgressCallback progress_callback = {}
+        );
+
+        static void pack_from_sources(
+            std::span<const PackSourceItem> items,
+            const std::filesystem::path& output_file,
+            ProgressCallback progress_callback = {}
+        );
+
+        static void pack_from_sources(
+            const std::vector<PackSourceItem>& items,
             const std::filesystem::path& output_file,
             ProgressCallback progress_callback = {}
         );

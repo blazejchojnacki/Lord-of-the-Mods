@@ -13,6 +13,8 @@
 #include <compare>
 #include <filesystem>
 #include <functional>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -45,20 +47,48 @@ namespace lotm::big {
             bool safe_mode = false
         ) const;
 
+        // Extracts an explicit case-insensitive list of archive entries to the output directory
+        void extract_entries(
+            const std::filesystem::path& output_dir,
+            std::span<const std::string> exact_entries,
+            ProgressCallback progress_callback = {},
+            bool create_directories = true,
+            bool safe_mode = false
+        ) const;
+
         // Scans output_dir for existing files or directories that would be overwritten by extraction
         [[nodiscard]] std::vector<BigOverwriteEntry> find_overwrites(
             const std::filesystem::path& output_dir,
             std::string_view filter_pattern = {}
         ) const;
 
+        // Scans output_dir for collisions across an explicit case-insensitive list of archive entries
+        [[nodiscard]] std::vector<BigOverwriteEntry> find_overwrites_exact(
+            const std::filesystem::path& output_dir,
+            std::span<const std::string> exact_entries
+        ) const;
+
         // Resolves the metadata record for a single archive entry by its internal path in O(1)
         [[nodiscard]] const BigEntry& resolve(std::string_view entry_name) const;
 
         // Reads a single archive entry into memory by its internal path
-        [[nodiscard]] std::vector<uint8_t> read_entry(std::string_view entry_name) const;
+        [[nodiscard]] std::vector<uint8_t> read_entry(
+            std::string_view entry_name,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        ) const;
 
         // Reads a single archive entry into memory using its metadata record
-        [[nodiscard]] std::vector<uint8_t> read_entry(const BigEntry& entry) const;
+        [[nodiscard]] std::vector<uint8_t> read_entry(
+            const BigEntry& entry,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        ) const;
+
+        // Reads a single archive entry into a caller-allocated buffer (optionally bounded to max_bytes)
+        void read_entry_into(
+            const BigEntry& entry,
+            const BufferAllocator& allocator,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        ) const;
 
         // Streams an entry's payload in chunks to the provided callback
         void stream_entry(std::string_view entry_name, ChunkCallback chunk_cb) const;
@@ -69,6 +99,9 @@ namespace lotm::big {
         // Validates that the cumulative size of matching entries does not exceed the amplification ratio
         uintmax_t validate_extraction_quota(std::string_view filter_pattern = {}) const;
 
+        // Validates that the cumulative size of explicitly listed entries does not exceed the amplification ratio
+        uintmax_t validate_extraction_quota_exact(std::span<const std::string> exact_entries) const;
+
         // Returns the underlying archive file path
         [[nodiscard]] const std::filesystem::path& file_path() const noexcept;
 
@@ -78,6 +111,8 @@ namespace lotm::big {
         [[nodiscard]] bool is_closed() const noexcept;
 
         [[nodiscard]] std::vector<BigEntry> get_entries(std::string_view filter_pattern = {}) const;
+
+        [[nodiscard]] std::vector<BigEntry> get_entries_exact(std::span<const std::string> exact_entries) const;
 
     private:
         std::filesystem::path file_path_;

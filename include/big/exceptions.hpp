@@ -25,4 +25,12 @@ namespace lotm::big {
         using BigArchiveError::BigArchiveError;
     };
 
+    class BigEntryNotFoundError : public BigArchiveError {
+        using BigArchiveError::BigArchiveError;
+    };
+
+    class BigCancelledError : public BigArchiveError {
+        using BigArchiveError::BigArchiveError;
+    };
+
 } // namespace lotm::big
