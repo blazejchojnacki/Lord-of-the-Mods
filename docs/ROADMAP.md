@@ -83,18 +83,19 @@ Architectural direction, completed capabilities, and planned feature tracks for 
 
 ## Near-Term Tracks
 
+### Track: First-Class Lua Support (`lotm_lua` / `lotm.lua`)
+*(Detailed architectural specification in `docs/lua-support.md`.)*
+- [ ] **Core C++20 `lotm_lua` Engine & Structural AST:** Zero-copy Lua 4.0 + SAGE INI-comment lexer, iterative stack-based structural AST/symbol extractor (`LuaDocument`, `LuaCallSite`, `LuaFunctionInfo`), `LuaError` hierarchy (`LuaParseError`, `LuaIoError`, `LuaSecurityError`), `LuaDiagnostic`, and deterministic idempotent formatter (`LuaFormatOptions` with `expand_single_line_blocks = true` default and non-destructive fallback).
+- [ ] **Lua 4.0 & SAGE API Linter, Minifier & Refactoring:** Flag Lua 5.x syntax incompatible with BFME's Lua 4.0 VM, unused/shadowed locals, unreachable code, and SAGE API call arity against a compile-time `.rodata` engine registry; add optional release minification (`minify_lua`) and byte-offset-accurate string-argument/symbol renaming.
+- [ ] **`lotm_ini` `BeginScript` Integration:** Preserve relative inner indentation in `ScriptNode::content`, add `format_scripts` / `lua_options` to `IniFormatOptions`, propagate `LuaScriptWarning` via `PyErr_WarnEx`, and add `--format-scripts` / `--validate-scripts` to `tools/ini_validator.cpp`.
+- [ ] **CLI, Pipeline & Cross-Reference Linting:** Register `lotm lua check/fix/inspect` (help-by-default `fix`), add `ArchiveEditor.open_lua()` / `edit_lua()` and `LuaFormatStage` / `LuaValidateStage` to `lotm.pipeline`, index `.lua` scripts in `lotm.workspace`, and cross-check `BeginScript` transition, animation-state, upgrade, and audio references against INI blocks.
+
 ### Track: Mod Analysis, Refactoring & Templating (`lotm.curator`)
 *High-level programmatic analysis and mutating workflow package layered above `lotm.ini` and `lotm.workspace`.*
 - [ ] **INI-to-INC Extraction:** Extract a selected block, module, or slice into a standalone `.inc` file at proper nesting depth, optionally replacing the source slice with an `#include` directive atomically.
 - [ ] **Semantic Block Grafting & Overlay Diffing:** Emulate SAGE `ReplaceModule` insertion/replacement/deletion and inspect AST-level conflicts across `BigOverlay` load orders.
 - [ ] **Template-Driven Arrangement:** Reorder blocks and properties deterministically according to user- or mod-defined templates.
 - [ ] **Predictive Refactoring Advisors:** Analyze repeated property/module clusters across a workspace to recommend `.inc` extraction, `#define` macro hoisting, and `ChildObject` inheritance factoring.
-
-### Track: First-Class Lua Support (`lotm_lua` / `lotm.lua`)
-*(Detailed architectural specification in `docs/lua-support.md`.)*
-- [ ] **Core C++20 `lotm_lua` Engine:** Zero-copy Lua 4.0 + SAGE INI-comment lexer, iterative stack-based structural validator, and deterministic idempotent formatter (`LuaFormatOptions` with `expand_single_line_blocks = true` default and non-destructive fallback).
-- [ ] **`lotm_ini` `BeginScript` Integration:** Preserve relative inner indentation in `ScriptNode::content`, add `format_scripts` / `lua_options` to `IniFormatOptions`, and propagate `LuaScriptWarning` via `PyErr_WarnEx`.
-- [ ] **CLI, Pipeline & Cross-Reference Linting:** Register `lotm lua check/fix/inspect`, add `LuaFormatStage` / `LuaValidateStage` to `lotm.pipeline`, validate SAGE Lua 4.0 API calls, and cross-check `BeginScript` animation/upgrade references against INI blocks.
 
 ---
 
@@ -105,9 +106,9 @@ Architectural direction, completed capabilities, and planned feature tracks for 
 - [ ] **Extensible Schema Profiles (`SchemaRegistry`):** Additive custom `DelimiterGroup` profiles for BFME1, BFME2, RotWK, and total conversions.
 
 ### SAGE Map & World Data (`.map`)
-- [ ] **Binary Chunk Parser:** Decode `.map` chunk headers, compression layers, heightmap grids, tile blend tables, and object placements.
-- [ ] **Terrain & Minimap Exporter:** Extract preview bitmaps and render heightmap data to PNG/TGA.
-- [ ] **Trigger Disassembly:** Parse multiplayer scripting and campaign mission triggers into inspectable ASTs.
+- [ ] **RefPack & Binary Chunk Container:** Decompress `EAR\0` RefPack payloads (with amplification/size guards), parse the `CkMp` TOC and versioned chunk tree (`MapFile`, `MapChunk`), and decode SAGE binary `Dict` properties.
+- [ ] **Objects, Sides & Trigger Disassembly:** Decode `WorldInfo`, `ObjectsList`, `SidesList`, `BuildLists`, `PolygonTriggers`, `Waypoints`, and disassemble `PlayerScriptsList` multiplayer/campaign triggers into inspectable ASTs feeding `lotm.workspace` cross-reference checks.
+- [ ] **Terrain, Minimap Exporters & Lossless Repack:** Decode `HeightMapData` and `BlendTileData`, export heightmap/passability/minimap bitmaps to PNG/TGA, and support lossless chunk patching with RefPack re-compression.
 
 ### 3D & Graphics Asset Pipelines (`.w3d` & DDS)
 - [ ] **W3D Mesh & Skeleton Parser:** Parse Westwood 3D chunks (`W3D_CHUNK_MESH`, `W3D_CHUNK_HIERARCHY`, `W3D_CHUNK_ANIMATION`) for vertex buffers, bone hierarchies, UVs, and bounds.
