@@ -7,13 +7,30 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
-import pathlib
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
+from lotm import big
+
+
+def record_progress(
+    target: list[str], result: bool | None = True
+) -> Callable[[big.ProgressReport], bool | None]:
+    """Create a progress callback that appends entry names and returns `result`."""
+
+    def _cb(report: big.ProgressReport) -> bool | None:
+        target.append(report.entry_name)
+        return result
+
+    return _cb
+
 
 @pytest.fixture
-def standard_mod_directory(tmp_path: pathlib.Path) -> pathlib.Path:
+def standard_mod_directory(tmp_path: Path) -> Path:
     """
     Provisions an isolated, standardized directory structure simulating a mod workspace.
     """

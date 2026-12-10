@@ -17,6 +17,7 @@ from typing import NoReturn
 from lotm import __version__
 from lotm.big import cli as big_cli
 from lotm.ini import cli as ini_cli
+from lotm.strings import cli as strings_cli
 
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
@@ -29,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     Returns
     -------
     argparse.ArgumentParser
-        Configured root parser with registered `big` and `ini` domain subparsers.
+        Configured root parser with registered `big`, `ini`, and `strings` domain subparsers.
 
     Examples
     --------
@@ -51,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     big_cli.register_subparser(subparsers)
     ini_cli.register_subparser(subparsers)
+    strings_cli.register_subparser(subparsers)
 
     return parser
 

@@ -7,9 +7,10 @@
 
 add_library(lotm_ini STATIC
     ast.cpp
+    diagnostics.cpp
+    repair.cpp
     serializer.cpp
     file_io.cpp
-    str_parser.cpp
     ini_parser.cpp
     include_resolver.cpp
 )

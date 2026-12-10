@@ -1,6 +1,6 @@
 /**
  * @file tests/cpp/ini/test_recognize.cpp
- * @brief Unit tests for structure recognition across .ini, .inc, and .str files in lotm::ini.
+ * @brief Unit tests for structure recognition across .ini and .inc files in lotm::ini.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -15,7 +15,7 @@
 using namespace lotm::ini;
 using namespace lotm::ini::testing;
 
-TEST_CASE("Structure recognition across .ini, .inc, and .str files", "[ini][recognize]") {
+TEST_CASE("Structure recognition across .ini and .inc files", "[ini][recognize]") {
     TempDirFixture temp;
 
     constexpr auto single_idx = find_builtin_group_index(schema_tables::G_SINGLE_LEVEL).value();
@@ -25,16 +25,6 @@ TEST_CASE("Structure recognition across .ini, .inc, and .str files", "[ini][reco
     constexpr auto cah_idx = find_builtin_group_index(schema_tables::G_CREATE_A_HERO_SYSTEM).value();
     constexpr auto weapon_idx = find_builtin_group_index(schema_tables::G_WEAPON).value();
     constexpr auto skirmish_idx = find_builtin_group_index(schema_tables::G_SKIRMISH_AI_DATA).value();
-
-    SECTION(".str structure recognition returns STR_DELIMITER_GROUP at level 0") {
-        const auto [group, start_lvl] = recognize_structure("lotr.STR");
-        REQUIRE(group.has_value());
-        CHECK(group->is_static());
-        CHECK(group->is_str_schema());
-        REQUIRE(group->size() == STR_DELIMITER_GROUP.size());
-        CHECK((*group)[0].size() == STR_DELIMITER_LEVEL.size());
-        CHECK(start_lvl == 0);
-    }
 
     SECTION(".ini recognition matches only level 0 and ignores level > 0 keywords including optional wrappers and StructuredValue rules") {
         const std::string content =
@@ -154,11 +144,16 @@ TEST_CASE("Structure recognition across .ini, .inc, and .str files", "[ini][reco
         CHECK(anim_lvl == 0);
     }
 
-    SECTION("Unsupported extension returns nullopt group and missing file throws") {
+    SECTION("Unsupported extensions (.txt, .str) return nullopt group and missing file throws") {
         const auto [group, start_lvl] = recognize_structure("readme.txt", "Object Foo\nEnd\n");
         CHECK_FALSE(group.has_value());
         CHECK(start_lvl == 0);
 
-        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniParseError);
+        const auto [str_group, str_lvl] = recognize_structure("lotr.STR", "OBJECT:Hero\nEnd\n");
+        CHECK_FALSE(str_group.has_value());
+        CHECK(str_lvl == 0);
+
+        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniIoError);
+        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniError);
     }
 }

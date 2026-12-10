@@ -249,6 +249,23 @@ def test_workspace_source_disk_lifecycle_and_resolution(tmp_path: Path) -> None:
         str_doc = ws.parse_str(str_entry, strict=True)
         assert str_doc.get_text("OBJECT:GondorAragorn") == "Aragorn"
 
+        # Direct disk resolve_include coverage for IniParseError (missing) and IniSecurityError (escape)
+        aragorn_entry = ws.resolve_entry_path("object/gondor/aragorn.ini")
+        assert aragorn_entry is not None
+        miss_entry, miss_status, miss_err = ws.resolve_include(
+            ini.IncludeNode('"includes\\missing_file.inc"'), aragorn_entry
+        )
+        assert miss_entry is None
+        assert miss_status == "missing"
+        assert miss_err is not None and "not found" in miss_err
+
+        esc_entry, esc_status, esc_err = ws.resolve_include(
+            ini.IncludeNode('"..\\..\\..\\outside_secret.inc"'), aragorn_entry
+        )
+        assert esc_entry is None
+        assert esc_status == "security_violation"
+        assert esc_err is not None and "Security violation" in esc_err
+
     assert ws.closed
     # Calling close() again is idempotent; closed operations raise BigArchiveError
     ws.close()
@@ -555,7 +572,7 @@ def test_preprocessor_include_cycles_parse_errors_and_helpers(tmp_path: Path) ->
         encoding="utf-8",
     )
 
-    # Lenient indexing records both non-fatal doc.errors and fatal IniParseError without aborting
+    # Lenient indexing records both non-fatal doc.errors and fatal IniError subclasses without aborting
     lenient_idx = workspace.index_preprocessor(ws_root, strict=False)
     err_files = {e.entry.path for e in lenient_idx.parse_errors}
     assert err_files == {
@@ -563,9 +580,13 @@ def test_preprocessor_include_cycles_parse_errors_and_helpers(tmp_path: Path) ->
         "data/ini/fatal_bounds.ini",
     }
 
-    # Strict indexing raises IniParseError immediately
-    with pytest.raises(ini.IniParseError):
+    # Strict indexing raises IniSecurityError on fatal_bounds.ini and IniParseError on lenient_err.ini
+    with pytest.raises(ini.IniSecurityError):
         workspace.index_preprocessor(ws_root, strict=True)
+    with pytest.raises(ini.IniParseError):
+        workspace.index_preprocessor(
+            ws_root, strict=True, filter_pattern="*lenient_err.ini"
+        )
 
     # Transitive reverse and forward traversal terminates cleanly on A <-> B cycle
     rev_cycle = lenient_idx.find_include_references("a.inc", transitive=True)
@@ -579,9 +600,55 @@ def test_preprocessor_include_cycles_parse_errors_and_helpers(tmp_path: Path) ->
         "data/ini/b.inc",
     }
 
-    # Internal helper edge cases
+    # Internal helper edge cases (covering all _format_block_label ConstructClass and StructuredValue branches)
     assert _parse_define_text("   ") is None
     assert _parse_define_text("#define   ") is None
     assert _parse_define_text("BARE_MACRO 42") == ("BARE_MACRO", "42")
     assert _format_block_label(ini.ConstructLevel()) == "<AnonymousBlock>"
+    assert _format_block_label(ini.ConstructLevel(args=["LoneArg"])) == "LoneArg"
+    assert (
+        _format_block_label(
+            ini.ConstructLevel(delimiter="Object", args=["GondorAragorn"])
+        )
+        == "Object GondorAragorn"
+    )
+    assert (
+        _format_block_label(
+            ini.ConstructLevel(
+                delimiter="Draw",
+                has_equals=True,
+                args=["W3DScriptedModelDraw", "ModuleTag_Draw"],
+            )
+        )
+        == "Draw = W3DScriptedModelDraw ModuleTag_Draw"
+    )
+    assert (
+        _format_block_label(
+            ini.ConstructLevel(
+                delimiter="OVERRIDE",
+                args=["Terror_Base"],
+                property="AddEmotion",
+                has_equals=True,
+            )
+        )
+        == "AddEmotion = OVERRIDE Terror_Base"
+    )
+    assert (
+        _format_block_label(
+            ini.ConstructLevel(
+                delimiter="OVERRIDE",
+                property="AddEmotion",
+                has_equals=False,
+            )
+        )
+        == "AddEmotion OVERRIDE"
+    )
+    assert (
+        _format_block_label(ini.ConstructLevel(property="CustomProp", has_equals=True))
+        == "CustomProp ="
+    )
+    assert (
+        _format_block_label(ini.ConstructLevel(property="CustomProp", has_equals=False))
+        == "CustomProp"
+    )
     assert _resolve_virtual_candidate("data/ini", "   ", "data/ini") == (None, True)

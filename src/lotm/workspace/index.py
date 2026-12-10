@@ -15,15 +15,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from lotm.ini import (
-    ConstructFile,
-    ConstructLevel,
-    DelimiterGroup,
-    IniParseError,
-    RootItem,
-    StrDocument,
-    StrEntry,
-)
+from lotm.ini import AstNode, ConstructFile, ConstructLevel
+from lotm.strings import StrDocument, StrEntry, StrError
 
 from .preprocessor import (
     FileIndexError,
@@ -35,6 +28,77 @@ from .sources import (
     WorkspaceInput,
     WorkspaceSource,
     _normalize_virtual_key,
+)
+
+# Standard retail SAGE .str category prefixes used alongside workspace-defined categories
+# so missing-reference tracing recognizes standard keys even when no .str file defines them yet.
+_STANDARD_STR_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "appdata",
+        "apt",
+        "audio",
+        "award",
+        "bannerui",
+        "bonusround",
+        "buddy",
+        "cah",
+        "campaign",
+        "campaignname",
+        "chat",
+        "clan",
+        "color",
+        "controlbar",
+        "cp",
+        "createahero",
+        "credits",
+        "dialogevent",
+        "dozer",
+        "error",
+        "fesl",
+        "ftp",
+        "ftperror",
+        "gui",
+        "hud",
+        "ini",
+        "keyboard",
+        "label",
+        "lan",
+        "letter",
+        "lw",
+        "lwa",
+        "lwscenario",
+        "map",
+        "maptransfer",
+        "message",
+        "motd",
+        "mouse",
+        "msg",
+        "network",
+        "number",
+        "object",
+        "qm",
+        "radar",
+        "rule",
+        "science",
+        "script",
+        "side",
+        "stat",
+        "strategichud",
+        "subtitle",
+        "team",
+        "thingtemplate",
+        "time",
+        "tooltip",
+        "upgrade",
+        "url",
+        "value",
+        "version",
+        "wizard",
+        "wol",
+        "wotr",
+        "wotrscript",
+        "wotrtutorial",
+    }
 )
 
 
@@ -103,12 +167,6 @@ def _normalize_block_class(raw_class: str) -> str:
     return cleaned
 
 
-def _builtin_str_categories() -> frozenset[str]:
-    """Return lowercase built-in `.str` category names from the compiled C++ schema."""
-    str_schema = DelimiterGroup.from_str_schema()
-    return frozenset(cat.strip().lower() for cat in str_schema[0] if cat.strip())
-
-
 class WorkspaceIndex:
     """
     Reusable multi-file and ``BigOverlay`` index covering INI constructs, ``#include``/``#define``
@@ -167,7 +225,7 @@ class WorkspaceIndex:
                 extra_cats.add(cat_lower)
         self._str_by_key = dict(str_by_key)
         self._str_by_category = dict(str_by_cat)
-        self._known_str_categories = _builtin_str_categories() | frozenset(extra_cats)
+        self._known_str_categories = _STANDARD_STR_CATEGORIES | frozenset(extra_cats)
 
     @classmethod
     def from_source(
@@ -190,8 +248,8 @@ class WorkspaceIndex:
             Optional ``#include`` virtual root override (ignored when `source` is already
             a ``WorkspaceSource``).
         strict : bool, default=False
-            If True, raises ``IniParseError`` on the first malformed file. If False, records
-            diagnostics in ``parse_errors`` and continues indexing.
+            If True, raises ``IniParseError`` / ``StrError`` on the first malformed file.
+            If False, records diagnostics in ``parse_errors`` and continues indexing.
         filter_pattern : str, default="*"
             Optional glob pattern restricting which entries are indexed.
 
@@ -228,18 +286,22 @@ class WorkspaceIndex:
         for entry_key, doc in preprocessor.documents.items():
             entry = entries_by_key[entry_key]
             doc_is_root = doc.start_level == 0
-            stack: list[tuple[RootItem, tuple[str, ...]]] = [
+            stack: list[tuple[AstNode, tuple[str, ...]]] = [
                 (item, ()) for item in reversed(doc.items)
             ]
             while stack:
                 node, block_path = stack.pop()
                 if isinstance(node, ConstructLevel):
-                    norm_class = _normalize_block_class(node._class)
+                    norm_class = _normalize_block_class(node.delimiter)
+                    block_name = node.args[0].strip() if node.args else ""
+                    block_ident = (
+                        " ".join(node.args[1:]).strip() if len(node.args) > 1 else ""
+                    )
                     constructs.append(
                         ConstructDefinition(
                             block_class=norm_class,
-                            name=node.name.strip(),
-                            identifier=node.identifier.strip(),
+                            name=block_name,
+                            identifier=block_ident,
                             source_entry=entry,
                             block_path=block_path,
                             is_top_level=doc_is_root and len(block_path) == 0,
@@ -258,7 +320,7 @@ class WorkspaceIndex:
         ):
             try:
                 str_doc = ws.parse_str(str_entry_meta, strict=strict)
-            except IniParseError as exc:
+            except StrError as exc:
                 if strict:
                     raise
                 parse_errors.append(
@@ -337,7 +399,7 @@ class WorkspaceIndex:
 
     @property
     def known_str_categories(self) -> frozenset[str]:
-        """Return lowercase built-in and workspace-defined ``.str`` category names."""
+        """Return lowercase standard SAGE and workspace-defined ``.str`` category names."""
         return self._known_str_categories
 
     def get_entry(self, key: str) -> WorkspaceEntry | None:
@@ -499,7 +561,7 @@ def index_workspace(
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root directory or virtual archive prefix.
     strict : bool, default=False
-        If True, raises ``IniParseError`` on the first malformed file.
+        If True, raises ``IniParseError`` / ``StrError`` on the first malformed file.
     filter_pattern : str, default="*"
         Optional glob pattern restricting which entries are indexed.
 

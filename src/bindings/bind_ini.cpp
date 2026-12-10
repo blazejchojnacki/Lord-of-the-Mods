@@ -1,6 +1,6 @@
 /**
  * @file src/bindings/bind_ini.cpp
- * @brief Binding .INI, .INC, and .STR configuration parser features
+ * @brief Binding .INI and .INC configuration parser features
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -8,7 +8,6 @@
  */
 
 #include <nanobind/nanobind.h>
-#include <nanobind/make_iterator.h>
 #include <nanobind/stl/filesystem.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
@@ -20,6 +19,7 @@
 #include "register.hpp"
 #include "py_utils.hpp"
 #include <core/path_utils.hpp>
+#include <ini/exceptions.hpp>
 #include <ini/lexer.hpp>
 #include <ini/parser.hpp>
 #include <ini/schema.hpp>
@@ -43,98 +43,110 @@ namespace lotm::python {
         using lotm::core::to_utf8;
         using lotm::core::utf8_to_path;
 
-        [[nodiscard]] std::size_t normalize_py_index(Py_ssize_t index, std::size_t size) {
-            if (index < 0) {
-                index += static_cast<Py_ssize_t>(size);
+        [[nodiscard]] const void* extract_ast_node_ptr(nb::handle item) {
+            if (nb::isinstance<lotm::ini::ConstructLevel>(item)) {
+                return static_cast<const void*>(&nb::cast<const lotm::ini::ConstructLevel&>(item));
             }
-            if (index < 0 || static_cast<std::size_t>(index) >= size) {
-                throw nb::index_error("Index out of range");
+            if (nb::isinstance<lotm::ini::StatementNode>(item)) {
+                return static_cast<const void*>(&nb::cast<const lotm::ini::StatementNode&>(item));
             }
-            return static_cast<std::size_t>(index);
+            if (nb::isinstance<lotm::ini::CommentNode>(item)) {
+                return static_cast<const void*>(&nb::cast<const lotm::ini::CommentNode&>(item));
+            }
+            if (nb::isinstance<lotm::ini::IncludeNode>(item)) {
+                return static_cast<const void*>(&nb::cast<const lotm::ini::IncludeNode&>(item));
+            }
+            if (nb::isinstance<lotm::ini::DefineNode>(item)) {
+                return static_cast<const void*>(&nb::cast<const lotm::ini::DefineNode&>(item));
+            }
+            if (nb::isinstance<lotm::ini::ScriptNode>(item)) {
+                return static_cast<const void*>(&nb::cast<const lotm::ini::ScriptNode&>(item));
+            }
+            throw nb::type_error(
+                "Expected an INI AST node (ConstructLevel, StatementNode, CommentNode, IncludeNode, DefineNode, or ScriptNode)."
+            );
         }
 
-        template <typename ContainerT, typename ElemT>
-        [[nodiscard]] nb::list make_reference_list(nb::handle self, ContainerT& container) {
-            nb::list result;
-            for (ElemT& elem : container) {
-                result.append(nb::cast(elem, nb::rv_policy::reference_internal, self));
+        [[nodiscard]] std::vector<std::string> extract_query_arg_patterns(const nb::args& args) {
+            std::vector<std::string> owned;
+            owned.reserve(args.size());
+            for (nb::handle item : args) {
+                if (!nb::isinstance<nb::str>(item)) {
+                    throw nb::type_error("find_block()/find_all() argument patterns must be str instances.");
+                }
+                owned.push_back(nb::cast<std::string>(item));
             }
-            return result;
+            return owned;
         }
 
-        template <typename ElemT>
-        [[nodiscard]] nb::list make_ptr_reference_list(nb::handle self, const std::vector<ElemT*>& ptrs) {
-            nb::list result;
-            for (ElemT* ptr : ptrs) {
-                result.append(nb::cast(*ptr, nb::rv_policy::reference_internal, self));
+        [[nodiscard]] std::vector<std::string_view> make_string_views(const std::vector<std::string>& owned) {
+            std::vector<std::string_view> views;
+            views.reserve(owned.size());
+            for (const std::string& s : owned) {
+                views.emplace_back(s);
             }
-            return result;
+            return views;
         }
 
-        template <typename ContainerT, typename ItemT, auto StorageMember>
-        void bind_sequence_protocol(
-            nb::class_<ContainerT>& cls,
-            const char* prop_name,
-            const char* prop_doc,
-            const char* item_arg_name,
-            const char* append_doc
-        ) {
-            cls.def_prop_rw(prop_name,
-                [](nb::handle self) {
-                    auto& obj = nb::cast<ContainerT&>(self);
-                    return make_reference_list<lotm::ini::StableVector<ItemT>, ItemT>(self, obj.*StorageMember);
-                },
-                [](ContainerT& self, std::vector<ItemT> new_items) {
-                    (self.*StorageMember).assign_from(std::move(new_items));
-                },
-                prop_doc)
-                .def("append", [](ContainerT& self, ItemT item) {
-                self.append(std::move(item));
-                    }, nb::arg(item_arg_name), append_doc)
-                .def("__len__", [](const ContainerT& self) { return self.size(); })
-                .def("__getitem__", [](ContainerT& self, Py_ssize_t index) -> ItemT& {
-                return (self.*StorageMember)[normalize_py_index(index, self.size())];
-                    }, nb::arg("index"), nb::rv_policy::reference_internal)
-                .def("__setitem__", [](ContainerT& self, Py_ssize_t index, ItemT item) {
-                (self.*StorageMember).replace_at(normalize_py_index(index, self.size()), std::move(item));
-                    }, nb::arg("index"), nb::arg(item_arg_name))
-                .def("__iter__", [](ContainerT& self) {
-                return nb::make_iterator<nb::rv_policy::reference_internal>(
-                    nb::type<ContainerT>(), "iterator", self.begin(), self.end()
-                );
-                    }, nb::keep_alive<0, 1>());
+        void keep_destination_alive_for_subtree(nb::handle moved_node, nb::handle destination) {
+            if (!nb::isinstance<lotm::ini::ConstructLevel>(moved_node)) {
+                return;
+            }
+            const auto& root = nb::cast<const lotm::ini::ConstructLevel&>(moved_node);
+            std::vector<const lotm::ini::ConstructLevel*> stack;
+            stack.push_back(&root);
+
+            while (!stack.empty()) {
+                const lotm::ini::ConstructLevel* current = stack.back();
+                stack.pop_back();
+                for (const lotm::ini::AstNode& child : current->items) {
+                    std::visit([&](const auto& concrete) {
+                        nb::object proxy = nb::find(&concrete);
+                        if (proxy.is_valid()) {
+                            nb::keep_alive_obj(proxy, destination);
+                        }
+                        if constexpr (std::is_same_v<std::decay_t<decltype(concrete)>, lotm::ini::ConstructLevel>) {
+                            stack.push_back(&concrete);
+                        }
+                        }, child);
+                }
+            }
         }
 
         template <typename ContainerT>
         void bind_ast_query_methods(nb::class_<ContainerT>& cls) {
-            cls.def("find_block",
-                static_cast<lotm::ini::ConstructLevel * (ContainerT::*)(
-                    std::string_view,
-                    std::optional<std::string_view>,
-                    std::optional<std::string_view>,
-                    bool
-                    )>(&ContainerT::find_block),
-                nb::arg("block_class"),
-                nb::arg("name") = nb::none(),
-                nb::arg("identifier") = nb::none(),
+            cls.def("find_block", [](ContainerT& self,
+                std::string_view delimiter,
+                const nb::args& args,
+                std::optional<std::string_view> property,
+                bool recursive) -> lotm::ini::ConstructLevel* {
+                    const std::vector<std::string> owned_patterns = extract_query_arg_patterns(args);
+                    const std::vector<std::string_view> pattern_views = make_string_views(owned_patterns);
+                    return self.find_block(delimiter, pattern_views, property, recursive);
+                },
+                nb::arg("delimiter"),
+                nb::arg("args"),
                 nb::kw_only(),
+                nb::arg("property") = nb::none(),
                 nb::arg("recursive") = false,
                 nb::rv_policy::reference_internal,
-                "Finds the first ConstructLevel matching block_class, optional name, and optional identifier")
+                "Finds the unique ConstructLevel matching delimiter, unordered arg glob patterns, and optional property; raises IniAmbiguousMatchError if multiple blocks match")
                 .def("find_all", [](nb::handle self,
-                    std::string_view block_class,
-                    std::optional<std::string_view> name,
-                    std::optional<std::string_view> identifier,
+                    std::string_view delimiter,
+                    const nb::args& args,
+                    std::optional<std::string_view> property,
                     bool recursive) {
+                        const std::vector<std::string> owned_patterns = extract_query_arg_patterns(args);
+                        const std::vector<std::string_view> pattern_views = make_string_views(owned_patterns);
                         auto& obj = nb::cast<ContainerT&>(self);
-                        return make_ptr_reference_list(self, obj.find_all(block_class, name, identifier, recursive));
+                        return make_ptr_reference_list(self, obj.find_all(delimiter, pattern_views, property, recursive));
                     },
-                    nb::arg("block_class"),
-                    nb::arg("name") = nb::none(),
-                    nb::arg("identifier") = nb::none(),
+                    nb::arg("delimiter"),
+                    nb::arg("args"),
                     nb::kw_only(),
+                    nb::arg("property") = nb::none(),
                     nb::arg("recursive") = false,
-                    "Finds all ConstructLevel blocks matching block_class, optional name, and optional identifier")
+                    "Finds all ConstructLevel blocks matching delimiter, unordered arg glob patterns, and optional property")
                 .def("get_value", [](const ContainerT& self, std::string_view key, std::optional<std::string> default_val) {
                 auto found = self.get_value(key);
                 return found.has_value() ? found : default_val;
@@ -154,19 +166,99 @@ namespace lotm::python {
                     nb::kw_only(),
                     nb::arg("all_occurrences") = false,
                     "Removes the last (or all) matching property statements")
-                .def("remove_block", &ContainerT::remove_block,
-                    nb::arg("block_class"),
-                    nb::arg("name") = nb::none(),
-                    nb::arg("identifier") = nb::none(),
-                    "Removes the first matching direct child ConstructLevel");
+                .def("remove", [](ContainerT& self, const lotm::ini::ConstructLevel& target) {
+                return self.remove(target);
+                    },
+                    nb::arg("target"),
+                    "Removes a single ConstructLevel node from this subtree by exact C++ object identity")
+                .def("remove", [](ContainerT& self, const lotm::ini::StatementNode& target) {
+                return self.remove(target);
+                    },
+                    nb::arg("target"),
+                    "Removes a single StatementNode from this subtree by exact C++ object identity")
+                .def("remove", [](ContainerT& self, const lotm::ini::CommentNode& target) {
+                return self.remove(target);
+                    },
+                    nb::arg("target"),
+                    "Removes a single CommentNode from this subtree by exact C++ object identity")
+                .def("remove", [](ContainerT& self, const lotm::ini::IncludeNode& target) {
+                return self.remove(target);
+                    },
+                    nb::arg("target"),
+                    "Removes a single IncludeNode from this subtree by exact C++ object identity")
+                .def("remove", [](ContainerT& self, const lotm::ini::DefineNode& target) {
+                return self.remove(target);
+                    },
+                    nb::arg("target"),
+                    "Removes a single DefineNode from this subtree by exact C++ object identity")
+                .def("remove", [](ContainerT& self, const lotm::ini::ScriptNode& target) {
+                return self.remove(target);
+                    },
+                    nb::arg("target"),
+                    "Removes a single ScriptNode from this subtree by exact C++ object identity")
+                .def("remove", [](ContainerT& self, const nb::sequence& targets) {
+                if (nb::isinstance<nb::str>(targets) ||
+                    nb::isinstance<nb::bytes>(targets) ||
+                    nb::isinstance<lotm::ini::ConstructFile>(targets)) {
+                    throw nb::type_error("remove() expects AST node reference(s) from find_block()/find_all(), not str/bytes/ConstructFile.");
+                }
+                std::vector<const void*> ptrs;
+                ptrs.reserve(nb::len(targets));
+                for (nb::handle item : targets) {
+                    ptrs.push_back(extract_ast_node_ptr(item));
+                }
+                return self.remove_by_ptrs(ptrs);
+                    },
+                    nb::arg("targets"),
+                    "Removes all matching AST node references from this subtree by exact C++ object identity and returns the count removed")
+                .def("move_to", [](ContainerT& self,
+                    nb::handle node,
+                    nb::handle destination_handle,
+                    std::optional<Py_ssize_t> index) {
+                        const void* ptr = extract_ast_node_ptr(node);
+                        if (nb::isinstance<lotm::ini::ConstructFile>(destination_handle)) {
+                            auto& destination = nb::cast<lotm::ini::ConstructFile&>(destination_handle);
+                            const std::size_t pos = index.has_value()
+                                ? normalize_py_insert_index(*index, destination.size())
+                                : destination.size();
+                            self.move_to(ptr, destination, pos);
+                            keep_destination_alive_for_subtree(node, destination_handle);
+                            return;
+                        }
+                        if (nb::isinstance<lotm::ini::ConstructLevel>(destination_handle)) {
+                            auto& destination = nb::cast<lotm::ini::ConstructLevel&>(destination_handle);
+                            const std::size_t pos = index.has_value()
+                                ? normalize_py_insert_index(*index, destination.size())
+                                : destination.size();
+                            self.move_to(ptr, destination, pos);
+                            keep_destination_alive_for_subtree(node, destination_handle);
+                            return;
+                        }
+                        throw nb::type_error("move_to() destination must be a ConstructFile or ConstructLevel.");
+                    },
+                    nb::arg("node"),
+                    nb::arg("destination"),
+                    nb::arg("index") = nb::none(),
+                    nb::keep_alive<2, 3>(),
+                    "Moves an AST node from this container's subtree into destination ConstructFile or ConstructLevel without copying");
         }
 
     } // namespace
 
     void register_ini_bindings(nb::module_& m) {
-        auto sub = m.def_submodule("ini", "SAGE engine INI, INC, and STR configuration handling");
+        auto sub = m.def_submodule("ini", "SAGE engine INI and INC configuration handling");
 
-        nb::exception<lotm::ini::IniParseError>(sub, "IniParseError", PyExc_ValueError);
+        nb::exception<lotm::ini::IniError> exc_ini(sub, "IniError", PyExc_ValueError);
+        nb::exception<lotm::ini::IniParseError>(sub, "IniParseError", exc_ini);
+        nb::exception<lotm::ini::IniIoError>(sub, "IniIoError", exc_ini);
+        nb::exception<lotm::ini::IniSecurityError>(sub, "IniSecurityError", exc_ini);
+        nb::exception<lotm::ini::IniAmbiguousMatchError>(sub, "IniAmbiguousMatchError", exc_ini);
+
+        nb::enum_<lotm::ini::Arity>(sub, "Arity", "Expected argument count constraint for a block header delimiter rule")
+            .value("Zero", lotm::ini::Arity::Zero, "Expects 0 header arguments")
+            .value("One", lotm::ini::Arity::One, "Expects 1 header argument")
+            .value("Two", lotm::ini::Arity::Two, "Expects 2 header arguments")
+            .value("Any", lotm::ini::Arity::Any, "Accepts any number of header arguments");
 
         sub.attr("LEVEL_INDENT") = std::string{ lotm::ini::LEVEL_INDENT };
         sub.attr("MAX_INI_DEPTH") = lotm::ini::MAX_INI_DEPTH;
@@ -187,18 +279,14 @@ namespace lotm::python {
             .def_static("from_builtin", &lotm::ini::DelimiterGroup::from_builtin,
                 nb::arg("group_index"),
                 "Returns a zero-copy handle to a built-in INI/INC schema group by index")
-            .def_static("from_str_schema", &lotm::ini::DelimiterGroup::from_str_schema,
-                "Returns a zero-copy handle to the built-in .str localization schema group")
             .def_static("builtin_count", &lotm::ini::DelimiterGroup::builtin_count,
                 "Returns the total number of built-in INI/INC delimiter groups")
             .def_prop_ro("name", &lotm::ini::DelimiterGroup::name,
                 "Canonical PascalCase schema name, or empty string for unnamed custom or empty groups")
             .def_prop_ro("is_static", &lotm::ini::DelimiterGroup::is_static,
                 "True if backed directly by compile-time .rodata schema tables")
-            .def_prop_ro("is_str_schema", &lotm::ini::DelimiterGroup::is_str_schema,
-                "True if this group represents the built-in .str schema")
             .def_prop_ro("schema_index", &lotm::ini::DelimiterGroup::schema_index,
-                "Built-in INI/INC group index, or None for custom, empty, or .str groups")
+                "Built-in INI/INC group index, or None for custom or empty groups")
             .def_prop_ro("optional_levels", &lotm::ini::DelimiterGroup::optional_levels,
                 "Sorted list of schema level indices marked as optional wrappers")
             .def("is_optional_level", &lotm::ini::DelimiterGroup::is_optional_level,
@@ -210,6 +298,40 @@ namespace lotm::python {
             .def("first_schema_index_for_depth", &lotm::ini::DelimiterGroup::first_schema_index_for_depth,
                 nb::arg("logical_depth"),
                 "Returns the smallest schema level index mapping to logical_depth, or len(self) if none")
+            .def("can_nest", [](const lotm::ini::DelimiterGroup& self,
+                std::string_view parent_delimiter,
+                std::string_view child_delimiter,
+                std::optional<Py_ssize_t> level) {
+                    std::optional<std::size_t> level_idx;
+                    if (level.has_value()) {
+                        if (*level < 0) {
+                            return false;
+                        }
+                        level_idx = static_cast<std::size_t>(*level);
+                    }
+                    return self.can_nest(parent_delimiter, child_delimiter, level_idx);
+                },
+                nb::arg("parent_delimiter"),
+                nb::arg("child_delimiter"),
+                nb::kw_only(),
+                nb::arg("level") = nb::none(),
+                "Returns True if child_delimiter can appear directly inside parent_delimiter under this schema")
+            .def("allowed_children", [](const lotm::ini::DelimiterGroup& self,
+                std::optional<std::string_view> parent_delimiter,
+                std::optional<Py_ssize_t> level) {
+                    std::optional<std::size_t> level_idx;
+                    if (level.has_value()) {
+                        if (*level < 0) {
+                            return std::vector<std::string>{};
+                        }
+                        level_idx = static_cast<std::size_t>(*level);
+                    }
+                    return self.allowed_children(parent_delimiter, level_idx);
+                },
+                nb::arg("parent_delimiter") = nb::none(),
+                nb::kw_only(),
+                nb::arg("level") = nb::none(),
+                "Returns raw schema delimiter strings permitted directly inside parent_delimiter (or at level / L0)")
             .def("to_list", &lotm::ini::DelimiterGroup::to_strings,
                 "Materializes all compiled levels as a nested list of raw delimiter strings")
             .def("__len__", &lotm::ini::DelimiterGroup::size)
@@ -242,9 +364,6 @@ namespace lotm::python {
             case lotm::ini::SchemaOrigin::BuiltinIni:
                 out += "builtin";
                 break;
-            case lotm::ini::SchemaOrigin::BuiltinStr:
-                out += "str";
-                break;
             case lotm::ini::SchemaOrigin::Custom:
                 out += "custom";
                 break;
@@ -268,8 +387,8 @@ namespace lotm::python {
             return out;
                 });
 
-        nb::class_<lotm::ini::FormatOptions>(sub, "FormatOptions", "Configurable serialization rules for AST printing and formatting")
-            .def("__init__", [](lotm::ini::FormatOptions* t,
+        nb::class_<lotm::ini::IniFormatOptions>(sub, "IniFormatOptions", "Configurable serialization rules for INI/INC AST printing and formatting")
+            .def("__init__", [](lotm::ini::IniFormatOptions* t,
                 std::string indent,
                 bool enforce_equals,
                 bool normalize_end_tokens,
@@ -277,7 +396,7 @@ namespace lotm::python {
                 bool normalize_statement_equals,
                 bool normalize_comments,
                 bool coalesce_blank_lines) {
-                    new (t) lotm::ini::FormatOptions{
+                    new (t) lotm::ini::IniFormatOptions{
                         std::move(indent),
                         enforce_equals,
                         normalize_end_tokens,
@@ -294,25 +413,29 @@ namespace lotm::python {
                 nb::arg("normalize_statement_equals") = false,
                 nb::arg("normalize_comments") = false,
                 nb::arg("coalesce_blank_lines") = false)
-            .def_rw("indent", &lotm::ini::FormatOptions::indent, "Indentation string per nesting level")
-            .def_rw("enforce_equals", &lotm::ini::FormatOptions::enforce_equals,
+            .def_static("canonical", &lotm::ini::IniFormatOptions::canonical,
+                nb::kw_only(),
+                nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
+                "Returns an IniFormatOptions preset enabling all INI/INC style normalization rules")
+            .def_rw("indent", &lotm::ini::IniFormatOptions::indent, "Indentation string per nesting level")
+            .def_rw("enforce_equals", &lotm::ini::IniFormatOptions::enforce_equals,
                 "Emit canonical '=' for delimiters that canonically expect '='")
-            .def_rw("normalize_end_tokens", &lotm::ini::FormatOptions::normalize_end_tokens,
+            .def_rw("normalize_end_tokens", &lotm::ini::IniFormatOptions::normalize_end_tokens,
                 "Normalize End/END/end to 'End' and endscript to 'EndScript'")
-            .def_rw("normalize_header_spacing", &lotm::ini::FormatOptions::normalize_header_spacing,
+            .def_rw("normalize_header_spacing", &lotm::ini::IniFormatOptions::normalize_header_spacing,
                 "Collapse redundant internal whitespace in block and script headers")
-            .def_rw("normalize_statement_equals", &lotm::ini::FormatOptions::normalize_statement_equals,
+            .def_rw("normalize_statement_equals", &lotm::ini::IniFormatOptions::normalize_statement_equals,
                 "Normalize spacing around '=' in key-value statements to 'Key = Value'")
-            .def_rw("normalize_comments", &lotm::ini::FormatOptions::normalize_comments,
+            .def_rw("normalize_comments", &lotm::ini::IniFormatOptions::normalize_comments,
                 "Normalize comment prefixes ('//' or ';') to canonical '; '")
-            .def_rw("coalesce_blank_lines", &lotm::ini::FormatOptions::coalesce_blank_lines,
+            .def_rw("coalesce_blank_lines", &lotm::ini::IniFormatOptions::coalesce_blank_lines,
                 "Collapse runs of multiple consecutive blank lines into a single blank line")
-            .def("__eq__", [](const lotm::ini::FormatOptions& self, const lotm::ini::FormatOptions& other) {
+            .def("__eq__", [](const lotm::ini::IniFormatOptions& self, const lotm::ini::IniFormatOptions& other) {
             return self == other;
                 })
-            .def("__repr__", [](const lotm::ini::FormatOptions& self) {
+            .def("__repr__", [](const lotm::ini::IniFormatOptions& self) {
             auto b = [](bool v) { return v ? "True" : "False"; };
-            return "<FormatOptions enforce_equals=" + std::string{ b(self.enforce_equals) } +
+            return "<IniFormatOptions enforce_equals=" + std::string{ b(self.enforce_equals) } +
                 " normalize_end_tokens=" + std::string{ b(self.normalize_end_tokens) } +
                 " normalize_header_spacing=" + std::string{ b(self.normalize_header_spacing) } +
                 " normalize_statement_equals=" + std::string{ b(self.normalize_statement_equals) } +
@@ -320,9 +443,31 @@ namespace lotm::python {
                 " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } + ">";
                 });
 
+        nb::class_<lotm::ini::IniDiagnostic>(sub, "IniDiagnostic",
+            "Structured AST validation or repair diagnostic for a SAGE .ini/.inc document")
+            .def_ro("message", &lotm::ini::IniDiagnostic::message, "Human-readable diagnostic description")
+            .def_prop_ro("severity", [](const lotm::ini::IniDiagnostic& self) {
+            return std::string{ lotm::ini::diagnostic_severity_label(self.severity) };
+                }, "Diagnostic severity ('error' or 'warning')")
+            .def_ro("line", &lotm::ini::IniDiagnostic::line, "1-based source line number (0 for synthetic nodes)")
+            .def_ro("column", &lotm::ini::IniDiagnostic::column, "1-based source column number")
+            .def_ro("code", &lotm::ini::IniDiagnostic::code, "Machine-readable diagnostic code")
+            .def("__eq__", [](const lotm::ini::IniDiagnostic& self, const lotm::ini::IniDiagnostic& other) {
+            return self == other;
+                })
+            .def("__repr__", [](const lotm::ini::IniDiagnostic& self) {
+            return "<IniDiagnostic code='" + self.code + "' severity='" +
+                std::string{ lotm::ini::diagnostic_severity_label(self.severity) } +
+                "' line=" + std::to_string(self.line) + " column=" + std::to_string(self.column) + ">";
+                });
+
         nb::class_<lotm::ini::CommentNode>(sub, "CommentNode", "Represents a standalone or block-internal comment")
-            .def(nb::init<std::string>(), nb::arg("text") = "")
+            .def("__init__", [](lotm::ini::CommentNode* t, std::string text) {
+            new (t) lotm::ini::CommentNode{ std::move(text), 0, 0 };
+                }, nb::arg("text") = "")
             .def_rw("text", &lotm::ini::CommentNode::text, "Raw comment text")
+            .def_ro("source_line", &lotm::ini::CommentNode::source_line, "1-based opening source line (0 for synthetic nodes)")
+            .def_ro("source_end_line", &lotm::ini::CommentNode::source_end_line, "1-based closing source line (0 for synthetic nodes)")
             .def("__eq__", [](const lotm::ini::CommentNode& self, const lotm::ini::CommentNode& other) {
             return self == other;
                 })
@@ -331,9 +476,18 @@ namespace lotm::python {
                 });
 
         nb::class_<lotm::ini::StatementNode>(sub, "StatementNode", "Represents a standard property assignment or value line")
-            .def(nb::init<std::string, std::string>(), nb::arg("text") = "", nb::arg("comment") = "")
+            .def("__init__", [](lotm::ini::StatementNode* t, std::string text, std::string comment) {
+            new (t) lotm::ini::StatementNode{ std::move(text), std::move(comment), 0 };
+                }, nb::arg("text") = "", nb::arg("comment") = "")
             .def_rw("text", &lotm::ini::StatementNode::text, "Code statement text")
             .def_rw("comment", &lotm::ini::StatementNode::comment, "Optional inline comment")
+            .def_prop_ro("key", [](const lotm::ini::StatementNode& self) { return std::string{ self.key() }; },
+                "Parsed leading property key token (empty if statement text is blank)")
+            .def_prop_ro("value", [](const lotm::ini::StatementNode& self) { return std::string{ self.value() }; },
+                "Parsed property value text following key and optional '='")
+            .def_prop_ro("has_equals", &lotm::ini::StatementNode::has_equals,
+                "True if the statement uses an '=' separator between key and value")
+            .def_ro("source_line", &lotm::ini::StatementNode::source_line, "1-based source line (0 for synthetic nodes)")
             .def("__eq__", [](const lotm::ini::StatementNode& self, const lotm::ini::StatementNode& other) {
             return self == other;
                 })
@@ -342,11 +496,14 @@ namespace lotm::python {
                 });
 
         nb::class_<lotm::ini::IncludeNode>(sub, "IncludeNode", "Represents a #include preprocessor directive")
-            .def(nb::init<std::string, std::string>(), nb::arg("raw_path") = "", nb::arg("comment") = "")
+            .def("__init__", [](lotm::ini::IncludeNode* t, std::string raw_path, std::string comment) {
+            new (t) lotm::ini::IncludeNode{ std::move(raw_path), std::move(comment), 0 };
+                }, nb::arg("raw_path") = "", nb::arg("comment") = "")
             .def_rw("raw_path", &lotm::ini::IncludeNode::raw_path, "Raw path token as written in the file")
             .def_rw("comment", &lotm::ini::IncludeNode::comment, "Optional inline comment")
             .def_prop_ro("clean_path", &lotm::ini::IncludeNode::clean_path,
                 "Normalized path with surrounding quotes stripped and forward slashes")
+            .def_ro("source_line", &lotm::ini::IncludeNode::source_line, "1-based source line (0 for synthetic nodes)")
             .def("__eq__", [](const lotm::ini::IncludeNode& self, const lotm::ini::IncludeNode& other) {
             return self == other;
                 })
@@ -355,9 +512,12 @@ namespace lotm::python {
                 });
 
         nb::class_<lotm::ini::DefineNode>(sub, "DefineNode", "Represents a #define preprocessor macro directive")
-            .def(nb::init<std::string, std::string>(), nb::arg("text") = "", nb::arg("comment") = "")
+            .def("__init__", [](lotm::ini::DefineNode* t, std::string text, std::string comment) {
+            new (t) lotm::ini::DefineNode{ std::move(text), std::move(comment), 0 };
+                }, nb::arg("text") = "", nb::arg("comment") = "")
             .def_rw("text", &lotm::ini::DefineNode::text, "Macro definition text")
             .def_rw("comment", &lotm::ini::DefineNode::comment, "Optional inline comment")
+            .def_ro("source_line", &lotm::ini::DefineNode::source_line, "1-based source line (0 for synthetic nodes)")
             .def("__eq__", [](const lotm::ini::DefineNode& self, const lotm::ini::DefineNode& other) {
             return self == other;
                 })
@@ -366,7 +526,24 @@ namespace lotm::python {
                 });
 
         nb::class_<lotm::ini::ScriptNode>(sub, "ScriptNode", "Represents an opaque embedded script block (BeginScript ... EndScript)")
-            .def(nb::init<std::string, std::string, std::string, std::string, std::string, std::string, std::vector<std::string>>(),
+            .def("__init__", [](lotm::ini::ScriptNode* t,
+                std::string name,
+                std::string identifier,
+                std::string comment,
+                std::string header_comment,
+                std::string end_token,
+                std::string end_comment,
+                std::vector<std::string> content) {
+                    new (t) lotm::ini::ScriptNode(
+                        std::move(name),
+                        std::move(identifier),
+                        std::move(comment),
+                        std::move(header_comment),
+                        std::move(end_token),
+                        std::move(end_comment),
+                        std::move(content)
+                    );
+                },
                 nb::arg("name") = "BeginScript",
                 nb::arg("identifier") = "",
                 nb::arg("comment") = "",
@@ -393,11 +570,13 @@ namespace lotm::python {
             .def_rw("end_token", &lotm::ini::ScriptNode::end_token, "Closing script keyword")
             .def_rw("end_comment", &lotm::ini::ScriptNode::end_comment, "Inline comment on the closing line")
             .def_rw("content", &lotm::ini::ScriptNode::content, "Raw script body lines")
+            .def_ro("source_line", &lotm::ini::ScriptNode::source_line, "1-based opening source line (0 for synthetic nodes)")
+            .def_ro("source_end_line", &lotm::ini::ScriptNode::source_end_line, "1-based closing source line (0 for synthetic or unclosed nodes)")
             .def("print", [](const lotm::ini::ScriptNode& self,
                 int level,
                 std::string_view file_type,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
+                const std::optional<lotm::ini::IniFormatOptions>& options) {
+                    const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
                     nb::gil_scoped_release release;
                     return self.print(level, file_type, opts);
                 },
@@ -417,43 +596,71 @@ namespace lotm::python {
             sub, "ConstructLevel", "Represents an inner block or defined object within a SAGE configuration file"
         );
         cls_construct_level
-            .def(nb::init<std::string, std::string, std::string, std::string, std::string, std::string, std::string, std::string, bool>(),
-                nb::arg("_class") = "",
-                nb::arg("name") = "",
-                nb::arg("identifier") = "",
+            .def("__init__", [](lotm::ini::ConstructLevel* t,
+                std::string delimiter,
+                std::vector<std::string> args,
+                std::string property,
+                bool has_equals,
+                std::string comment,
+                std::string header_comment,
+                std::string end_token,
+                std::string end_comment,
+                bool expects_equals) {
+                    new (t) lotm::ini::ConstructLevel(
+                        std::move(delimiter),
+                        std::move(args),
+                        std::move(property),
+                        has_equals,
+                        std::move(comment),
+                        std::move(header_comment),
+                        std::move(end_token),
+                        std::move(end_comment),
+                        expects_equals
+                    );
+                },
+                nb::arg("delimiter") = "",
+                nb::arg("args") = std::vector<std::string>{},
+                nb::arg("property") = "",
+                nb::arg("has_equals") = false,
                 nb::arg("comment") = "",
                 nb::arg("header_comment") = "",
                 nb::arg("end_token") = "",
                 nb::arg("end_comment") = "",
-                nb::arg("canonical_class") = "",
-                nb::arg("missing_equals") = false)
-            .def_prop_rw("_class",
-                [](const lotm::ini::ConstructLevel& self) { return self._class; },
+                nb::arg("expects_equals") = false)
+            .def_prop_rw("property",
+                [](const lotm::ini::ConstructLevel& self) { return self.property; },
                 [](lotm::ini::ConstructLevel& self, std::string val) {
-                    lotm::ini::validate_sage_bounds(self.name, self.identifier, val);
-                    self._class = std::move(val);
+                    lotm::ini::validate_construct_level_bounds(val, self.delimiter, self.args);
+                    self.property = std::move(val);
                 },
-                "Delimiter class keyword")
-            .def_prop_rw("name",
-                [](const lotm::ini::ConstructLevel& self) { return self.name; },
+                "LHS property key for StructuredValue blocks, or empty string for ConstructClass blocks")
+            .def_prop_rw("delimiter",
+                [](const lotm::ini::ConstructLevel& self) { return self.delimiter; },
                 [](lotm::ini::ConstructLevel& self, std::string val) {
-                    lotm::ini::validate_sage_bounds(val, self.identifier, self._class);
-                    self.name = std::move(val);
+                    lotm::ini::validate_construct_level_bounds(self.property, val, self.args);
+                    self.delimiter = std::move(val);
                 },
-                "Block name or type")
-            .def_prop_rw("identifier",
-                [](const lotm::ini::ConstructLevel& self) { return self.identifier; },
-                [](lotm::ini::ConstructLevel& self, std::string val) {
-                    lotm::ini::validate_sage_bounds(self.name, val, self._class);
-                    self.identifier = std::move(val);
+                "Block delimiter keyword without '=' (e.g. 'Object', 'Draw', 'FCurve')")
+            .def_rw("has_equals", &lotm::ini::ConstructLevel::has_equals, "True if '=' was written in the block header")
+            .def_prop_rw("args",
+                [](const lotm::ini::ConstructLevel& self) { return self.args; },
+                [](lotm::ini::ConstructLevel& self, std::vector<std::string> val) {
+                    lotm::ini::validate_construct_level_bounds(self.property, self.delimiter, val);
+                    self.args = std::move(val);
                 },
-                "Optional module tag or sub-identifier")
+                "Ordered quote-aware block header argument tokens")
             .def_rw("comment", &lotm::ini::ConstructLevel::comment, "Leading comment block")
             .def_rw("header_comment", &lotm::ini::ConstructLevel::header_comment, "Inline comment on the header line")
             .def_rw("end_token", &lotm::ini::ConstructLevel::end_token, "Closing keyword (End, END, end)")
             .def_rw("end_comment", &lotm::ini::ConstructLevel::end_comment, "Inline comment on the closing line")
-            .def_rw("canonical_class", &lotm::ini::ConstructLevel::canonical_class, "Canonical delimiter header form")
-            .def_rw("missing_equals", &lotm::ini::ConstructLevel::missing_equals, "True if '=' was omitted when expected");
+            .def_rw("expects_equals", &lotm::ini::ConstructLevel::expects_equals,
+                "Rule metadata indicating whether '=' is canonically expected when args are present")
+            .def_ro("expected_arity", &lotm::ini::ConstructLevel::expected_arity,
+                "Rule metadata recording the schema's expected header argument arity")
+            .def_ro("source_line", &lotm::ini::ConstructLevel::source_line,
+                "1-based opening source line (0 for synthetic nodes)")
+            .def_ro("source_end_line", &lotm::ini::ConstructLevel::source_end_line,
+                "1-based closing source line (0 for synthetic or unclosed nodes)");
 
         bind_sequence_protocol<
             lotm::ini::ConstructLevel,
@@ -469,11 +676,13 @@ namespace lotm::python {
         bind_ast_query_methods(cls_construct_level);
 
         cls_construct_level
+            .def("clone", &lotm::ini::ConstructLevel::clone,
+                "Returns a deep copy of this ConstructLevel and all nested children")
             .def("print", [](const lotm::ini::ConstructLevel& self,
                 int level,
                 std::string_view file_type,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
+                const std::optional<lotm::ini::IniFormatOptions>& options) {
+                    const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
                     nb::gil_scoped_release release;
                     return self.print(level, file_type, opts);
                 },
@@ -485,176 +694,23 @@ namespace lotm::python {
             return self == other;
                 })
             .def("__repr__", [](const lotm::ini::ConstructLevel& self) {
-            return "<ConstructLevel class='" + self._class + "' name='" + self.name +
-                "' identifier='" + self.identifier + "' items=" + std::to_string(self.items.size()) + ">";
+            std::string out = "<ConstructLevel";
+            if (!self.property.empty()) {
+                out += " property='" + self.property + "'";
+            }
+            out += " delimiter='" + self.delimiter + "' args=[";
+            for (std::size_t i = 0; i < self.args.size(); ++i) {
+                if (i > 0) {
+                    out += ", ";
+                }
+                out += "'" + self.args[i] + "'";
+            }
+            out += "] items=" + std::to_string(self.items.size()) + ">";
+            return out;
                 });
-
-        auto cls_str_entry = nb::class_<lotm::ini::StrEntry>(
-            sub, "StrEntry", "Represents a single localized string entry inside a SAGE .str file"
-        );
-        cls_str_entry
-            .def(nb::init<std::string, std::string, std::string, std::string, std::string, std::string, std::vector<lotm::ini::StrChildNode>>(),
-                nb::arg("category"),
-                nb::arg("identifier"),
-                nb::arg("comment") = "",
-                nb::arg("header_comment") = "",
-                nb::arg("end_token") = "End",
-                nb::arg("end_comment") = "",
-                nb::arg("items") = std::vector<lotm::ini::StrChildNode>{})
-            .def_prop_rw("category",
-                [](const lotm::ini::StrEntry& self) { return self.category; },
-                [](lotm::ini::StrEntry& self, std::string val) {
-                    lotm::ini::validate_sage_bounds(val, self.identifier);
-                    self.category = std::move(val);
-                },
-                "Localization string category prefix")
-            .def_prop_rw("identifier",
-                [](const lotm::ini::StrEntry& self) { return self.identifier; },
-                [](lotm::ini::StrEntry& self, std::string val) {
-                    lotm::ini::validate_sage_bounds(self.category, val);
-                    self.identifier = std::move(val);
-                },
-                "Localization key identifier")
-            .def_rw("comment", &lotm::ini::StrEntry::comment, "Leading comment block")
-            .def_rw("header_comment", &lotm::ini::StrEntry::header_comment, "Inline comment on the header line")
-            .def_rw("end_token", &lotm::ini::StrEntry::end_token, "Closing keyword")
-            .def_rw("end_comment", &lotm::ini::StrEntry::end_comment, "Inline comment on the closing line");
-
-        bind_sequence_protocol<
-            lotm::ini::StrEntry,
-            lotm::ini::StrChildNode,
-            &lotm::ini::StrEntry::items
-        >(
-            cls_str_entry,
-            "items",
-            "Child comment and statement nodes",
-            "item",
-            "Appends a child node to this localization entry"
-        );
-
-        cls_str_entry
-            .def("get_text", [](const lotm::ini::StrEntry& self, std::optional<std::string> default_val) {
-            auto found = self.get_text();
-            return found.has_value() ? found : default_val;
-                },
-                nb::arg("default") = nb::none(),
-                "Returns the unquoted localized text of the last statement in this entry or default")
-            .def("set_text", &lotm::ini::StrEntry::set_text,
-                nb::arg("text"),
-                "Updates the last statement text in-place (quoting and escaping quotes) or appends a new statement")
-            .def("print", [](const lotm::ini::StrEntry& self,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
-                    nb::gil_scoped_release release;
-                    return self.print(opts);
-                },
-                nb::arg("options") = nb::none(),
-                "Serializes the localization entry")
-            .def("__eq__", [](const lotm::ini::StrEntry& self, const lotm::ini::StrEntry& other) {
-            return self == other;
-                })
-            .def("__repr__", [](const lotm::ini::StrEntry& self) {
-            return "<StrEntry category='" + self.category + "' identifier='" + self.identifier + "'>";
-                });
-
-        auto cls_str_doc = nb::class_<lotm::ini::StrDocument>(
-            sub, "StrDocument", "Flat AST representation for SAGE .str localization files"
-        );
-        cls_str_doc
-            .def(nb::init<std::string, std::vector<lotm::ini::StrDocEntry>, std::vector<std::string>>(),
-                nb::arg("name") = "",
-                nb::arg("entries") = std::vector<lotm::ini::StrDocEntry>{},
-                nb::arg("errors") = std::vector<std::string>{})
-            .def_rw("name", &lotm::ini::StrDocument::name, "Document file path or identifier")
-            .def_rw("errors", &lotm::ini::StrDocument::errors, "Non-strict parsing warnings and errors");
-
-        bind_sequence_protocol<
-            lotm::ini::StrDocument,
-            lotm::ini::StrDocEntry,
-            &lotm::ini::StrDocument::entries
-        >(
-            cls_str_doc,
-            "entries",
-            "Top-level localization entries and comments",
-            "entry",
-            "Appends a top-level entry to the document"
-        );
-
-        cls_str_doc
-            .def("find_entry",
-                static_cast<lotm::ini::StrEntry * (lotm::ini::StrDocument::*)(
-                    std::string_view,
-                    std::optional<std::string_view>
-                    )>(&lotm::ini::StrDocument::find_entry),
-                nb::arg("category_or_key"),
-                nb::arg("identifier") = nb::none(),
-                nb::rv_policy::reference_internal,
-                "Finds the first StrEntry matching a 'CATEGORY:Identifier' key or (category, optional identifier)")
-            .def("find_all", [](nb::handle self,
-                std::string_view category,
-                std::optional<std::string_view> identifier) {
-                    auto& obj = nb::cast<lotm::ini::StrDocument&>(self);
-                    return make_ptr_reference_list(self, obj.find_all(category, identifier));
-                },
-                nb::arg("category"),
-                nb::arg("identifier") = nb::none(),
-                "Finds all StrEntry blocks matching a 'CATEGORY:Identifier' key or (category, optional identifier)")
-            .def("get_text", [](const lotm::ini::StrDocument& self, std::string_view key, std::optional<std::string> default_val) {
-            auto found = self.get_text(key);
-            return found.has_value() ? found : default_val;
-                },
-                nb::arg("key"),
-                nb::arg("default") = nb::none(),
-                "Returns the unquoted localized text of the last matching StrEntry (SAGE override precedence) or default")
-            .def("set_text", &lotm::ini::StrDocument::set_text,
-                nb::arg("key"),
-                nb::arg("text"),
-                "Updates the last matching StrEntry in-place (preserving comments) or appends a new StrEntry")
-            .def("remove_entry", &lotm::ini::StrDocument::remove_entry,
-                nb::arg("category_or_key"),
-                nb::arg("identifier") = nb::none(),
-                nb::kw_only(),
-                nb::arg("all_occurrences") = false,
-                "Removes the first (or all) matching StrEntry blocks")
-            .def("print", [](const lotm::ini::StrDocument& self,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
-                    nb::gil_scoped_release release;
-                    return self.print(opts);
-                },
-                nb::arg("options") = nb::none(),
-                "Serializes the entire .str document")
-            .def("__eq__", [](const lotm::ini::StrDocument& self, const lotm::ini::StrDocument& other) {
-            return self == other;
-                })
-            .def("__repr__", [](const lotm::ini::StrDocument& self) {
-            return "<StrDocument name='" + self.name + "' entries=" + std::to_string(self.entries.size()) +
-                " errors=" + std::to_string(self.errors.size()) + ">";
-                });
-
-        nb::class_<lotm::ini::StrParser>(sub, "StrParser", "Dedicated single-level parser for SAGE .str localization files")
-            .def_static("parse_file", [](const std::filesystem::path& file_path, bool strict, std::optional<std::string_view> file_content) {
-            const std::string path_str = to_utf8(file_path);
-            nb::gil_scoped_release release;
-            return lotm::ini::StrParser::parse_file(path_str, strict, file_content);
-                },
-                nb::arg("file_path"),
-                nb::arg("strict") = false,
-                nb::arg("file_content") = nb::none(),
-                "Parses a SAGE .str file from disk or an in-memory string");
-
-        sub.def("parse_str_buffer", [](const std::filesystem::path& file_path, bool strict, nb::object file_buffer) {
-            const std::string path_str = to_utf8(file_path);
-            ScopedPyBuffer py_buf(file_buffer);
-            std::string_view content_view(reinterpret_cast<const char*>(py_buf.view.buf), py_buf.view.len);
-            nb::gil_scoped_release release;
-            return lotm::ini::StrParser::parse_file(path_str, strict, content_view);
-            },
-            nb::arg("file_path"), nb::arg("strict"), nb::arg("file_buffer"),
-            "Parses a SAGE .str file directly from a Python memoryview or bytes buffer");
 
         auto cls_construct_file = nb::class_<lotm::ini::ConstructFile>(
-            sub, "ConstructFile", "Root AST representation of a parsed SAGE .ini, .inc, or .str document"
+            sub, "ConstructFile", "Root AST representation of a parsed SAGE .ini or .inc document"
         );
         cls_construct_file
             .def("__init__", [](lotm::ini::ConstructFile* t,
@@ -668,7 +724,7 @@ namespace lotm::python {
                 nb::arg("name") = "",
                 nb::arg("strict") = false,
                 nb::arg("file_content") = nb::none(),
-                "Initializes and parses a SAGE .ini, .inc, or .str configuration document")
+                "Initializes and parses a SAGE .ini or .inc configuration document")
             .def("__init__", [](lotm::ini::ConstructFile* t,
                 const std::filesystem::path& name,
                 std::vector<lotm::ini::DelimiterGroup> delimiters,
@@ -678,17 +734,18 @@ namespace lotm::python {
                 std::optional<std::size_t> active_group) {
                     std::string name_str = to_utf8(name);
                     nb::gil_scoped_release release;
-                    new (t) lotm::ini::ConstructFile();
-                    t->name = std::move(name_str);
-                    t->delimiters = std::move(delimiters);
-                    t->active_group = active_group;
-                    t->start_level = start_level;
-                    t->strict = strict;
-                    t->file_content = std::move(file_content);
-                    if (!t->name.empty() &&
-                        (t->file_content.has_value() || std::filesystem::is_regular_file(utf8_to_path(t->name)))) {
-                        t->construct_with_metadata();
+                    lotm::ini::ConstructFile tmp;
+                    tmp.name = std::move(name_str);
+                    tmp.delimiters = std::move(delimiters);
+                    tmp.active_group = active_group;
+                    tmp.start_level = start_level;
+                    tmp.strict = strict;
+                    tmp.file_content = std::move(file_content);
+                    if (!tmp.name.empty() &&
+                        (tmp.file_content.has_value() || std::filesystem::is_regular_file(utf8_to_path(tmp.name)))) {
+                        tmp.construct_with_metadata();
                     }
+                    new (t) lotm::ini::ConstructFile(std::move(tmp));
                 },
                 nb::arg("name"),
                 nb::arg("delimiters") = std::vector<lotm::ini::DelimiterGroup>{},
@@ -709,6 +766,9 @@ namespace lotm::python {
                 nb::arg("name"), nb::arg("strict"), nb::arg("file_buffer"),
                 "Initializes and parses a configuration document from a Python memoryview or bytes buffer")
             .def_rw("name", &lotm::ini::ConstructFile::name, "File path or document name")
+            .def_prop_ro("source_encoding",
+                [](const lotm::ini::ConstructFile& self) { return self.source_encoding; },
+                "Detected character encoding of the parsed source ('utf-8', 'utf-8-sig', 'cp1252', 'utf-16-le', 'utf-16-be')")
             .def_rw("delimiters", &lotm::ini::ConstructFile::delimiters, "Active and observed schema delimiter groups")
             .def_rw("active_group", &lotm::ini::ConstructFile::active_group,
                 "Index of the currently active DelimiterGroup in delimiters, or None")
@@ -718,6 +778,8 @@ namespace lotm::python {
             .def_rw("current_level", &lotm::ini::ConstructFile::current_level, "Current parser nesting level")
             .def_rw("errors", &lotm::ini::ConstructFile::errors, "Accumulated non-strict parsing warnings and errors")
             .def_rw("warnings", &lotm::ini::ConstructFile::warnings, "Accumulated style warnings")
+            .def("clone", &lotm::ini::ConstructFile::clone,
+                "Returns a deep copy of this ConstructFile and all nested nodes")
             .def("construct", [](lotm::ini::ConstructFile& self, bool preserve_metadata) {
             nb::gil_scoped_release release;
             self.construct(preserve_metadata);
@@ -732,21 +794,32 @@ namespace lotm::python {
 
         bind_sequence_protocol<
             lotm::ini::ConstructFile,
-            lotm::ini::RootItem,
+            lotm::ini::AstNode,
             &lotm::ini::ConstructFile::items
         >(
             cls_construct_file,
             "items",
-            "Top-level AST nodes or StrEntry items",
+            "Top-level AST nodes",
             "item",
-            "Appends a top-level AST node or StrEntry to the document"
+            "Appends a top-level AST node to the document"
         );
         bind_ast_query_methods(cls_construct_file);
 
         cls_construct_file
+            .def("validate", [](const lotm::ini::ConstructFile& self) {
+            nb::gil_scoped_release release;
+            return self.validate();
+                },
+                "Validates the live AST iteratively and returns structured IniDiagnostic findings")
+            .def("repair", [](lotm::ini::ConstructFile& self, bool unsafe) {
+            nb::gil_scoped_release release;
+            return self.repair(unsafe);
+                },
+                nb::arg("unsafe") = false,
+                "Applies non-destructive in-place AST repairs (pass unsafe=True to also comment out excess header tokens)")
             .def("print", [](const lotm::ini::ConstructFile& self,
-                const std::optional<lotm::ini::FormatOptions>& options) {
-                    const lotm::ini::FormatOptions opts = options.value_or(lotm::ini::FormatOptions{});
+                const std::optional<lotm::ini::IniFormatOptions>& options) {
+                    const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
                     nb::gil_scoped_release release;
                     return self.print(opts);
                 },
@@ -767,7 +840,7 @@ namespace lotm::python {
             },
             nb::arg("file_path"),
             nb::arg("file_content") = nb::none(),
-            "Recognizes the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file");
+            "Recognizes the delimiter group and starting nesting depth of a SAGE .ini or .inc file");
 
         sub.def("recognize_structure_buffer", [](const std::filesystem::path& file_path, nb::object file_buffer) {
             const std::string path_str = to_utf8(file_path);
@@ -792,7 +865,7 @@ namespace lotm::python {
             return lotm::ini::load_file(path_str);
             },
             nb::arg("full_path"),
-            "Loads and normalizes a structured (.ini, .inc, .str) or raw (.txt) file");
+            "Loads and normalizes a structured (.ini, .inc) or raw (.txt) file");
 
         sub.def("scan_file_for_errors", [](const std::filesystem::path& file_path) {
             const std::string path_str = to_utf8(file_path);

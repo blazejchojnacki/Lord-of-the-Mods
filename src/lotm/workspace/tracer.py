@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
 from lotm.ini import (
+    AstNode,
     ConstructFile,
     ConstructLevel,
     DefineNode,
-    RootItem,
     ScriptNode,
     StatementNode,
 )
@@ -319,7 +319,7 @@ def _scan_document_for_construct(
                     )
                 )
 
-    stack: list[tuple[RootItem, tuple[str, ...]]] = [
+    stack: list[tuple[AstNode, tuple[str, ...]]] = [
         (item, ()) for item in reversed(doc.items)
     ]
     while stack:
@@ -366,12 +366,12 @@ def _scan_document_for_construct(
         elif isinstance(node, ConstructLevel):
             label = _format_block_label(node)
             is_top_def = doc_is_root and len(block_path) == 0
-            # On top-level definitions, `name` is the declared symbol; `identifier`
+            # On top-level definitions, `args[0]` is the declared symbol; `args[1:]`
             # may reference a parent template (e.g. `ChildObject Child Parent`).
             header_scan = (
-                node.identifier
+                " ".join(node.args[1:])
                 if is_top_def
-                else " ".join(p for p in (node.name, node.identifier) if p)
+                else " ".join(arg for arg in node.args if arg)
             )
             if header_scan:
                 _collect(
@@ -416,7 +416,7 @@ def collect_all_str_references(
         entry = index.get_entry(entry_key)
         assert entry is not None
 
-        stack: list[tuple[RootItem, tuple[str, ...]]] = [
+        stack: list[tuple[AstNode, tuple[str, ...]]] = [
             (item, ()) for item in reversed(doc.items)
         ]
         while stack:
@@ -484,7 +484,7 @@ def collect_all_str_references(
                             )
             elif isinstance(node, ConstructLevel):
                 label = _format_block_label(node)
-                header_args = " ".join(p for p in (node.name, node.identifier) if p)
+                header_args = " ".join(arg for arg in node.args if arg)
                 if header_args:
                     for full_key, cat, ident in _extract_str_keys(
                         header_args, known_cats
@@ -628,7 +628,7 @@ def trace_str_usage(
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root override when building a new index.
     strict : bool, default=False
-        Whether to raise ``IniParseError`` on malformed files when building a new index.
+        Whether to raise ``IniParseError`` / ``StrError`` on malformed files when building a new index.
     filter_pattern : str, default="*"
         Optional glob pattern restricting indexed files when building a new index.
 

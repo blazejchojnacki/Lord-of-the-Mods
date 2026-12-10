@@ -7,7 +7,9 @@
 
 add_library(lotm_big STATIC
     big_archive.cpp
+    big_staging.cpp
     big_packer.cpp
+    big_writer.cpp
     big_diff.cpp
     big_overlay.cpp
 )

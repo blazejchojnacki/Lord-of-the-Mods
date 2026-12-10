@@ -18,12 +18,12 @@ from types import MappingProxyType
 from typing import Literal, TypeAlias
 
 from lotm.ini import (
+    AstNode,
     ConstructFile,
     ConstructLevel,
     DefineNode,
     IncludeNode,
-    IniParseError,
-    RootItem,
+    IniError,
     ScriptNode,
     StatementNode,
 )
@@ -135,7 +135,7 @@ class FileIndexError:
     entry : WorkspaceEntry
         File where the error occurred.
     message : str
-        Diagnostic message emitted by ``lotm.ini``.
+        Diagnostic message emitted during parsing.
     """
 
     entry: WorkspaceEntry
@@ -172,7 +172,16 @@ def _parse_define_text(raw_text: str) -> tuple[str, str] | None:
 
 def _format_block_label(level: ConstructLevel) -> str:
     """Build a concise header label for a `ConstructLevel` node."""
-    parts = [p for p in (level._class, level.name, level.identifier) if p]
+    parts: list[str] = []
+    if level.property:
+        sep = " = " if level.has_equals else " "
+        if level.delimiter:
+            parts.append(f"{level.property}{sep}{level.delimiter}")
+        else:
+            parts.append(f"{level.property} =" if level.has_equals else level.property)
+    elif level.delimiter:
+        parts.append(f"{level.delimiter} =" if level.has_equals else level.delimiter)
+    parts.extend(arg for arg in level.args if arg)
     return " ".join(parts) if parts else "<AnonymousBlock>"
 
 
@@ -278,7 +287,7 @@ def _scan_document_for_symbol(
                     )
                 )
 
-    stack: list[tuple[RootItem, tuple[str, ...]]] = [
+    stack: list[tuple[AstNode, tuple[str, ...]]] = [
         (item, ()) for item in reversed(doc.items)
     ]
     while stack:
@@ -316,7 +325,7 @@ def _scan_document_for_symbol(
                     )
         elif isinstance(node, ConstructLevel):
             label = _format_block_label(node)
-            header_args = " ".join(p for p in (node.name, node.identifier) if p)
+            header_args = " ".join(arg for arg in node.args if arg)
             if header_args:
                 _match_tokens(
                     _extract_identifier_tokens(header_args),
@@ -445,7 +454,7 @@ class PreprocessorIndex:
         for entry in target_entries:
             try:
                 doc = ws.parse_ini(entry, strict=strict)
-            except IniParseError as exc:
+            except IniError as exc:
                 if strict:
                     raise
                 parse_errors.append(FileIndexError(entry=entry, message=str(exc)))
@@ -455,7 +464,7 @@ class PreprocessorIndex:
             for err in doc.errors:
                 parse_errors.append(FileIndexError(entry=entry, message=err))
 
-            stack: list[tuple[RootItem, tuple[str, ...]]] = [
+            stack: list[tuple[AstNode, tuple[str, ...]]] = [
                 (item, ()) for item in reversed(doc.items)
             ]
             while stack:

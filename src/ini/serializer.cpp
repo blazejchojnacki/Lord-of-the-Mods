@@ -1,6 +1,6 @@
 /**
  * @file src/ini/serializer.cpp
- * @brief Implementation of iterative AST serialization and configurable formatting rules.
+ * @brief Implementation of iterative AST serialization and configurable formatting rules for lotm::ini.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -9,6 +9,7 @@
 
 #include "parser_utils.hpp"
 #include "ini/parser.hpp"
+#include <core/text_utils.hpp>
 
 #include <algorithm>
 #include <type_traits>
@@ -18,100 +19,11 @@ namespace lotm::ini {
 
     namespace {
 
-        void append_indent(std::string& out, int level, std::string_view indent_unit) {
-            for (int i = 0; i < level; ++i) {
-                out.append(indent_unit);
-            }
-        }
-
-        void append_indented_text(std::string& out, std::string_view text, int level, std::string_view indent_unit) {
-            const int safe_level = std::max(0, level);
-            if (text.find('\n') != std::string_view::npos) {
-                std::size_t pos = 0;
-                while (pos <= text.size()) {
-                    const std::size_t next_nl = text.find('\n', pos);
-                    const std::string_view slice = (next_nl == std::string_view::npos)
-                        ? text.substr(pos)
-                        : text.substr(pos, next_nl - pos);
-
-                    append_indent(out, safe_level, indent_unit);
-                    out.append(detail::lstrip_view(slice));
-                    out.push_back('\n');
-
-                    if (next_nl == std::string_view::npos) {
-                        break;
-                    }
-                    pos = next_nl + 1;
-                }
-                return;
-            }
-
-            append_indent(out, safe_level, indent_unit);
-            out.append(text);
-            out.push_back('\n');
-        }
-
-        [[nodiscard]] std::string format_single_comment(std::string_view raw, bool normalize_comments) {
-            if (!normalize_comments || raw.empty()) {
-                return std::string{ raw };
-            }
-
-            const std::string_view trimmed = detail::trim_view(raw);
-            if (trimmed.empty()) {
-                return {};
-            }
-
-            std::string_view body;
-            if (trimmed.starts_with("//")) {
-                body = detail::lstrip_view(trimmed.substr(2));
-            }
-            else if (trimmed.starts_with(';')) {
-                body = detail::lstrip_view(trimmed.substr(1));
-            }
-            else {
-                return std::string{ trimmed };
-            }
-
-            if (body.empty()) {
-                return ";";
-            }
-
-            std::string out;
-            out.reserve(2 + body.size());
-            out.append("; ");
-            out.append(body);
-            return out;
-        }
-
-        [[nodiscard]] std::string format_comment_block(std::string_view raw, bool normalize_comments) {
-            if (!normalize_comments || raw.empty()) {
-                return std::string{ raw };
-            }
-            if (raw.find('\n') == std::string_view::npos) {
-                return format_single_comment(raw, true);
-            }
-
-            std::string result;
-            result.reserve(raw.size() + 8);
-            std::size_t pos = 0;
-            while (pos <= raw.size()) {
-                const std::size_t next_nl = raw.find('\n', pos);
-                const std::string_view line = (next_nl == std::string_view::npos)
-                    ? raw.substr(pos)
-                    : raw.substr(pos, next_nl - pos);
-
-                if (pos > 0) {
-                    result.push_back('\n');
-                }
-                result.append(format_single_comment(line, true));
-
-                if (next_nl == std::string_view::npos) {
-                    break;
-                }
-                pos = next_nl + 1;
-            }
-            return result;
-        }
+        using lotm::core::append_indent;
+        using lotm::core::append_indented_text;
+        using lotm::core::collapse_triple_newlines;
+        using lotm::core::format_comment_block;
+        using lotm::core::format_single_comment;
 
         [[nodiscard]] std::string format_statement_text(std::string_view text, bool normalize_equals) {
             if (!normalize_equals || text.empty()) {
@@ -162,36 +74,90 @@ namespace lotm::ini {
             return detail::collapse_whitespace(part);
         }
 
-        [[nodiscard]] std::string select_effective_class(const ConstructLevel& node, const FormatOptions& options) {
-            if (!options.enforce_equals) {
-                return node._class;
+        [[nodiscard]] std::string format_header_arg(std::string_view arg, bool normalize_spacing) {
+            if (!normalize_spacing || arg.empty()) {
+                return std::string{ arg };
             }
-            if (!node.canonical_class.empty()) {
-                return node.canonical_class;
+            const std::string_view trimmed = detail::trim_view(arg);
+            if (trimmed.empty()) {
+                return {};
             }
-            if (node.missing_equals && !node._class.empty() && !node._class.ends_with('=')) {
-                return node._class + " =";
-            }
-            return node._class;
-        }
-
-        [[nodiscard]] std::string collapse_triple_newlines(std::string_view input) {
             std::string out;
-            out.reserve(input.size());
-            std::size_t consecutive_nl = 0;
-            for (const char c : input) {
-                if (c == '\n') {
-                    ++consecutive_nl;
-                    if (consecutive_nl <= 2) {
+            out.reserve(trimmed.size());
+            bool in_quotes = false;
+            bool in_space = false;
+            for (std::size_t i = 0; i < trimmed.size(); ++i) {
+                const char c = trimmed[i];
+                if (in_quotes) {
+                    if (c == '\\' && (i + 1) < trimmed.size() && trimmed[i + 1] == '"') {
                         out.push_back(c);
+                        out.push_back(trimmed[i + 1]);
+                        ++i;
+                        continue;
+                    }
+                    if (c == '"') {
+                        in_quotes = false;
+                    }
+                    out.push_back(c);
+                }
+                else if (detail::is_lex_space(c)) {
+                    if (!in_space && !out.empty()) {
+                        out.push_back(' ');
+                        in_space = true;
                     }
                 }
                 else {
-                    consecutive_nl = 0;
+                    if (c == '"') {
+                        in_quotes = true;
+                    }
+                    in_space = false;
                     out.push_back(c);
                 }
             }
             return out;
+        }
+
+        [[nodiscard]] std::string format_construct_header(
+            const ConstructLevel& node,
+            const IniFormatOptions& options
+        ) {
+            const bool emit_equals = options.enforce_equals
+                ? (!node.property.empty() || (node.expects_equals && !node.args.empty()))
+                : node.has_equals;
+
+            std::string header;
+            if (!node.property.empty()) {
+                const std::string prop_part = format_header_part(node.property, options.normalize_header_spacing);
+                const std::string delim_part = format_header_part(node.delimiter, options.normalize_header_spacing);
+                header.append(prop_part);
+                if (!delim_part.empty()) {
+                    header.append(emit_equals ? " = " : " ");
+                    header.append(delim_part);
+                }
+                else if (emit_equals) {
+                    header.append(" =");
+                }
+            }
+            else {
+                const std::string delim_part = format_header_part(node.delimiter, options.normalize_header_spacing);
+                if (!delim_part.empty()) {
+                    header.append(delim_part);
+                    if (emit_equals) {
+                        header.append(" =");
+                    }
+                }
+            }
+
+            for (const std::string& arg : node.args) {
+                const std::string arg_part = format_header_arg(arg, options.normalize_header_spacing);
+                if (!arg_part.empty()) {
+                    if (!header.empty()) {
+                        header.push_back(' ');
+                    }
+                    header.append(arg_part);
+                }
+            }
+            return header;
         }
 
     } // namespace
@@ -199,11 +165,10 @@ namespace lotm::ini {
     std::string serialize_iterative(
         std::span<const SerializableNodeRef> items,
         int start_level,
-        std::string_view file_type,
-        const FormatOptions& options
+        [[maybe_unused]] std::string_view file_type,
+        const IniFormatOptions& options
     ) {
         std::string output;
-        const std::string_view sep = detail::ends_with_ci(file_type, ".str") ? ":" : " ";
         const std::string_view indent_unit = options.indent;
 
         std::vector<SerializationFrame> stack;
@@ -234,19 +199,6 @@ namespace lotm::ini {
                             output.push_back('\n');
                         }
                     }
-                    else if constexpr (std::is_same_v<NodeT, StrEntry>) {
-                        if (!node_ptr->end_token.empty()) {
-                            const std::string end_tok = (options.normalize_end_tokens && is_ini_end(node_ptr->end_token))
-                                ? std::string{ DEFAULT_END }
-                            : node_ptr->end_token;
-                            const std::string end_cmt = format_single_comment(
-                                node_ptr->end_comment, options.normalize_comments
-                            );
-                            const std::string end_line = detail::combine_text_and_comment(end_tok, end_cmt);
-                            output.append(end_line);
-                            output.push_back('\n');
-                        }
-                    }
                     }, frame.node);
                 continue;
             }
@@ -262,24 +214,7 @@ namespace lotm::ini {
                         append_indented_text(output, lead_cmt, frame.level, indent_unit);
                     }
 
-                    const std::string raw_cls = select_effective_class(*node_ptr, options);
-                    const std::string cls_part = format_header_part(raw_cls, options.normalize_header_spacing);
-                    const std::string name_part = format_header_part(node_ptr->name, options.normalize_header_spacing);
-                    const std::string id_part = format_header_part(node_ptr->identifier, options.normalize_header_spacing);
-
-                    std::string header_joined;
-                    for (const std::string_view part : {
-                        std::string_view{ cls_part },
-                            std::string_view{ name_part },
-                            std::string_view{ id_part }
-                    }) {
-                        if (!part.empty()) {
-                            if (!header_joined.empty()) {
-                                header_joined.append(sep);
-                            }
-                            header_joined.append(part);
-                        }
-                    }
+                    const std::string header_joined = format_construct_header(*node_ptr, options);
 
                     if (!header_joined.empty()) {
                         const std::string hdr_cmt = format_single_comment(
@@ -347,35 +282,6 @@ namespace lotm::ini {
                         output.push_back('\n');
                     }
                 }
-                else if constexpr (std::is_same_v<NodeT, StrEntry>) {
-                    if (!node_ptr->comment.empty()) {
-                        const std::string lead_cmt = format_comment_block(
-                            node_ptr->comment, options.normalize_comments
-                        );
-                        append_indented_text(output, lead_cmt, 0, indent_unit);
-                    }
-
-                    const std::string cat_part = format_header_part(
-                        node_ptr->category, options.normalize_header_spacing
-                    );
-                    const std::string id_part = format_header_part(
-                        node_ptr->identifier, options.normalize_header_spacing
-                    );
-                    const std::string header = !id_part.empty()
-                        ? (cat_part + ":" + id_part)
-                        : cat_part;
-                    const std::string hdr_cmt = format_single_comment(
-                        node_ptr->header_comment, options.normalize_comments
-                    );
-                    const std::string header_line = detail::combine_text_and_comment(header, hdr_cmt);
-                    output.append(header_line);
-                    output.push_back('\n');
-
-                    stack.push_back(SerializationFrame{ node_ptr, frame.level, true });
-                    for (auto it = node_ptr->items.rbegin(); it != node_ptr->items.rend(); ++it) {
-                        stack.push_back(SerializationFrame{ to_serializable_ref(*it), 1, false });
-                    }
-                }
                 else if constexpr (std::is_same_v<NodeT, StatementNode>) {
                     const std::string stmt_text = format_statement_text(
                         node_ptr->text, options.normalize_statement_equals
@@ -434,7 +340,7 @@ namespace lotm::ini {
     std::string ScriptNode::print(
         int level,
         std::string_view file_type,
-        const FormatOptions& options
+        const IniFormatOptions& options
     ) const {
         const SerializableNodeRef ref{ this };
         return serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, level, file_type, options);
@@ -443,31 +349,13 @@ namespace lotm::ini {
     std::string ConstructLevel::print(
         int level,
         std::string_view file_type,
-        const FormatOptions& options
+        const IniFormatOptions& options
     ) const {
         const SerializableNodeRef ref{ this };
         return serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, level, file_type, options);
     }
 
-    std::string StrEntry::print(const FormatOptions& options) const {
-        const SerializableNodeRef ref{ this };
-        return serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, 0, ".str", options);
-    }
-
-    std::string StrDocument::print(const FormatOptions& options) const {
-        std::string output;
-        for (const auto& entry : entries) {
-            const SerializableNodeRef ref = to_serializable_ref(entry);
-            output.append(serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, 0, ".str", options));
-            output.push_back('\n');
-        }
-        if (options.coalesce_blank_lines) {
-            return collapse_triple_newlines(output);
-        }
-        return output;
-    }
-
-    std::string ConstructFile::print(const FormatOptions& options) const {
+    std::string ConstructFile::print(const IniFormatOptions& options) const {
         std::string output;
 
         const std::string_view file_type = name.size() >= 4

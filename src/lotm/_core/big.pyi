@@ -10,11 +10,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import os
 from collections.abc import Buffer, Callable, Sequence
 from pathlib import Path
-from typing import Self, overload
+from typing import Self, TypeAlias, overload
 
 class BigArchiveError(RuntimeError): ...
 class BigFormatError(BigArchiveError): ...
 class BigSecurityError(BigArchiveError): ...
+class BigEntryNotFoundError(BigArchiveError, KeyError): ...
+class BigCancelledError(BigArchiveError): ...
+
+FilterPattern: TypeAlias = str | Sequence[str] | None
+PackSourceDescriptor: TypeAlias = (
+    tuple[str, Buffer] | tuple[str, str | os.PathLike[str], int, int]
+)
 
 class ProgressReport:
     @property
@@ -70,7 +77,9 @@ class BigArchive:
         self, exc_type: object = None, exc_val: object = None, exc_tb: object = None
     ) -> None: ...
     def resolve(self, entry_name: str) -> BigEntry: ...
-    def read_entry(self, entry: str | BigEntry) -> bytes: ...
+    def read_entry(
+        self, entry: str | BigEntry, max_bytes: int | None = None
+    ) -> bytes: ...
     def stream_entry(
         self,
         entry: str | BigEntry,
@@ -79,17 +88,17 @@ class BigArchive:
     def find_overwrites(
         self,
         output_dir: str | os.PathLike[str],
-        filter_pattern: str = "",
+        filter_pattern: FilterPattern = "",
     ) -> list[BigOverwriteEntry]: ...
     def extract_all(
         self,
         output_dir: str | os.PathLike[str],
         progress_callback: Callable[[ProgressReport], bool | None] | None = None,
-        filter_pattern: str = "",
+        filter_pattern: FilterPattern = "",
         create_directories: bool = True,
         safe_mode: bool = False,
     ) -> None: ...
-    def get_entries(self, filter_pattern: str = "") -> list[BigEntry]: ...
+    def get_entries(self, filter_pattern: FilterPattern = "") -> list[BigEntry]: ...
 
 class BigPacker:
     @staticmethod
@@ -99,10 +108,33 @@ class BigPacker:
         progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> None: ...
     @staticmethod
+    def pack_from_sources(
+        sources: Sequence[PackSourceDescriptor],
+        output_file: str | os.PathLike[str],
+        progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+    ) -> None: ...
+    @staticmethod
     def pack_to_memory(
         source: str | os.PathLike[str] | Sequence[tuple[str, Buffer]],
         progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> bytes: ...
+
+class BigDiffModifiedEntry:
+    @property
+    def base_entry(self) -> BigEntry: ...
+    @property
+    def target_entry(self) -> BigEntry: ...
+    @property
+    def size_delta(self) -> int: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def offset(self) -> int: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __lt__(self, other: BigDiffModifiedEntry) -> bool: ...
+    def __hash__(self) -> int: ...
 
 class BigDiffResult:
     @property
@@ -110,7 +142,7 @@ class BigDiffResult:
     @property
     def removed(self) -> list[BigEntry]: ...
     @property
-    def modified(self) -> list[BigEntry]: ...
+    def modified(self) -> list[BigDiffModifiedEntry]: ...
     @property
     def unchanged(self) -> list[BigEntry]: ...
     @property
@@ -120,21 +152,25 @@ class BigDiff:
     @overload
     @staticmethod
     def compare(
-        base: BigArchive, target: BigArchive, filter_pattern: str = ""
+        base: BigArchive | BigOverlay,
+        target: BigArchive | BigOverlay,
+        filter_pattern: FilterPattern = "",
+        progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> BigDiffResult: ...
     @overload
     @staticmethod
     def compare(
         base: str | os.PathLike[str],
         target: str | os.PathLike[str],
-        filter_pattern: str = "",
+        filter_pattern: FilterPattern = "",
+        progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> BigDiffResult: ...
     @overload
     @staticmethod
     def create_patch_to_memory(
-        base: BigArchive,
-        target: BigArchive,
-        filter_pattern: str = "",
+        base: BigArchive | BigOverlay,
+        target: BigArchive | BigOverlay,
+        filter_pattern: FilterPattern = "",
         progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> bytes: ...
     @overload
@@ -142,16 +178,16 @@ class BigDiff:
     def create_patch_to_memory(
         base: str | os.PathLike[str],
         target: str | os.PathLike[str],
-        filter_pattern: str = "",
+        filter_pattern: FilterPattern = "",
         progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> bytes: ...
     @overload
     @staticmethod
     def create_patch(
-        base: BigArchive,
-        target: BigArchive,
+        base: BigArchive | BigOverlay,
+        target: BigArchive | BigOverlay,
         output_file: str | os.PathLike[str],
-        filter_pattern: str = "",
+        filter_pattern: FilterPattern = "",
         progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> None: ...
     @overload
@@ -160,7 +196,7 @@ class BigDiff:
         base: str | os.PathLike[str],
         target: str | os.PathLike[str],
         output_file: str | os.PathLike[str],
-        filter_pattern: str = "",
+        filter_pattern: FilterPattern = "",
         progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     ) -> None: ...
 
@@ -199,9 +235,25 @@ class BigOverlay:
     def mount(self, archive_path: str | os.PathLike[str]) -> None: ...
     @property
     def mounted_archives(self) -> list[Path]: ...
-    def get_entries(self, filter_pattern: str = "") -> list[BigOverlayEntry]: ...
+    def get_entries(
+        self, filter_pattern: FilterPattern = ""
+    ) -> list[BigOverlayEntry]: ...
     def resolve(self, entry_name: str) -> BigOverlayEntry: ...
-    def read_entry(self, entry_name: str) -> bytes: ...
+    def resolve_all(self, entry_name: str) -> list[BigOverlayEntry]: ...
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        filter_pattern: FilterPattern = "",
+    ) -> list[BigOverwriteEntry]: ...
+    def extract_all(
+        self,
+        output_dir: str | os.PathLike[str],
+        progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+        filter_pattern: FilterPattern = "",
+        create_directories: bool = True,
+        safe_mode: bool = False,
+    ) -> None: ...
+    def read_entry(self, entry_name: str, max_bytes: int | None = None) -> bytes: ...
     def stream_entry(
         self, entry_name: str, chunk_callback: Callable[[memoryview], bool | None]
     ) -> None: ...

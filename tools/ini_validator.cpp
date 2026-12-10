@@ -1,6 +1,6 @@
 /**
  * @file tools/ini_validator.cpp
- * @brief Standalone CLI verification tool to batch-test lotm::ini on real SAGE datasets.
+ * @brief Standalone CLI verification and throughput benchmark tool for lotm::ini on SAGE datasets.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -12,11 +12,14 @@
 #include <core/string_utils.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -26,22 +29,47 @@
 
 namespace fs = std::filesystem;
 
-static bool is_config_file(const fs::path& path) {
-    const std::string ext = lotm::core::to_utf8(path.extension());
-    return lotm::core::iequals_ascii(ext, ".ini") ||
-        lotm::core::iequals_ascii(ext, ".inc") ||
-        lotm::core::iequals_ascii(ext, ".str");
-}
+namespace {
+
+    bool is_config_file(const fs::path& path) {
+        const std::string ext = lotm::core::to_utf8(path.extension());
+        return lotm::core::iequals_ascii(ext, ".ini") ||
+            lotm::core::iequals_ascii(ext, ".inc");
+    }
+
+    void print_usage() {
+        std::cerr << "Usage: lotm_ini_validator <path-to-ini-folder-or-file> "
+            "[--strict] [--check-roundtrip] [--canonical] [--iterations <N>] [-o <output-file>]\n";
+    }
+
+    bool parse_positive_size(std::string_view text, std::size_t& out_value) noexcept {
+        if (text.empty()) {
+            return false;
+        }
+        std::size_t parsed = 0;
+        const char* begin = text.data();
+        const char* end = text.data() + text.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, parsed);
+        if (ec != std::errc{} || ptr != end || parsed < 1) {
+            return false;
+        }
+        out_value = parsed;
+        return true;
+    }
+
+} // namespace
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        std::cerr << "Usage: lotm_ini_validator <path-to-ini-folder-or-file> [--strict] [--check-roundtrip] [-o <output-file>]\n";
+        print_usage();
         return EXIT_FAILURE;
     }
 
     const fs::path target = lotm::core::utf8_to_path(argv[1]);
     bool strict = false;
     bool check_roundtrip = false;
+    bool canonical = false;
+    std::size_t iterations = 1;
     fs::path output_path;
 
     for (int i = 2; i < argc; ++i) {
@@ -52,8 +80,32 @@ int main(int argc, char* argv[]) {
         else if (arg == "--check-roundtrip") {
             check_roundtrip = true;
         }
-        else if ((arg == "-o" || arg == "--output") && (i + 1 < argc)) {
+        else if (arg == "--canonical") {
+            canonical = true;
+        }
+        else if (arg == "--iterations") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --iterations requires a positive integer argument.\n";
+                print_usage();
+                return EXIT_FAILURE;
+            }
+            if (!parse_positive_size(argv[++i], iterations)) {
+                std::cerr << "Error: --iterations must be an integer >= 1 (got '" << argv[i] << "').\n";
+                return EXIT_FAILURE;
+            }
+        }
+        else if (arg == "-o" || arg == "--output") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: " << arg << " requires an output file path.\n";
+                print_usage();
+                return EXIT_FAILURE;
+            }
             output_path = lotm::core::utf8_to_path(argv[++i]);
+        }
+        else {
+            std::cerr << "Error: Unknown argument: " << arg << '\n';
+            print_usage();
+            return EXIT_FAILURE;
         }
     }
 
@@ -81,78 +133,144 @@ int main(int argc, char* argv[]) {
 
     std::ranges::sort(files);
 
-    std::cout << "Testing lotm::ini against " << files.size() << " files...\n";
+    std::vector<std::uintmax_t> file_sizes;
+    file_sizes.reserve(files.size());
+    for (const auto& file_path : files) {
+        std::error_code sz_ec;
+        const auto fsize = fs::file_size(file_path, sz_ec);
+        file_sizes.push_back(sz_ec ? 0 : fsize);
+    }
 
-    std::size_t passed = 0;
+    if (!output_path.empty() && files.size() != 1) {
+        std::cerr << "Warning: -o/--output only writes when validating a single file (found "
+            << files.size() << " files); ignoring output path.\n";
+    }
+
+    const lotm::ini::IniFormatOptions format_opts = canonical
+        ? lotm::ini::IniFormatOptions::canonical()
+        : lotm::ini::IniFormatOptions{};
+
+    std::cout << "Testing lotm::ini against " << files.size() << " files"
+        << (iterations > 1 ? " (" + std::to_string(iterations) + " iterations)" : "")
+        << (canonical ? " [canonical]" : "")
+        << "...\n";
+
+    std::size_t clean_passes = 0;
     std::size_t failed = 0;
     std::size_t roundtrip_mismatches = 0;
     std::vector<std::pair<std::string, std::vector<std::string>>> files_with_errors;
 
-    const auto start_time = std::chrono::steady_clock::now();
+    std::chrono::nanoseconds total_parse_ns{ 0 };
+    std::chrono::nanoseconds total_serialize_ns{ 0 };
+    std::size_t total_parsed_files = 0;
+    std::uintmax_t total_parsed_bytes = 0;
+    std::uintmax_t total_serialized_bytes = 0;
 
-    for (const auto& file_path : files) {
-        const std::string path_str = lotm::core::to_utf8(file_path);
-        try {
-            lotm::ini::ConstructFile parsed{ path_str, strict };
+    const auto wall_start = std::chrono::steady_clock::now();
 
-            if (!parsed.errors.empty()) {
-                files_with_errors.emplace_back(path_str, parsed.errors);
-                std::cerr << "[PARSE WARNING/ERROR] " << path_str << ":\n";
-                for (const auto& err : parsed.errors) {
-                    std::cerr << "  - " << err << '\n';
+    for (std::size_t iter = 0; iter < iterations; ++iter) {
+        const bool record_diagnostics = (iter == 0);
+
+        for (std::size_t file_idx = 0; file_idx < files.size(); ++file_idx) {
+            const auto& file_path = files[file_idx];
+            const std::string path_str = lotm::core::to_utf8(file_path);
+            try {
+                const auto parse_begin = std::chrono::steady_clock::now();
+                lotm::ini::ConstructFile parsed{ path_str, strict };
+                const auto parse_end = std::chrono::steady_clock::now();
+                total_parse_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(parse_end - parse_begin);
+                ++total_parsed_files;
+                total_parsed_bytes += file_sizes[file_idx];
+
+                const bool has_errors = !parsed.errors.empty();
+                if (has_errors) {
+                    if (record_diagnostics) {
+                        files_with_errors.emplace_back(path_str, parsed.errors);
+                        std::cerr << "[PARSE ERROR] " << path_str << ":\n";
+                        for (const auto& err : parsed.errors) {
+                            std::cerr << "  - " << err << '\n';
+                        }
+                        if (strict) {
+                            ++failed;
+                        }
+                    }
+                    if (strict) {
+                        continue;
+                    }
                 }
-                if (strict) {
+
+                const auto ser_begin = std::chrono::steady_clock::now();
+                const std::string serialized = parsed.print(format_opts);
+                const auto ser_end = std::chrono::steady_clock::now();
+                total_serialize_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(ser_end - ser_begin);
+                total_serialized_bytes += serialized.size();
+
+                if (record_diagnostics && !output_path.empty() && files.size() == 1) {
+                    std::ofstream out_file(output_path, std::ios::binary);
+                    if (!out_file.is_open()) {
+                        std::cerr << "Error: Failed to open output file: " << lotm::core::to_utf8(output_path) << '\n';
+                        return EXIT_FAILURE;
+                    }
+                    out_file.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
+                    out_file.flush();
+                    if (!out_file) {
+                        std::cerr << "Error: Failed to write output file: " << lotm::core::to_utf8(output_path) << '\n';
+                        return EXIT_FAILURE;
+                    }
+                }
+
+                if (record_diagnostics && check_roundtrip) {
+                    lotm::ini::ConstructFile reparsed{ path_str, strict, serialized };
+                    const std::string second_print = reparsed.print(format_opts);
+
+                    if (serialized != second_print) {
+                        std::cerr << "[ROUNDTRIP FAILED] " << path_str << " (output mutated on second pass)\n";
+                        ++roundtrip_mismatches;
+                        ++failed;
+                        continue;
+                    }
+                }
+
+                if (record_diagnostics && !has_errors) {
+                    ++clean_passes;
+                }
+            }
+            catch (const std::exception& ex) {
+                if (record_diagnostics) {
+                    std::cerr << "[EXCEPTION] " << path_str << ": " << ex.what() << '\n';
                     ++failed;
-                    continue;
                 }
             }
-
-            const std::string serialized = parsed.print();
-
-            if (!output_path.empty() && files.size() == 1) {
-                std::ofstream out_file(output_path, std::ios::binary);
-                if (!out_file.is_open()) {
-                    std::cerr << "Error: Failed to open output file: " << lotm::core::to_utf8(output_path) << '\n';
-                    return EXIT_FAILURE;
-                }
-                out_file << serialized;
-            }
-
-            if (check_roundtrip) {
-                lotm::ini::ConstructFile reparsed{ path_str, strict, serialized };
-                const std::string second_print = reparsed.print();
-
-                if (serialized != second_print) {
-                    std::cerr << "[ROUNDTRIP FAILED] " << path_str << " (output mutated on second pass)\n";
-                    ++roundtrip_mismatches;
-                    ++failed;
-                    continue;
-                }
-            }
-
-            ++passed;
-        }
-        catch (const std::exception& ex) {
-            std::cerr << "[EXCEPTION] " << path_str << ": " << ex.what() << '\n';
-            ++failed;
         }
     }
 
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start_time
-    ).count();
+    const auto wall_end = std::chrono::steady_clock::now();
+    const double wall_ms = std::chrono::duration<double, std::milli>(wall_end - wall_start).count();
+    const double parse_ms = std::chrono::duration<double, std::milli>(total_parse_ns).count();
+    const double serialize_ms = std::chrono::duration<double, std::milli>(total_serialize_ns).count();
 
-    const std::size_t clean_passes = (passed >= files_with_errors.size())
-        ? (passed - files_with_errors.size())
-        : 0;
+    const double parsed_mib = static_cast<double>(total_parsed_bytes) / (1024.0 * 1024.0);
+    const double serialized_mib = static_cast<double>(total_serialized_bytes) / (1024.0 * 1024.0);
+    const double parse_sec = parse_ms / 1000.0;
+    const double serialize_sec = serialize_ms / 1000.0;
+    const double parse_mib_s = (parse_sec > 0.0) ? (parsed_mib / parse_sec) : 0.0;
+    const double parse_files_s = (parse_sec > 0.0) ? (static_cast<double>(total_parsed_files) / parse_sec) : 0.0;
+    const double serialize_mib_s = (serialize_sec > 0.0) ? (serialized_mib / serialize_sec) : 0.0;
 
-    std::cout << "\n================ VALIDATION REPORT ================\n"
+    std::cout << std::fixed << std::setprecision(2)
+        << "\n================ VALIDATION REPORT ================\n"
         << "Scanned Files:        " << files.size() << '\n'
+        << "Iterations:           " << iterations << '\n'
         << "Passed (Clean):       " << clean_passes << '\n'
-        << "Files with Warnings:  " << files_with_errors.size() << '\n'
+        << "Files with Errors:    " << files_with_errors.size() << '\n'
         << "Failed:               " << failed << '\n'
         << "Roundtrip Mismatches: " << roundtrip_mismatches << '\n'
-        << "Elapsed Time:         " << elapsed << " ms\n";
+        << "Total Data (MiB):     " << parsed_mib << '\n'
+        << "Parse Time (ms):      " << parse_ms
+        << " (" << parse_mib_s << " MiB/s, " << parse_files_s << " files/s)\n"
+        << "Serialize Time (ms):  " << serialize_ms
+        << " (" << serialize_mib_s << " MiB/s)\n"
+        << "Total Wall Time (ms): " << wall_ms << '\n';
 
     if (!files_with_errors.empty()) {
         std::cout << "\nFiles with delimiter or structural errors:\n";

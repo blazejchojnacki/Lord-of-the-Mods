@@ -9,308 +9,46 @@
 
 #pragma once
 
+#include "ini/exceptions.hpp"
+#include "ini/schema_rules.hpp"
+
+#include <core/exceptions.hpp>
+#include <core/sage_limits.hpp>
+#include <core/stable_vector.hpp>
 #include <core/string_utils.hpp>
+#include <core/text_utils.hpp>
 
 #include <algorithm>
-#include <array>
-#include <compare>
 #include <cstddef>
 #include <initializer_list>
-#include <iterator>
-#include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace lotm::ini {
 
-    /**
-     * @brief Domain-specific exception thrown on structural INI/INC/STR parsing or security violations.
-     */
-    class IniParseError : public std::runtime_error {
-    public:
-        using std::runtime_error::runtime_error;
-    };
-
-    /**
-     * @brief Heap-stable sequence container that preserves element memory addresses across
-     *        reallocations, insertions, and in-place replacements.
-     */
-    template <typename T>
-    class StableVector {
-    public:
-        using value_type = T;
-        using size_type = std::size_t;
-        using difference_type = std::ptrdiff_t;
-        using reference = T&;
-        using const_reference = const T&;
-        using pointer = T*;
-        using const_pointer = const T*;
-
-        template <bool IsConst>
-        class Iterator {
-        public:
-            using VecIter = std::conditional_t<
-                IsConst,
-                typename std::vector<std::unique_ptr<T>>::const_iterator,
-                typename std::vector<std::unique_ptr<T>>::iterator
-            >;
-            using iterator_category = std::random_access_iterator_tag;
-            using iterator_concept = std::random_access_iterator_tag;
-            using value_type = T;
-            using difference_type = std::ptrdiff_t;
-            using pointer = std::conditional_t<IsConst, const T*, T*>;
-            using reference = std::conditional_t<IsConst, const T&, T&>;
-
-            Iterator() noexcept = default;
-            explicit Iterator(VecIter it) noexcept : it_(it) {}
-
-            template <bool WasConst, typename = std::enable_if_t<IsConst && !WasConst>>
-            Iterator(const Iterator<WasConst>& other) noexcept : it_(other.base()) {}
-
-            [[nodiscard]] VecIter base() const noexcept { return it_; }
-
-            [[nodiscard]] reference operator*() const noexcept { return **it_; }
-            [[nodiscard]] pointer operator->() const noexcept { return it_->get(); }
-            [[nodiscard]] reference operator[](difference_type n) const noexcept { return *it_[n]; }
-
-            Iterator& operator++() noexcept { ++it_; return *this; }
-            Iterator operator++(int) noexcept { Iterator tmp = *this; ++it_; return tmp; }
-            Iterator& operator--() noexcept { --it_; return *this; }
-            Iterator operator--(int) noexcept { Iterator tmp = *this; --it_; return tmp; }
-
-            Iterator& operator+=(difference_type n) noexcept { it_ += n; return *this; }
-            Iterator& operator-=(difference_type n) noexcept { it_ -= n; return *this; }
-
-            [[nodiscard]] friend Iterator operator+(Iterator it, difference_type n) noexcept { return Iterator(it.it_ + n); }
-            [[nodiscard]] friend Iterator operator+(difference_type n, Iterator it) noexcept { return Iterator(it.it_ + n); }
-            [[nodiscard]] friend Iterator operator-(Iterator it, difference_type n) noexcept { return Iterator(it.it_ - n); }
-            [[nodiscard]] friend difference_type operator-(const Iterator& a, const Iterator& b) noexcept { return a.it_ - b.it_; }
-
-            [[nodiscard]] friend bool operator==(const Iterator& a, const Iterator& b) noexcept { return a.it_ == b.it_; }
-            [[nodiscard]] friend auto operator<=>(const Iterator& a, const Iterator& b) noexcept { return a.it_ <=> b.it_; }
-
-        private:
-            VecIter it_{};
-        };
-
-        using iterator = Iterator<false>;
-        using const_iterator = Iterator<true>;
-        using reverse_iterator = std::reverse_iterator<iterator>;
-        using const_reverse_iterator = std::reverse_iterator<const_iterator>;
-
-        StableVector() = default;
-        ~StableVector() = default;
-
-        StableVector(std::initializer_list<T> init) {
-            elements_.reserve(init.size());
-            for (const auto& item : init) {
-                elements_.push_back(std::make_unique<T>(item));
-            }
-        }
-
-        StableVector(std::vector<T> vec) {
-            elements_.reserve(vec.size());
-            for (auto& item : vec) {
-                elements_.push_back(std::make_unique<T>(std::move(item)));
-            }
-        }
-
-        StableVector(const StableVector& other) {
-            elements_.reserve(other.elements_.size());
-            for (const auto& ptr : other.elements_) {
-                elements_.push_back(std::make_unique<T>(*ptr));
-            }
-        }
-
-        StableVector& operator=(const StableVector& other) {
-            if (this != &other) {
-                retire_active();
-                elements_.reserve(other.elements_.size());
-                for (const auto& ptr : other.elements_) {
-                    elements_.push_back(std::make_unique<T>(*ptr));
-                }
-            }
-            return *this;
-        }
-
-        StableVector(StableVector&& other) noexcept = default;
-
-        StableVector& operator=(StableVector&& other) noexcept {
-            if (this != &other) {
-                retire_active();
-                for (auto& ptr : other.retired_) {
-                    if (ptr) {
-                        retired_.push_back(std::move(ptr));
-                    }
-                }
-                other.retired_.clear();
-                elements_ = std::move(other.elements_);
-            }
-            return *this;
-        }
-
-        [[nodiscard]] size_type size() const noexcept { return elements_.size(); }
-        [[nodiscard]] bool empty() const noexcept { return elements_.empty(); }
-        void reserve(size_type n) { elements_.reserve(n); }
-
-        void clear() {
-            retire_active();
-        }
-
-        void push_back(const T& value) {
-            elements_.push_back(std::make_unique<T>(value));
-        }
-
-        void push_back(T&& value) {
-            elements_.push_back(std::make_unique<T>(std::move(value)));
-        }
-
-        template <typename... Args>
-        reference emplace_back(Args&&... args) {
-            return *elements_.emplace_back(std::make_unique<T>(std::forward<Args>(args)...));
-        }
-
-        void replace_at(size_type index, T value) {
-            if (elements_[index]) {
-                retired_.push_back(std::move(elements_[index]));
-            }
-            elements_[index] = std::make_unique<T>(std::move(value));
-        }
-
-        void erase_at(size_type index) {
-            if (elements_[index]) {
-                retired_.push_back(std::move(elements_[index]));
-            }
-            elements_.erase(elements_.begin() + static_cast<difference_type>(index));
-        }
-
-        void assign_from(std::vector<T> vec) {
-            retire_active();
-            elements_.reserve(vec.size());
-            for (auto& item : vec) {
-                elements_.push_back(std::make_unique<T>(std::move(item)));
-            }
-        }
-
-        [[nodiscard]] reference operator[](size_type index) noexcept { return *elements_[index]; }
-        [[nodiscard]] const_reference operator[](size_type index) const noexcept { return *elements_[index]; }
-
-        [[nodiscard]] reference front() noexcept { return *elements_.front(); }
-        [[nodiscard]] const_reference front() const noexcept { return *elements_.front(); }
-        [[nodiscard]] reference back() noexcept { return *elements_.back(); }
-        [[nodiscard]] const_reference back() const noexcept { return *elements_.back(); }
-
-        [[nodiscard]] iterator begin() noexcept { return iterator(elements_.begin()); }
-        [[nodiscard]] iterator end() noexcept { return iterator(elements_.end()); }
-        [[nodiscard]] const_iterator begin() const noexcept { return const_iterator(elements_.begin()); }
-        [[nodiscard]] const_iterator end() const noexcept { return const_iterator(elements_.end()); }
-        [[nodiscard]] const_iterator cbegin() const noexcept { return const_iterator(elements_.cbegin()); }
-        [[nodiscard]] const_iterator cend() const noexcept { return const_iterator(elements_.cend()); }
-
-        [[nodiscard]] reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
-        [[nodiscard]] reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
-        [[nodiscard]] const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
-        [[nodiscard]] const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
-        [[nodiscard]] const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(cend()); }
-        [[nodiscard]] const_reverse_iterator crend() const noexcept { return const_reverse_iterator(cbegin()); }
-
-        [[nodiscard]] bool operator==(const StableVector& other) const {
-            if (elements_.size() != other.elements_.size()) {
-                return false;
-            }
-            for (size_type i = 0; i < elements_.size(); ++i) {
-                if (!(*elements_[i] == *other.elements_[i])) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-    private:
-        void retire_active() {
-            retired_.reserve(retired_.size() + elements_.size());
-            for (auto& ptr : elements_) {
-                if (ptr) {
-                    retired_.push_back(std::move(ptr));
-                }
-            }
-            elements_.clear();
-        }
-
-        std::vector<std::unique_ptr<T>> elements_{};
-        std::vector<std::unique_ptr<T>> retired_{};
-    };
-
-    /**
-     * @brief CRTP mixin providing standard sequence operations over an underlying StableVector member.
-     */
-    template <typename Derived, typename ElementT>
-    struct SequenceMixin {
-        using value_type = ElementT;
-        using size_type = std::size_t;
-        using iterator = typename StableVector<ElementT>::iterator;
-        using const_iterator = typename StableVector<ElementT>::const_iterator;
-
-        [[nodiscard]] std::size_t size() const noexcept { return storage().size(); }
-        [[nodiscard]] bool empty() const noexcept { return storage().empty(); }
-
-        void append(ElementT item) { storage().push_back(std::move(item)); }
-
-        [[nodiscard]] ElementT& operator[](std::size_t index) noexcept { return storage()[index]; }
-        [[nodiscard]] const ElementT& operator[](std::size_t index) const noexcept { return storage()[index]; }
-
-        [[nodiscard]] iterator begin() noexcept { return storage().begin(); }
-        [[nodiscard]] iterator end() noexcept { return storage().end(); }
-        [[nodiscard]] const_iterator begin() const noexcept { return storage().begin(); }
-        [[nodiscard]] const_iterator end() const noexcept { return storage().end(); }
-        [[nodiscard]] const_iterator cbegin() const noexcept { return storage().cbegin(); }
-        [[nodiscard]] const_iterator cend() const noexcept { return storage().cend(); }
-
-        [[nodiscard]] constexpr bool operator==(const SequenceMixin&) const noexcept = default;
-
-    private:
-        [[nodiscard]] constexpr StableVector<ElementT>& storage() noexcept {
-            auto& self = static_cast<Derived&>(*this);
-            if constexpr (requires { (self.items); }) {
-                return self.items;
-            }
-            else {
-                return self.entries;
-            }
-        }
-
-        [[nodiscard]] constexpr const StableVector<ElementT>& storage() const noexcept {
-            const auto& self = static_cast<const Derived&>(*this);
-            if constexpr (requires { (self.items); }) {
-                return self.items;
-            }
-            else {
-                return self.entries;
-            }
-        }
-    };
+    using lotm::core::StableVector;
+    using lotm::core::SequenceMixin;
 
     inline constexpr std::string_view LEVEL_INDENT = "    ";
     inline constexpr std::string_view DEFAULT_END = "End";
     inline constexpr std::size_t MAX_INI_DEPTH = 16;
-    inline constexpr std::size_t MAX_INI_FILE_SIZE = 64ULL * 1024ULL * 1024ULL;
+    inline constexpr std::size_t MAX_INI_FILE_SIZE = lotm::core::MAX_TEXT_FILE_SIZE;
 
-    // Legacy 32-bit SAGE Engine string buffer limits for AST builders
-    inline constexpr std::size_t SAGE_MAX_BLOCK_NAME_LEN = 256;
-    inline constexpr std::size_t SAGE_MAX_IDENTIFIER_LEN = 512;
+    using lotm::core::SAGE_MAX_BLOCK_NAME_LEN;
+    using lotm::core::SAGE_MAX_IDENTIFIER_LEN;
 
     /**
-     * @brief Configurable serialization rules for AST printing and formatting.
+     * @brief Configurable serialization rules for INI/INC AST printing and formatting.
      *
      * Default values guarantee 100% lossless roundtrip output matching original tokens.
      */
-    struct FormatOptions {
+    struct IniFormatOptions {
         std::string indent{ LEVEL_INDENT };
         bool enforce_equals{ false };
         bool normalize_end_tokens{ false };
@@ -319,50 +57,200 @@ namespace lotm::ini {
         bool normalize_comments{ false };
         bool coalesce_blank_lines{ false };
 
-        [[nodiscard]] bool operator==(const FormatOptions&) const = default;
+        /**
+         * @brief Returns a preset enabling all INI/INC style normalization rules.
+         */
+        [[nodiscard]] static IniFormatOptions canonical(
+            std::string indent_unit = std::string{ LEVEL_INDENT }
+        ) {
+            return IniFormatOptions{
+                std::move(indent_unit),
+                true,
+                true,
+                true,
+                true,
+                true,
+                true
+            };
+        }
+
+        [[nodiscard]] bool operator==(const IniFormatOptions&) const = default;
     };
 
     /**
-     * @brief Validates string lengths against legacy SAGE engine buffer limits.
-     * @throws IniParseError if bounds are exceeded.
+     * @brief Validates string lengths against legacy SAGE engine buffer limits,
+     *        translating core BoundsError into IniSecurityError.
+     * @throws IniSecurityError if bounds are exceeded.
      */
     inline void validate_sage_bounds(
         std::string_view name,
         std::string_view identifier = "",
         std::string_view class_token = ""
     ) {
-        std::string_view clean_class = class_token;
-        while (!clean_class.empty() && (clean_class.back() == '=' || clean_class.back() == ' ')) {
-            clean_class.remove_suffix(1);
+        try {
+            lotm::core::validate_sage_bounds(name, identifier, class_token);
         }
-        if (clean_class.size() > SAGE_MAX_BLOCK_NAME_LEN) {
-            throw IniParseError("Security abort: Block class length (" + std::to_string(clean_class.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")");
+        catch (const lotm::core::BoundsError& err) {
+            throw IniSecurityError(err.what());
         }
-        if (name.size() > SAGE_MAX_BLOCK_NAME_LEN) {
-            throw IniParseError("Security abort: Block name length (" + std::to_string(name.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")");
+    }
+
+    /**
+     * @brief Checks ConstructLevel header fields against legacy 32-bit SAGE buffer limits without throwing.
+     * @return An error message string if bounds are exceeded, or `std::nullopt` when valid.
+     */
+    [[nodiscard]] inline std::optional<std::string> check_construct_level_bounds_error(
+        std::string_view property,
+        std::string_view delimiter,
+        std::span<const std::string> args
+    ) {
+        if (property.size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block property length (" + std::to_string(property.size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
         }
-        if (identifier.size() > SAGE_MAX_IDENTIFIER_LEN) {
-            throw IniParseError("Security abort: Identifier length (" + std::to_string(identifier.size()) +
-                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")");
+        if (delimiter.size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block delimiter length (" + std::to_string(delimiter.size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
         }
+        if (property.empty() && !args.empty() && args[0].size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block name length (" + std::to_string(args[0].size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
+        }
+
+        std::size_t joined_len = 0;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (args[i].size() > SAGE_MAX_IDENTIFIER_LEN) {
+                return "Security abort: Block argument length (" + std::to_string(args[i].size()) +
+                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")";
+            }
+            if (i > 0) {
+                ++joined_len;
+            }
+            joined_len += args[i].size();
+            if (joined_len > SAGE_MAX_IDENTIFIER_LEN) {
+                return "Security abort: Joined block arguments length (" + std::to_string(joined_len) +
+                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")";
+            }
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Validates ConstructLevel header fields against legacy 32-bit SAGE buffer limits.
+     * @throws IniSecurityError if property, delimiter, or header arguments exceed SAGE limits.
+     */
+    inline void validate_construct_level_bounds(
+        std::string_view property,
+        std::string_view delimiter,
+        std::span<const std::string> args
+    ) {
+        if (const auto err = check_construct_level_bounds_error(property, delimiter, args)) {
+            throw IniSecurityError(*err);
+        }
+    }
+
+    /**
+     * @brief Checks ScriptNode header fields against legacy 32-bit SAGE buffer limits without throwing.
+     * @return An error message string if bounds are exceeded, or `std::nullopt` when valid.
+     */
+    [[nodiscard]] inline std::optional<std::string> check_script_bounds_error(
+        std::string_view name,
+        std::string_view identifier
+    ) {
+        if (name.size() <= SAGE_MAX_BLOCK_NAME_LEN && identifier.size() <= SAGE_MAX_IDENTIFIER_LEN) {
+            return std::nullopt;
+        }
+        try {
+            validate_sage_bounds(name, identifier);
+        }
+        catch (const IniSecurityError& err) {
+            return std::string{ err.what() };
+        }
+        return std::nullopt;
     }
 
     /**
      * @brief Checks case-insensitively whether a token matches the SAGE block closing keyword ("End").
      */
     [[nodiscard]] constexpr bool is_ini_end(std::string_view token) noexcept {
-        return lotm::core::iequals_ascii(token, "end");
+        return lotm::core::is_end_keyword(token);
     }
+
+    namespace detail {
+
+        struct ParsedStatementView {
+            std::string_view key{};
+            std::string_view value{};
+            std::size_t key_start{ 0 };
+            std::size_t key_end{ 0 };
+            std::size_t eq_pos{ std::string_view::npos };
+            std::size_t value_start{ std::string_view::npos };
+        };
+
+        /**
+         * @brief Zero-copy parser splitting a statement line into key, optional '=', and value slices.
+         */
+        [[nodiscard]] constexpr std::optional<ParsedStatementView> parse_statement_key_value(
+            std::string_view text
+        ) noexcept {
+            std::size_t pos = 0;
+            const std::size_t len = text.size();
+            while (pos < len && lotm::core::is_ascii_space(text[pos])) {
+                ++pos;
+            }
+            if (pos >= len) {
+                return std::nullopt;
+            }
+
+            std::size_t k_end = pos;
+            while (k_end < len && !lotm::core::is_ascii_space(text[k_end]) && text[k_end] != '=') {
+                ++k_end;
+            }
+
+            ParsedStatementView parsed;
+            parsed.key = text.substr(pos, k_end - pos);
+            parsed.key_start = pos;
+            parsed.key_end = k_end;
+
+            std::size_t sep_pos = k_end;
+            while (sep_pos < len && lotm::core::is_ascii_space(text[sep_pos])) {
+                ++sep_pos;
+            }
+
+            if (sep_pos < len && text[sep_pos] == '=') {
+                parsed.eq_pos = sep_pos;
+                std::size_t v_start = sep_pos + 1;
+                while (v_start < len && lotm::core::is_ascii_space(text[v_start])) {
+                    ++v_start;
+                }
+                parsed.value_start = v_start;
+                parsed.value = lotm::core::rstrip_view(text.substr(v_start));
+            }
+            else if (sep_pos < len) {
+                parsed.value_start = sep_pos;
+                parsed.value = lotm::core::rstrip_view(text.substr(sep_pos));
+            }
+            else {
+                parsed.value_start = len;
+                parsed.value = std::string_view{};
+            }
+
+            return parsed;
+        }
+
+    } // namespace detail
 
     /**
      * @brief Represents a standalone or block-internal comment.
      */
     struct CommentNode {
         std::string text{};
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
 
-        [[nodiscard]] bool operator==(const CommentNode&) const = default;
+        [[nodiscard]] bool operator==(const CommentNode& other) const noexcept {
+            return text == other.text;
+        }
     };
 
     /**
@@ -371,8 +259,32 @@ namespace lotm::ini {
     struct StatementNode {
         std::string text{};
         std::string comment{};
+        std::size_t source_line{ 0 };
 
-        [[nodiscard]] bool operator==(const StatementNode&) const = default;
+        [[nodiscard]] std::string_view key() const noexcept {
+            if (const auto parsed = detail::parse_statement_key_value(text)) {
+                return parsed->key;
+            }
+            return {};
+        }
+
+        [[nodiscard]] std::string_view value() const noexcept {
+            if (const auto parsed = detail::parse_statement_key_value(text)) {
+                return parsed->value;
+            }
+            return {};
+        }
+
+        [[nodiscard]] bool has_equals() const noexcept {
+            if (const auto parsed = detail::parse_statement_key_value(text)) {
+                return parsed->eq_pos != std::string_view::npos;
+            }
+            return false;
+        }
+
+        [[nodiscard]] bool operator==(const StatementNode& other) const noexcept {
+            return text == other.text && comment == other.comment;
+        }
     };
 
     /**
@@ -381,6 +293,7 @@ namespace lotm::ini {
     struct IncludeNode {
         std::string raw_path{};
         std::string comment{};
+        std::size_t source_line{ 0 };
 
         /**
          * @brief Returns normalized path with surrounding whitespace/quotes stripped and forward slashes.
@@ -401,7 +314,9 @@ namespace lotm::ini {
             return normalized;
         }
 
-        [[nodiscard]] bool operator==(const IncludeNode&) const = default;
+        [[nodiscard]] bool operator==(const IncludeNode& other) const noexcept {
+            return raw_path == other.raw_path && comment == other.comment;
+        }
     };
 
     /**
@@ -410,8 +325,11 @@ namespace lotm::ini {
     struct DefineNode {
         std::string text{};
         std::string comment{};
+        std::size_t source_line{ 0 };
 
-        [[nodiscard]] bool operator==(const DefineNode&) const = default;
+        [[nodiscard]] bool operator==(const DefineNode& other) const noexcept {
+            return text == other.text && comment == other.comment;
+        }
     };
 
     /**
@@ -425,6 +343,8 @@ namespace lotm::ini {
         std::string end_token{ "EndScript" };
         std::string end_comment{};
         std::vector<std::string> content{};
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
 
         ScriptNode() = default;
 
@@ -435,7 +355,9 @@ namespace lotm::ini {
             std::string hdr_cmt = "",
             std::string end_tok = "EndScript",
             std::string end_cmt = "",
-            std::vector<std::string> cont = {}
+            std::vector<std::string> cont = {},
+            std::size_t src_line = 0,
+            std::size_t src_end_line = 0
         )
             : name(std::move(n)),
             identifier(std::move(ident)),
@@ -443,19 +365,30 @@ namespace lotm::ini {
             header_comment(std::move(hdr_cmt)),
             end_token(std::move(end_tok)),
             end_comment(std::move(end_cmt)),
-            content(std::move(cont)) {
+            content(std::move(cont)),
+            source_line(src_line),
+            source_end_line(src_end_line) {
             validate_sage_bounds(name, identifier);
         }
 
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const FormatOptions& options = {}
+            const IniFormatOptions& options = {}
         ) const;
 
-        [[nodiscard]] bool operator==(const ScriptNode&) const = default;
+        [[nodiscard]] bool operator==(const ScriptNode& other) const noexcept {
+            return name == other.name &&
+                identifier == other.identifier &&
+                comment == other.comment &&
+                header_comment == other.header_comment &&
+                end_token == other.end_token &&
+                end_comment == other.end_comment &&
+                content == other.content;
+        }
     };
 
+    class ConstructFile;
     struct ConstructLevel;
 
     /**
@@ -474,28 +407,34 @@ namespace lotm::ini {
      * @brief Represents an inner block or defined object within a parsed SAGE configuration file.
      */
     struct ConstructLevel : SequenceMixin<ConstructLevel, AstNode> {
-        std::string _class;
-        std::string name;
-        std::string identifier;
-        std::string comment;
-        std::string header_comment;
-        std::string end_token;
-        std::string end_comment;
-        std::string canonical_class{};
-        bool missing_equals{ false };
-        StableVector<AstNode> items;
+        std::string property{};
+        std::string delimiter{};
+        bool has_equals{ false };
+        std::vector<std::string> args{};
+        std::string comment{};
+        std::string header_comment{};
+        std::string end_token{};
+        std::string end_comment{};
+        bool expects_equals{ false };
+        Arity expected_arity{ Arity::Any };
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
+        StableVector<AstNode> items{};
 
         ConstructLevel();
         explicit ConstructLevel(
-            std::string cls,
-            std::string blk_name = {},
-            std::string ident = {},
+            std::string delim,
+            std::vector<std::string> block_args = {},
+            std::string prop = {},
+            bool eq = false,
             std::string cmt = {},
             std::string hdr_cmt = {},
             std::string end_tok = {},
             std::string end_cmt = {},
-            std::string canon_cls = {},
-            bool no_eq = false
+            bool exp_eq = false,
+            Arity exp_arity = Arity::Any,
+            std::size_t src_line = 0,
+            std::size_t src_end_line = 0
         );
         ~ConstructLevel();
 
@@ -504,54 +443,120 @@ namespace lotm::ini {
         ConstructLevel(ConstructLevel&&) noexcept;
         ConstructLevel& operator=(ConstructLevel&&) noexcept;
 
+        [[nodiscard]] ConstructLevel clone() const { return *this; }
+
         [[nodiscard]] ConstructLevel* find_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         );
 
         [[nodiscard]] const ConstructLevel* find_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         ) const;
 
+        [[nodiscard]] ConstructLevel* find_block(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) {
+            return find_block(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
+        [[nodiscard]] const ConstructLevel* find_block(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) const {
+            return find_block(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
         [[nodiscard]] std::vector<ConstructLevel*> find_all(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         );
 
         [[nodiscard]] std::vector<const ConstructLevel*> find_all(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         ) const;
+
+        [[nodiscard]] std::vector<ConstructLevel*> find_all(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) {
+            return find_all(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
+        [[nodiscard]] std::vector<const ConstructLevel*> find_all(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) const {
+            return find_all(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
 
         [[nodiscard]] std::optional<std::string> get_value(std::string_view key) const;
         [[nodiscard]] std::vector<std::string> get_all_values(std::string_view key) const;
         void set_value(std::string_view key, std::string_view value);
         bool remove_value(std::string_view key, bool all_occurrences = false);
-        bool remove_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt
-        );
+
+        bool remove(const CommentNode& target);
+        bool remove(const StatementNode& target);
+        bool remove(const IncludeNode& target);
+        bool remove(const DefineNode& target);
+        bool remove(const ScriptNode& target);
+        bool remove(const ConstructLevel& target);
+        std::size_t remove(std::span<const ConstructLevel* const> targets);
+        std::size_t remove_by_ptrs(std::span<const void* const> targets);
+
+        bool move_to(const void* node_ptr, ConstructFile& destination, std::size_t index);
+        bool move_to(const void* node_ptr, ConstructLevel& destination, std::size_t index);
 
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const FormatOptions& options = {}
+            const IniFormatOptions& options = {}
         ) const;
 
         [[nodiscard]] bool operator==(const ConstructLevel& other) const {
-            return _class == other._class &&
-                name == other.name &&
-                identifier == other.identifier &&
+            return property == other.property &&
+                delimiter == other.delimiter &&
+                has_equals == other.has_equals &&
+                args == other.args &&
                 comment == other.comment &&
                 header_comment == other.header_comment &&
                 end_token == other.end_token &&
@@ -563,26 +568,32 @@ namespace lotm::ini {
     inline ConstructLevel::ConstructLevel() = default;
 
     inline ConstructLevel::ConstructLevel(
-        std::string cls,
-        std::string blk_name,
-        std::string ident,
+        std::string delim,
+        std::vector<std::string> block_args,
+        std::string prop,
+        bool eq,
         std::string cmt,
         std::string hdr_cmt,
         std::string end_tok,
         std::string end_cmt,
-        std::string canon_cls,
-        bool no_eq
+        bool exp_eq,
+        Arity exp_arity,
+        std::size_t src_line,
+        std::size_t src_end_line
     )
-        : _class(std::move(cls)),
-        name(std::move(blk_name)),
-        identifier(std::move(ident)),
+        : property(std::move(prop)),
+        delimiter(std::move(delim)),
+        has_equals(eq),
+        args(std::move(block_args)),
         comment(std::move(cmt)),
         header_comment(std::move(hdr_cmt)),
         end_token(std::move(end_tok)),
         end_comment(std::move(end_cmt)),
-        canonical_class(std::move(canon_cls)),
-        missing_equals(no_eq) {
-        validate_sage_bounds(name, identifier, _class);
+        expects_equals(exp_eq),
+        expected_arity(exp_arity),
+        source_line(src_line),
+        source_end_line(src_end_line) {
+        validate_construct_level_bounds(property, delimiter, args);
     }
 
     inline ConstructLevel::~ConstructLevel() = default;
@@ -592,117 +603,7 @@ namespace lotm::ini {
     inline ConstructLevel& ConstructLevel::operator=(ConstructLevel&&) noexcept = default;
 
     /**
-     * @brief Child node variant allowed inside a localized .str entry.
-     */
-    using StrChildNode = std::variant<CommentNode, StatementNode>;
-
-    /**
-     * @brief Represents a single localized string entry inside a SAGE .str file.
-     */
-    struct StrEntry : SequenceMixin<StrEntry, StrChildNode> {
-        std::string category{};
-        std::string identifier{};
-        std::string comment{};
-        std::string header_comment{};
-        std::string end_token{ "End" };
-        std::string end_comment{};
-        StableVector<StrChildNode> items{};
-
-        StrEntry() = default;
-
-        explicit StrEntry(
-            std::string cat,
-            std::string ident,
-            std::string cmt = "",
-            std::string hdr_cmt = "",
-            std::string end_tok = "End",
-            std::string end_cmt = "",
-            StableVector<StrChildNode> itms = {}
-        )
-            : category(std::move(cat)),
-            identifier(std::move(ident)),
-            comment(std::move(cmt)),
-            header_comment(std::move(hdr_cmt)),
-            end_token(std::move(end_tok)),
-            end_comment(std::move(end_cmt)),
-            items(std::move(itms)) {
-            validate_sage_bounds(category, identifier);
-        }
-
-        [[nodiscard]] std::optional<std::string> get_text() const;
-        void set_text(std::string_view text);
-
-        [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
-
-        [[nodiscard]] bool operator==(const StrEntry&) const = default;
-    };
-
-    /**
-     * @brief Top-level entry variant for SAGE .str localization documents.
-     */
-    using StrDocEntry = std::variant<StrEntry, CommentNode, StatementNode>;
-
-    /**
-     * @brief Flat AST representation for SAGE .str localization files.
-     */
-    struct StrDocument : SequenceMixin<StrDocument, StrDocEntry> {
-        std::string name{};
-        StableVector<StrDocEntry> entries{};
-        std::vector<std::string> errors{};
-
-        StrDocument() = default;
-
-        explicit StrDocument(
-            std::string doc_name,
-            StableVector<StrDocEntry> doc_entries = {},
-            std::vector<std::string> doc_errors = {}
-        )
-            : name(std::move(doc_name)),
-            entries(std::move(doc_entries)),
-            errors(std::move(doc_errors)) {
-        }
-
-        [[nodiscard]] std::optional<std::string> get_text(std::string_view key) const;
-        void set_text(std::string_view key, std::string_view text);
-
-        [[nodiscard]] StrEntry* find_entry(
-            std::string_view category_or_key,
-            std::optional<std::string_view> identifier = std::nullopt
-        );
-
-        [[nodiscard]] const StrEntry* find_entry(
-            std::string_view category_or_key,
-            std::optional<std::string_view> identifier = std::nullopt
-        ) const;
-
-        [[nodiscard]] std::vector<StrEntry*> find_all(
-            std::string_view category,
-            std::optional<std::string_view> identifier = std::nullopt
-        );
-
-        [[nodiscard]] std::vector<const StrEntry*> find_all(
-            std::string_view category,
-            std::optional<std::string_view> identifier = std::nullopt
-        ) const;
-
-        bool remove_entry(
-            std::string_view category_or_key,
-            std::optional<std::string_view> identifier = std::nullopt,
-            bool all_occurrences = false
-        );
-
-        [[nodiscard]] std::string print(const FormatOptions& options = {}) const;
-
-        [[nodiscard]] bool operator==(const StrDocument&) const = default;
-    };
-
-    /**
-     * @brief Top-level item variant stored in ConstructFile (supports both INI/INC AST nodes and STR entries).
-     */
-    using RootItem = std::variant<AstNode, StrEntry>;
-
-    /**
-     * @brief Non-owning pointer variant referencing any serializable AST node without copying.
+     * @brief Non-owning pointer variant referencing any serializable INI/INC AST node without copying.
      */
     using SerializableNodeRef = std::variant<
         const CommentNode*,
@@ -710,8 +611,7 @@ namespace lotm::ini {
         const IncludeNode*,
         const DefineNode*,
         const ScriptNode*,
-        const ConstructLevel*,
-        const StrEntry*
+        const ConstructLevel*
     >;
 
     /**
@@ -730,39 +630,6 @@ namespace lotm::ini {
         return std::visit([](const auto& concrete) -> SerializableNodeRef {
             return &concrete;
             }, node);
-    }
-
-    /**
-     * @brief Converts a StrChildNode reference into a non-owning SerializableNodeRef.
-     */
-    [[nodiscard]] inline SerializableNodeRef to_serializable_ref(const StrChildNode& node) noexcept {
-        return std::visit([](const auto& concrete) -> SerializableNodeRef {
-            return &concrete;
-            }, node);
-    }
-
-    /**
-     * @brief Converts a StrDocEntry reference into a non-owning SerializableNodeRef.
-     */
-    [[nodiscard]] inline SerializableNodeRef to_serializable_ref(const StrDocEntry& node) noexcept {
-        return std::visit([](const auto& concrete) -> SerializableNodeRef {
-            return &concrete;
-            }, node);
-    }
-
-    /**
-     * @brief Converts a RootItem reference into a non-owning SerializableNodeRef.
-     */
-    [[nodiscard]] inline SerializableNodeRef to_serializable_ref(const RootItem& item) noexcept {
-        return std::visit([](const auto& concrete) -> SerializableNodeRef {
-            using T = std::decay_t<decltype(concrete)>;
-            if constexpr (std::is_same_v<T, AstNode>) {
-                return to_serializable_ref(concrete);
-            }
-            else {
-                return &concrete;
-            }
-            }, item);
     }
 
 } // namespace lotm::ini

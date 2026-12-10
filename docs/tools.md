@@ -1,0 +1,171 @@
+# Lord-of-the-Mods
+# Developer Tools Guide
+
+Standalone developer and diagnostic utilities under `tools/` for empirical SAGE `.ini`/`.inc` schema analysis, isolated candidate schema evaluation, and native C++20 corpus validation and throughput benchmarking.
+
+> **Note:** Files under `tools/` are contributor utilities excluded from published PyPI wheels and source distributions. For end-user CLI commands (`lotm big`, `lotm ini`, `lotm strings`), see [`docs/cli.md`](cli.md).
+
+---
+
+## 1. Quick Reference
+
+| Tool / Command | Purpose |
+|---|---|
+| `python tools/ini_schema_analyzer.py usage <corpus_dir> [--schema-header <path>] [-o <md>] [--no-recursive]` | Report INI/INC delimiter usage, unused schema slots, and `0`/`1`/`2`/`3+` header arity histograms |
+| `python tools/ini_schema_analyzer.py export <out_py> [--schema-header <path>]` | Export `include/ini/schema.hpp` tables into an editable Python candidate schema |
+| `python tools/ini_schema_analyzer.py evaluate <corpus_dir> --schema <schema_py> [flags]` | Statically diff and corpus-test a candidate schema without recompiling C++ |
+| `.\build\tools\lotm_ini_validator.exe <target> [--strict] [--check-roundtrip] [--canonical] [--iterations <N>] [-o <file>]` | Batch-validate `.ini`/`.inc` structural errors, roundtrip idempotence, and parse/serialize throughput |
+
+---
+
+## 2. Unified INI/INC Schema Analyzer (`tools/ini_schema_analyzer.py`)
+
+`tools/ini_schema_analyzer.py` is backed by the modular `tools/schema_suite/` package:
+
+* `tools/schema_suite/loader.py`: Consolidated `include/ini/schema.hpp` parser (`SchemaCatalog`, `build_schema_catalog()`, `is_extension_in_sync()`), Python exporter (`export_schema_python()`), and candidate schema loader (`load_candidate_schema()`).
+* `tools/schema_suite/usage.py`: Corpus delimiter hit counters (`VariantStats`, `ArityBucketStats`, `DelimiterStats`), `analyze_corpus()`, and empirical arity template inference.
+* `tools/schema_suite/analyzer.py`: Pre-flight static inventory diff, within-group duplicate/`=`-mismatch/shadow checks, and cross-group same-depth overlap detection.
+* `tools/schema_suite/evaluator.py`: Baseline corpus caching and isolated candidate evaluation via `ConstructFile` custom `DelimiterGroup` metadata.
+* `tools/schema_suite/reporter.py`: Markdown report renderers (`render_usage_report()` and `render_candidate_report()`).
+
+All subcommands operate exclusively on `.ini` and `.inc` files and emit Markdown reports (stdout by default when `-o`/`--output` is omitted).
+
+### 2.1 Delimiter Usage & Arity Reporting (`usage`)
+
+Scans a corpus directory with the compiled built-in `lotm.ini` schema, maps observed block headers back to `include/ini/schema.hpp` in runtime `BUILTIN_INI_DELIMITER_GROUPS` order, lists unused schema slots, and computes `0`/`1`/`2`/`3+` header argument arity histograms with inferred template hints.
+
+Print the Markdown report to stdout:
+
+```powershell
+python tools/ini_schema_analyzer.py usage "path\to\data\ini"
+```
+
+Write the Markdown report to a file:
+
+```powershell
+python tools/ini_schema_analyzer.py usage "path\to\data\ini" -o delimiter_usage_report.md
+```
+
+**Options:**
+* `corpus_dir`: Directory containing `.ini` and `.inc` files (positional, required).
+* `--schema-header <path>`: Explicit path to `include/ini/schema.hpp` (or sibling `schema_tables.hpp`). Defaults to the repository's auto-detected `include/ini/schema.hpp`; raises an error if an explicitly supplied path does not exist.
+* `-o`, `--output <md>`: Optional Markdown destination path. Prints to stdout when omitted.
+* `--no-recursive`: Scan only files directly inside `corpus_dir`.
+
+If the installed editable `lotm._core` extension tables diverge from `include/ini/schema.hpp`, the report header includes a mismatch warning reminding you to rebuild (`pip install --no-build-isolation --no-deps -e .`).
+
+### 2.2 Exporting Built-In Schemas (`export`)
+
+Exports all built-in `G_<NAME>_L<m>` tables, inline comments, and optional wrapper levels from `include/ini/schema.hpp` into a standalone, commentable Python module.
+
+```powershell
+python tools/ini_schema_analyzer.py export candidate_schema.py
+```
+
+**Options:**
+* `out_py`: Destination `.py` path (positional, required).
+* `--schema-header <path>`: Optional explicit path to `include/ini/schema.hpp`.
+
+The generated module defines `SCHEMA_GROUPS` and `OPTIONAL_LEVELS`:
+
+```python
+SCHEMA_GROUPS: dict[str, list[list[str]]] = {
+    "G_OBJECT": [
+        ["Object", "ChildObject", "ObjectReskin"],           # L0
+        ["AddModule", "ReplaceModule", "InheritableModule"], # L1 (optional)
+        ["Draw =", "Body =", "Behavior ="],                  # L2
+        ["= OVERRIDE", "= FCurve"],                          # L3
+        ["Animation =", "UnitSpecificSounds"],               # L4
+    ],
+}
+
+OPTIONAL_LEVELS: dict[str, list[int]] = {
+    "G_OBJECT": [1],
+}
+```
+
+You can rename, fuse, or split groups, move delimiters across levels, toggle `=`, comment out entries with `#`, or adjust interior optional wrapper levels (level `0` and the final level of any group cannot be optional).
+
+### 2.3 Evaluating Candidate Schemas (`evaluate`)
+
+Loads a candidate Python schema, runs static conflict/overlap analysis against the built-in baseline, and evaluates every `.ini` and `.inc` file in the corpus without modifying or recompiling C++ `schema.hpp`.
+
+```powershell
+python tools/ini_schema_analyzer.py evaluate "path\to\data\ini" --schema candidate_schema.py --check-roundtrip -o schema_report.md
+```
+
+**Options:**
+* `corpus_dir`: Directory containing `.ini` and `.inc` files to test against (positional, required).
+* `--schema <schema_py>`: Path to the Python candidate schema module (required).
+* `--check-roundtrip`: Re-parse `candidate.print()` under the candidate schema to verify serialization idempotence.
+* `--strict-warnings`: Return exit code `1` if style warnings differ from the built-in baseline.
+* `--no-recursive`: Scan only files directly inside `corpus_dir`.
+* `--max-diffs <N>`: Cap the number of per-file diff sections rendered in the Markdown report (default: `30`).
+* `-o`, `--output <md>`: Optional Markdown destination path. Prints to stdout when omitted.
+
+**Exit Codes:**
+* `0`: Candidate schema is **SAFE** (zero fatal parse errors, new structural errors, AST diffs, `start_level` shifts, or roundtrip faults — and zero warning diffs when `--strict-warnings` is active).
+* `1`: Schema load/validation error, hard corpus regression, or warning drift under `--strict-warnings`.
+
+### 2.4 Recommended Schema Iteration Workflow
+
+1. Run `usage` on a retail/mod corpus to inspect unused delimiters, `=` variants, and arity histograms.
+2. Run `export candidate_schema.py` and edit `SCHEMA_GROUPS` / `OPTIONAL_LEVELS`.
+3. Run `evaluate <corpus_dir> --schema candidate_schema.py --check-roundtrip` until the report verdict is `SAFE` and static conflicts are clean.
+4. Port the verified changes into `include/ini/schema.hpp`, rebuild the C++ targets and editable extension, and re-run `usage` to confirm extension sync.
+
+---
+
+## 3. Standalone C++ INI Validator & Benchmark (`tools/ini_validator.cpp`)
+
+`lotm_ini_validator` links directly against the C++20 `lotm_ini` static library (bypassing Python) to batch-validate structural parsing, test lossless or canonical roundtrip idempotence, and measure raw native parse and serialization throughput.
+
+### 3.1 Building `lotm_ini_validator`
+
+Developer C++ tools are gated behind `-DLOTM_BUILD_TOOLS=ON` and are not built by default. From an **x64 Native Tools Command Prompt**, configure with Ninja:
+
+Debug build (for development and debugging):
+
+```powershell
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DLOTM_BUILD_TOOLS=ON
+```
+
+Release build (recommended for accurate throughput benchmarking):
+
+```powershell
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLOTM_BUILD_TOOLS=ON
+```
+
+Build the validator executable:
+
+```powershell
+cmake --build build --target lotm_ini_validator
+```
+
+### 3.2 Usage & Options
+
+Validate a corpus with roundtrip and canonical formatting checks across multiple benchmark iterations:
+
+```powershell
+.\build\tools\lotm_ini_validator.exe "path\to\data\ini" --strict --check-roundtrip --canonical --iterations 5
+```
+
+Validate and emit formatted output for a single file:
+
+```powershell
+.\build\tools\lotm_ini_validator.exe "path\to\weapon.ini" --canonical -o weapon_canonical.ini
+```
+
+**Options:**
+* `<path-to-ini-folder-or-file>`: Single `.ini`/`.inc` file or directory to scan recursively (positional, required).
+* `--strict`: Abort parsing each file on structural errors (`IniParseError`) and mark it failed.
+* `--check-roundtrip`: Re-parse serialized output (`parsed.print(format_opts)`) on pass 1 and assert that a second `print(format_opts)` produces byte-identical text.
+* `--canonical`: Serialize and roundtrip-check using `lotm::ini::IniFormatOptions::canonical()` instead of default lossless options.
+* `--iterations <N>`: Repeat parse + serialize `N` times (`N >= 1`, default `1`) to collect steady-state throughput timings. Invalid values exit with code `1`.
+* `-o`, `--output <file>`: Write serialized output to `<file>` (applies to single-file targets only; emits a warning to `stderr` if used with a directory).
+
+### 3.3 Errors-Only Scope & Throughput Metrics
+
+* **Structural Errors Only:** `lotm_ini_validator` reports only `parsed.errors` (strict parse errors and non-strict structural errors skipped by SAGE). Visual style warnings (`parsed.warnings`) are intentionally excluded — use `lotm ini check --warnings` for style diagnostics.
+* **Benchmark Isolation:** `Parse Time (ms)` measures `ConstructFile` construction across all iterations (`MiB/s` computed from successfully parsed input bytes, plus `files/s`). `Serialize Time (ms)` measures `parsed.print(format_opts)` across all iterations (`MiB/s` computed from actual serialized output bytes). Disk output (`-o`) and `--check-roundtrip` verification run on iteration 1 only and are excluded from core parse and serialize timings.
+* **Exit Codes:** Returns `0` when `Failed == 0` (including zero roundtrip mismatches), or `1` on argument errors, I/O errors, strict parse errors, exceptions, or roundtrip mismatches.

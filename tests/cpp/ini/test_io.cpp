@@ -26,7 +26,9 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
 
     SECTION("load_file handles .ini, multi-group .ini, empty .ini fallback, .txt, and propagates security exceptions") {
         CHECK_THROWS_AS(load_file(""), IniParseError);
-        CHECK_THROWS_AS(load_file((temp.root() / "nonexistent.ini").string()), IniParseError);
+        CHECK_THROWS_AS(load_file((temp.root() / "nonexistent.ini").string()), IniIoError);
+        CHECK_THROWS_AS(load_file((temp.root() / "nonexistent.ini").string()), IniError);
+        CHECK_THROWS_AS(ConstructFile((temp.root() / "nonexistent.ini").string(), false), IniIoError);
 
         const fs::path valid_ini = temp.write_file("armor.ini", "Armor TestArmor\n  Armor = DEFAULT 10%\nEnd\n");
         const auto [ini_text, ini_delims] = load_file(valid_ini.string());
@@ -58,34 +60,30 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
         const fs::path bad_ext = temp.write_file("archive.big", "BIG4");
         CHECK_THROWS_AS(load_file(bad_ext.string()), IniParseError);
 
-        // Security violation in .ini must throw IniParseError instead of falling back to raw file text
+        const fs::path str_ext = temp.write_file("lotr.str", "OBJECT:Hero\n    \"Hero\"\nEnd\n");
+        CHECK_THROWS_AS(load_file(str_ext.string()), IniParseError);
+
+        // Security violation in .ini must throw IniSecurityError instead of falling back to raw file text
         const fs::path exploit_ini = temp.write_file(
             "exploit.ini",
             "Object " + std::string(300, 'X') + "\nEnd\n"
         );
-        CHECK_THROWS_AS(load_file(exploit_ini.string()), IniParseError);
+        CHECK_THROWS_AS(load_file(exploit_ini.string()), IniSecurityError);
+        CHECK_THROWS_AS(load_file(exploit_ini.string()), IniError);
     }
 
-    SECTION("Handles non-ASCII UTF-8 filesystem paths across ConstructFile, StrParser, and validate_include") {
+    SECTION("Handles non-ASCII UTF-8 filesystem paths across ConstructFile and validate_include") {
         const std::string rel_utf8_ini = "gda\xC5\x84sk_\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87/bro\xC5\x84.ini";
         const std::string rel_utf8_inc = "gda\xC5\x84sk_\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87/makra.inc";
-        const std::string rel_utf8_str = "gda\xC5\x84sk_\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87/tekst.str";
 
         const fs::path ini_path = temp.write_file(rel_utf8_ini, "Weapon Miecz\n    Damage = 30\nEnd\n");
         const fs::path inc_path = temp.write_file(rel_utf8_inc, "Damage = 30\n");
-        const fs::path str_path = temp.write_file(rel_utf8_str, "OBJECT:Miecz\n    \"Miecz\"\nEnd\n");
 
         const auto u8_ini = ini_path.u8string();
         const std::string utf8_ini_str(reinterpret_cast<const char*>(u8_ini.data()), u8_ini.size());
 
-        const auto u8_str = str_path.u8string();
-        const std::string utf8_str_str(reinterpret_cast<const char*>(u8_str.data()), u8_str.size());
-
         ConstructFile cf{ utf8_ini_str, true };
         REQUIRE(cf.size() == 1);
-
-        StrDocument sdoc = StrParser::parse_file(utf8_str_str, true);
-        REQUIRE(sdoc.size() == 1);
 
         const IncludeNode inc_node{ "\"makra.inc\"" };
         CHECK(validate_include(inc_node, ini_path, temp.root()) == fs::weakly_canonical(inc_path));
@@ -105,20 +103,14 @@ TEST_CASE("File loading, error scanning, UTF-8 paths, and deterministic I/O lock
         CHECK(fatal_errs[0].find("Fatal error while processing") != std::string::npos);
     }
 
-#ifdef _WIN32
+    // Windows specific. Change for POSIX
     SECTION("Deterministic Windows _fsopen(_SH_DENYRW) lock triggers read_file_bytes failure paths") {
         const fs::path locked_ini = temp.write_file("locked.ini", "Weapon Sword\nEnd\n");
         ScopedExclusiveFileLock lock{ locked_ini };
         REQUIRE(lock.is_locked());
 
-        CHECK_THROWS_AS(ConstructFile(locked_ini.string(), false), IniParseError);
-        CHECK_THROWS_AS(load_file(locked_ini.string()), IniParseError);
-
-        const fs::path locked_str = temp.write_file("locked.str", "OBJECT:Unit\nEnd\n");
-        ScopedExclusiveFileLock str_lock{ locked_str };
-        REQUIRE(str_lock.is_locked());
-
-        CHECK_THROWS_AS(StrParser::parse_file(locked_str.string(), false), IniParseError);
+        CHECK_THROWS_AS(ConstructFile(locked_ini.string(), false), IniIoError);
+        CHECK_THROWS_AS(load_file(locked_ini.string()), IniIoError);
+        CHECK_THROWS_AS(recognize_structure(locked_ini.string()), IniIoError);
     }
-#endif
 }

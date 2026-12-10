@@ -9,6 +9,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_utils.hpp"
+
 #include <big/big_archive.hpp>
 #include <big/exceptions.hpp>
 #include <core/endian.hpp>
@@ -20,73 +22,7 @@
 #include <cstdio>
 
 using namespace lotm::big;
-
-// RAII Helper to create temporary binary files and directories for testing
-class ScopedTempEnv {
-public:
-    std::filesystem::path root_dir;
-    std::filesystem::path test_file;
-    std::filesystem::path out_dir;
-
-    ScopedTempEnv() {
-        root_dir = std::filesystem::temp_directory_path() / "lotm_unpack_test";
-        std::filesystem::remove_all(root_dir);
-        std::filesystem::create_directories(root_dir);
-        test_file = root_dir / "test.big";
-        out_dir = root_dir / "out";
-    }
-
-    ~ScopedTempEnv() {
-        std::filesystem::remove_all(root_dir);
-    }
-
-    // Helper to generate a valid BIG4 file dynamically
-    void write_big_file(const char* magic, const std::vector<std::pair<std::string, std::string>>& entries) {
-        std::ofstream out(test_file, std::ios::binary);
-
-        out.write(magic, 4);
-
-        // Placeholder for total size
-        uint32_t dummy_total = 0;
-        out.write(reinterpret_cast<const char*>(&dummy_total), 4);
-
-        uint32_t num_files = lotm::core::to_big_endian(static_cast<uint32_t>(entries.size()));
-        out.write(reinterpret_cast<const char*>(&num_files), 4);
-
-        // Calculate Header Size: 16 bytes base + size of all index entries
-        uint32_t header_size = 16;
-        for (const auto& entry : entries) {
-            header_size += 8 + static_cast<uint32_t>(entry.first.size()) + 1;
-        }
-
-        uint32_t be_header_size = lotm::core::to_big_endian(header_size);
-        out.write(reinterpret_cast<const char*>(&be_header_size), 4);
-
-        // Write Index
-        uint32_t current_offset = header_size;
-        for (const auto& entry : entries) {
-            uint32_t be_offset = lotm::core::to_big_endian(current_offset);
-            uint32_t be_size = lotm::core::to_big_endian(static_cast<uint32_t>(entry.second.size()));
-
-            out.write(reinterpret_cast<const char*>(&be_offset), 4);
-            out.write(reinterpret_cast<const char*>(&be_size), 4);
-            out.write(entry.first.c_str(), static_cast<std::streamsize>(entry.first.size() + 1)); // include null terminator
-
-            current_offset += static_cast<uint32_t>(entry.second.size());
-        }
-
-        // Write Payloads
-        for (const auto& entry : entries) {
-            out.write(entry.second.c_str(), static_cast<std::streamsize>(entry.second.size()));
-        }
-
-        // Fix up total size (Little Endian)
-        uint32_t total_size = current_offset;
-        out.seekp(4, std::ios::beg);
-        uint32_t le_total_size = lotm::core::to_little_endian(total_size);
-        out.write(reinterpret_cast<const char*>(&le_total_size), 4);
-    }
-};
+using lotm::big::testing::ScopedTempEnv;
 
 
 TEST_CASE("BIG4 Type and Constant Invariants", "[big][types][constexpr]") {
@@ -603,7 +539,7 @@ TEST_CASE("BigArchive Progress Callback Integration", "[big_unpack][callback]") 
             return false;
             };
 
-        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, cancel_cb), BigCancelledError);
         REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "fileA.txt"));
         REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "fileB.txt"));
 
@@ -611,7 +547,7 @@ TEST_CASE("BigArchive Progress Callback Integration", "[big_unpack][callback]") 
         std::filesystem::remove(env.test_file);
         env.write_big_file("BIG4", { { "empty.txt", "" } });
         BigArchive empty_arc(env.test_file);
-        REQUIRE_THROWS_AS(empty_arc.extract_all(env.out_dir, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(empty_arc.extract_all(env.out_dir, cancel_cb), BigCancelledError);
         REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "empty.txt"));
     }
 }
@@ -765,8 +701,13 @@ TEST_CASE("BigArchive In-Memory Single-File Extraction and Lifecycle", "[big_unp
 
         BigArchive archive(env.test_file);
         // Different length mismatch and identical length mismatch
-        REQUIRE_THROWS_AS(archive.read_entry("missing.txt"), BigArchiveError);
-        REQUIRE_THROWS_AS(archive.read_entry("fileB.txt"), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.read_entry("missing.txt"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(archive.read_entry("fileB.txt"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(archive.resolve("missing.txt"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(
+            archive.stream_entry("missing.txt", [](std::span<const uint8_t>) { return true; }),
+            BigEntryNotFoundError
+        );
     }
 
     SECTION("Positive scenario: Stream entry reads payload safely without massive allocation") {
@@ -806,11 +747,11 @@ TEST_CASE("BigArchive In-Memory Single-File Extraction and Lifecycle", "[big_unp
         BigArchive archive(env.test_file);
         const auto entry = archive.get_entries().front();
 
-        // Exclusive lock (_SH_DENYRW = 0x10) allows file_size() metadata check but blocks ifstream::open()
-        std::FILE* locked_file = _fsopen(env.test_file.string().c_str(), "rb", 0x10);
-        if (locked_file) {
+        // Exclusive lock (_SH_DENYRW) allows file_size() metadata check but blocks ifstream::open()
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_file(env.test_file);
+            REQUIRE(locked_file.is_locked());
             REQUIRE_THROWS_AS(archive.read_entry(entry), BigArchiveError);
-            std::fclose(locked_file);
         }
 
         // Removing the file triggers the file_size(ec) error branch
@@ -905,223 +846,117 @@ TEST_CASE("BigArchive O(1) resolve metadata lookup", "[big_unpack][resolve]") {
     REQUIRE(resolved.size == 9);
     REQUIRE(resolved.name == std::string("data") + static_cast<char>(std::filesystem::path::preferred_separator) + "ini" + static_cast<char>(std::filesystem::path::preferred_separator) + "weapon.ini");
 
-    REQUIRE_THROWS_AS(archive.resolve("data/ini/missing.ini"), BigArchiveError);
+    REQUIRE_THROWS_AS(archive.resolve("data/ini/missing.ini"), BigEntryNotFoundError);
 
     archive.close();
     REQUIRE_THROWS_AS(archive.resolve("data/ini/weapon.ini"), BigArchiveError);
 }
 
-TEST_CASE("BigArchive Overwrite Scanner (find_overwrites)", "[big_unpack][overwrites]") {
+TEST_CASE("BigArchive Bounded Prefix Reads and Exact Entry Filters", "[big_unpack][bounded][exact]") {
     ScopedTempEnv env;
 
     env.write_big_file("BIG4", {
-        { "data\\ini\\weapon.ini", "Damage=100" },
-        { "art\\hero.dds", "DDS_NEW_DATA" },
-        { "readme.txt", "Readme" }
+        { "data\\ini\\weapon.ini", "Damage=50;Extra" },
+        { "data\\ini\\armor.ini", "Armor=25" },
+        { "readme.txt", "HelloWorld" },
+        { "empty.txt", "" }
         });
 
     BigArchive archive(env.test_file);
 
-    SECTION("Positive scenario: Returns empty list when output_dir does not yet exist") {
-        REQUIRE_FALSE(std::filesystem::exists(env.out_dir));
-        const auto overwrites = archive.find_overwrites(env.out_dir);
-        REQUIRE(overwrites.empty());
+    SECTION("Positive scenario: read_entry supports max_bytes prefix, oversized limit, and zero bytes") {
+        const auto prefix = archive.read_entry("DATA/INI/WEAPON.INI", 6);
+        REQUIRE(std::string(prefix.begin(), prefix.end()) == "Damage");
+
+        const auto full = archive.read_entry("readme.txt", 1024);
+        REQUIRE(std::string(full.begin(), full.end()) == "HelloWorld");
+
+        const auto zero = archive.read_entry("readme.txt", 0);
+        REQUIRE(zero.empty());
+
+        const auto& weapon_meta = archive.resolve("data/ini/weapon.ini");
+        const auto meta_prefix = archive.read_entry(weapon_meta, 9);
+        REQUIRE(std::string(meta_prefix.begin(), meta_prefix.end()) == "Damage=50");
+
+        const auto empty_zero = archive.read_entry("empty.txt", 0);
+        REQUIRE(empty_zero.empty());
     }
 
-    SECTION("Positive scenario: Reports file and directory collisions with accurate metadata and value semantics") {
-        std::filesystem::create_directories(env.out_dir / "data" / "ini");
-        std::filesystem::create_directories(env.out_dir / "art" / "hero.dds");
-        {
-            std::ofstream existing(env.out_dir / "data" / "ini" / "weapon.ini", std::ios::binary);
-            existing << "Damage=50";
-        }
+    SECTION("Negative scenario: Bounded reads still enforce payload bounds and bad_alloc") {
+        BigEntry oob{ 999999u, 10u, "oob.bin" };
+        REQUIRE_THROWS_AS(archive.read_entry(oob, 0), BigFormatError);
+        REQUIRE_THROWS_AS(archive.read_entry(oob, 4), BigFormatError);
 
-        const auto overwrites = archive.find_overwrites(env.out_dir);
+        const auto& weapon_meta = archive.resolve("data/ini/weapon.ini");
+        REQUIRE_THROWS_AS(
+            archive.read_entry_into(weapon_meta, [](std::size_t) -> uint8_t* { return nullptr; }, 4),
+            std::bad_alloc
+        );
+    }
+
+    SECTION("Positive and negative scenarios: Exact-entry filter overloads across get_entries, find_overwrites, extract_entries, and quota") {
+        std::vector<std::string> empty_list;
+        REQUIRE(archive.get_entries_exact(empty_list).empty());
+        REQUIRE(archive.find_overwrites_exact(env.out_dir, empty_list).empty());
+
+        std::vector<std::string> wanted = { "DATA/INI/WEAPON.INI", "README.TXT", "nonexistent.ini" };
+        const auto matched = archive.get_entries_exact(wanted);
+        REQUIRE(matched.size() == 2);
+
+        std::filesystem::create_directories(env.out_dir / "data" / "ini");
+        std::ofstream(env.out_dir / "data" / "ini" / "weapon.ini", std::ios::binary) << "Old";
+        std::ofstream(env.out_dir / "readme.txt", std::ios::binary) << "OldReadme";
+        std::ofstream(env.out_dir / "data" / "ini" / "armor.ini", std::ios::binary) << "OldArmor";
+
+        const auto overwrites = archive.find_overwrites_exact(env.out_dir, wanted);
         REQUIRE(overwrites.size() == 2);
 
-        REQUIRE(overwrites[0].entry.name == "data\\ini\\weapon.ini");
-        REQUIRE(overwrites[0].existing_size == 9);
-        REQUIRE_FALSE(overwrites[0].is_directory);
-        REQUIRE(overwrites[0].target_path == std::filesystem::weakly_canonical(env.out_dir) / "data" / "ini" / "weapon.ini");
+        archive.extract_entries(env.out_dir, wanted, {}, true, true);
+        std::ifstream in_wpn(env.out_dir / "data" / "ini" / "weapon.ini", std::ios::binary);
+        std::string wpn_str((std::istreambuf_iterator<char>(in_wpn)), std::istreambuf_iterator<char>());
+        REQUIRE(wpn_str == "Damage=50;Extra");
+        std::ifstream in_arm(env.out_dir / "data" / "ini" / "armor.ini", std::ios::binary);
+        std::string arm_str((std::istreambuf_iterator<char>(in_arm)), std::istreambuf_iterator<char>());
+        REQUIRE(arm_str == "OldArmor");
 
-        REQUIRE(overwrites[1].entry.name == "art\\hero.dds");
-        REQUIRE(overwrites[1].existing_size == 0);
-        REQUIRE(overwrites[1].is_directory);
-
-        // Value semantics (equality, ordering, and std::hash)
-        REQUIRE(overwrites[0] == overwrites[0]);
-        REQUIRE_FALSE(overwrites[0] == overwrites[1]);
-        REQUIRE((overwrites[0] < overwrites[1] || overwrites[1] < overwrites[0]));
-        REQUIRE(std::hash<BigOverwriteEntry>{}(overwrites[0]) == std::hash<BigOverwriteEntry>{}(overwrites[0]));
-
-        // Filter pattern scopes overwrite scan
-        const auto filtered = archive.find_overwrites(env.out_dir, "*.ini");
-        REQUIRE(filtered.size() == 1);
-        REQUIRE(filtered[0].entry.name == "data\\ini\\weapon.ini");
-    }
-
-    SECTION("Negative scenarios: Non-directory output path, closed archive, and security evasions") {
-        std::filesystem::path file_target = env.root_dir / "not_a_dir.txt";
-        std::ofstream(file_target) << "occupied";
-        REQUIRE_THROWS_AS(archive.find_overwrites(file_target), std::invalid_argument);
-
-        // Security validation runs even when output_dir does not exist
-        env.write_big_file("BIG4", { { "..\\escaped.txt", "evil" } });
-        BigArchive malicious(env.test_file);
-        REQUIRE_THROWS_AS(malicious.find_overwrites(env.out_dir), BigSecurityError);
+        REQUIRE_NOTHROW(archive.validate_extraction_quota_exact(wanted));
 
         archive.close();
-        REQUIRE_THROWS_AS(archive.find_overwrites(env.out_dir), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.get_entries_exact(wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.find_overwrites_exact(env.out_dir, wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.extract_entries(env.out_dir, wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.validate_extraction_quota_exact(wanted), BigArchiveError);
     }
-}
 
-TEST_CASE("BigArchive Transactional Safe Mode Extraction", "[big_unpack][safe_mode]") {
-    ScopedTempEnv env;
-
-    auto count_staging_dirs = [](const std::filesystem::path& dir) -> std::size_t {
-        if (!std::filesystem::exists(dir)) {
-            return 0;
+    SECTION("Negative scenario: validate_extraction_quota_exact enforces Zip-Bomb threshold") {
+        std::ofstream out(env.test_file, std::ios::binary);
+        out.write("BIG4", 4);
+        constexpr uint32_t file_count = 30;
+        constexpr uint32_t payload_size = 1024;
+        uint32_t header_size = 16 + file_count * 15;
+        uint32_t total_size = header_size + payload_size;
+        uint32_t le_total = lotm::core::to_little_endian(total_size);
+        uint32_t be_count = lotm::core::to_big_endian(file_count);
+        uint32_t be_header = lotm::core::to_big_endian(header_size);
+        out.write(reinterpret_cast<const char*>(&le_total), 4);
+        out.write(reinterpret_cast<const char*>(&be_count), 4);
+        out.write(reinterpret_cast<const char*>(&be_header), 4);
+        uint32_t be_offset = lotm::core::to_big_endian(header_size);
+        uint32_t be_size = lotm::core::to_big_endian(payload_size);
+        std::vector<std::string> all_names;
+        for (uint32_t i = 0; i < file_count; ++i) {
+            out.write(reinterpret_cast<const char*>(&be_offset), 4);
+            out.write(reinterpret_cast<const char*>(&be_size), 4);
+            char name[7];
+            std::snprintf(name, sizeof(name), "f%02u.in", i);
+            out.write(name, 7);
+            all_names.emplace_back(name);
         }
-        std::size_t count = 0;
-        for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-            const auto name = entry.path().filename().string();
-            if (name.starts_with(".lotm_stg_")) {
-                ++count;
-            }
-        }
-        return count;
-        };
+        std::vector<char> payload(payload_size, 'Z');
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        out.close();
 
-    auto read_file_str = [](const std::filesystem::path& p) -> std::string {
-        std::ifstream in(p, std::ios::binary);
-        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        };
-
-    SECTION("Positive scenario: Extracts new and overwritten files cleanly and removes staging directory") {
-        env.write_big_file("BIG4", {
-            { "a_existing.txt", "NEW_A" },
-            { "sub\\b_nested.txt", "NEW_B" },
-            { "empty.txt", "" }
-            });
-
-        std::filesystem::create_directories(env.out_dir);
-        std::ofstream(env.out_dir / "a_existing.txt", std::ios::binary) << "OLD_A";
-
-        BigArchive archive(env.test_file);
-        REQUIRE_NOTHROW(archive.extract_all(env.out_dir, {}, "", true, true));
-
-        REQUIRE(read_file_str(env.out_dir / "a_existing.txt") == "NEW_A");
-        REQUIRE(read_file_str(env.out_dir / "sub" / "b_nested.txt") == "NEW_B");
-        REQUIRE(std::filesystem::exists(env.out_dir / "empty.txt"));
-        REQUIRE(std::filesystem::file_size(env.out_dir / "empty.txt") == 0);
-        REQUIRE(count_staging_dirs(env.out_dir) == 0);
-
-        // Non-matching filter with safe_mode=true succeeds cleanly without staging artifacts
-        REQUIRE_NOTHROW(archive.extract_all(env.out_dir, {}, "*.nonexistent", true, true));
-        REQUIRE(count_staging_dirs(env.out_dir) == 0);
-    }
-
-    SECTION("Positive scenario: Handles case-insensitive duplicate archive entries in safe_mode") {
-        env.write_big_file("BIG4", {
-            { "dup.txt", "VERSION_1" },
-            { "DUP.TXT", "VERSION_2" }
-            });
-
-        BigArchive archive(env.test_file);
-        REQUIRE_NOTHROW(archive.extract_all(env.out_dir, {}, "", true, true));
-        REQUIRE(read_file_str(env.out_dir / "dup.txt") == "VERSION_2");
-        REQUIRE(count_staging_dirs(env.out_dir) == 0);
-    }
-
-    SECTION("Negative scenario: Cancellation mid-staging preserves pre-existing files and cleans up new output_dir") {
-        env.write_big_file("BIG4", {
-            { "a_first.txt", "NEW_FIRST" },
-            { "b_second.txt", "NEW_SECOND" }
-            });
-
-        BigArchive archive(env.test_file);
-
-        // Case 1: Pre-existing output_dir with colliding file stays untouched
-        std::filesystem::create_directories(env.out_dir);
-        std::ofstream(env.out_dir / "a_first.txt", std::ios::binary) << "ORIGINAL_FIRST";
-
-        int calls = 0;
-        auto cancel_on_second = [&](const ProgressReport&) -> bool {
-            return ++calls < 2;
-            };
-
-        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, cancel_on_second, "", true, true), BigArchiveError);
-        REQUIRE(read_file_str(env.out_dir / "a_first.txt") == "ORIGINAL_FIRST");
-        REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "b_second.txt"));
-        REQUIRE(count_staging_dirs(env.out_dir) == 0);
-
-        // Case 2: Newly created nested output_dir is removed completely on cancellation
-        std::filesystem::path nested_out = env.root_dir / "brand_new_parent" / "brand_new_out";
-        calls = 0;
-        REQUIRE_THROWS_AS(archive.extract_all(nested_out, cancel_on_second, "", true, true), BigArchiveError);
-        REQUIRE_FALSE(std::filesystem::exists(nested_out));
-        REQUIRE_FALSE(std::filesystem::exists(env.root_dir / "brand_new_parent"));
-    }
-
-    SECTION("Negative scenario: Mid-commit rollback on Windows file lock restores overwritten and removes new files") {
-        env.write_big_file("BIG4", {
-            { "a_existing.txt", "NEW_EXISTING_DATA" },
-            { "sub\\b_new.txt", "NEW_NESTED_DATA" },
-            { "c_locked.txt", "NEW_LOCKED_DATA" }
-            });
-
-        std::filesystem::create_directories(env.out_dir);
-        std::ofstream(env.out_dir / "a_existing.txt", std::ios::binary) << "OLD_EXISTING_DATA";
-        std::ofstream(env.out_dir / "c_locked.txt", std::ios::binary) << "LOCKED_ORIGINAL";
-
-        BigArchive archive(env.test_file);
-        const std::string locked_path = (env.out_dir / "c_locked.txt").string();
-        std::FILE* locked_file = _fsopen(locked_path.c_str(), "rb", 0x10);
-        REQUIRE(locked_file != nullptr);
-
-        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, {}, "", true, true), BigArchiveError);
-        std::fclose(locked_file);
-
-        // First committed file must be restored from backup; newly created file and subdir must be removed
-        REQUIRE(read_file_str(env.out_dir / "a_existing.txt") == "OLD_EXISTING_DATA");
-        REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "sub" / "b_new.txt"));
-        REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "sub"));
-        REQUIRE(read_file_str(env.out_dir / "c_locked.txt") == "LOCKED_ORIGINAL");
-        REQUIRE(count_staging_dirs(env.out_dir) == 0);
-    }
-
-    SECTION("Negative scenario: Mid-commit rollback on directory collision restores prior commits cleanly") {
-        env.write_big_file("BIG4", {
-            { "a_existing.txt", "NEW_EXISTING" },
-            { "sub\\b_new.txt", "NEW_NESTED" },
-            { "c_dir_conflict.txt", "PAYLOAD" }
-            });
-
-        std::filesystem::create_directories(env.out_dir);
-        std::ofstream(env.out_dir / "a_existing.txt", std::ios::binary) << "OLD_EXISTING";
-        std::filesystem::create_directories(env.out_dir / "c_dir_conflict.txt");
-
-        BigArchive archive(env.test_file);
-        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, {}, "", true, true), BigArchiveError);
-
-        REQUIRE(read_file_str(env.out_dir / "a_existing.txt") == "OLD_EXISTING");
-        REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "sub" / "b_new.txt"));
-        REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "sub"));
-        REQUIRE(std::filesystem::is_directory(env.out_dir / "c_dir_conflict.txt"));
-        REQUIRE(count_staging_dirs(env.out_dir) == 0);
-    }
-
-    SECTION("Negative scenarios: Reserved staging prefix, file-as-output-dir, and strict missing dir") {
-        env.write_big_file("BIG4", { { ".lotm_stg_evil\\payload.txt", "data" } });
-        BigArchive evil_arc(env.test_file);
-        REQUIRE_THROWS_AS(evil_arc.extract_all(env.out_dir, {}, "", true, true), BigSecurityError);
-
-        env.write_big_file("BIG4", { { "ok.txt", "data" } });
-        BigArchive ok_arc(env.test_file);
-
-        std::filesystem::path file_target = env.root_dir / "file_as_dir.txt";
-        std::ofstream(file_target) << "occupied";
-        REQUIRE_THROWS_AS(ok_arc.extract_all(file_target, {}, "", true, true), std::invalid_argument);
-        REQUIRE_THROWS_AS(ok_arc.extract_all(env.root_dir / "missing_strict", {}, "", false, true), std::invalid_argument);
+        BigArchive bomb(env.test_file);
+        REQUIRE_THROWS_AS(bomb.validate_extraction_quota_exact(all_names), BigSecurityError);
     }
 }

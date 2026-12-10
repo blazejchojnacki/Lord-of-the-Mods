@@ -1,6 +1,6 @@
 """
 @file src/lotm/ini/diagnostics.py
-@brief Structural scanning and AST inspection utilities for SAGE .ini, .inc, and .str files.
+@brief Structural scanning and AST inspection utilities for SAGE .ini and .inc files.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -13,31 +13,35 @@ import os
 from collections.abc import Buffer
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal, TypeAlias
 
 from lotm._core import ini as _ini
 
-from .parser import SUPPORTED_EXTENSIONS, RootItem
+from .parser import SUPPORTED_EXTENSIONS, AstNode, parse_ini
 
 ConstructFile = _ini.ConstructFile
 ConstructLevel = _ini.ConstructLevel
 DefineNode = _ini.DefineNode
+DiagnosticSeverity: TypeAlias = Literal["error", "warning"]
 IncludeNode = _ini.IncludeNode
+IniDiagnostic = _ini.IniDiagnostic
+IniError = _ini.IniError
+IniIoError = _ini.IniIoError
 IniParseError = _ini.IniParseError
 ScriptNode = _ini.ScriptNode
-StrEntry = _ini.StrEntry
 
 
 @dataclass(frozen=True)
 class IniInspectionReport:
     """
-    Structured summary of a parsed SAGE .ini, .inc, or .str document.
+    Structured summary of a parsed SAGE .ini or .inc document.
 
     Attributes
     ----------
     file_path : Path
         Path to the inspected configuration document.
     file_type : str
-        Normalized lowercase file extension ('.ini', '.inc', or '.str').
+        Normalized lowercase file extension ('.ini' or '.inc').
     start_level : int
         Recognized starting nesting depth (0 for top-level files, >=0 for .inc).
     define_count : int
@@ -45,9 +49,9 @@ class IniInspectionReport:
     include_count : int
         Total number of #include directives across all nesting levels.
     total_top_level_items : int
-        Number of root-level AST nodes or StrEntry items.
+        Number of root-level AST nodes.
     block_counts : dict[str, int]
-        Frequency map of top-level ConstructLevel classes or StrEntry categories.
+        Frequency map of top-level ConstructLevel classes and BeginScript blocks.
     errors : list[str]
         List of structural or delimiter mismatch diagnostics.
     warnings : list[str]
@@ -78,19 +82,22 @@ class IniInspectionReport:
     schemas: list[str] = field(default_factory=list)
 
 
-def _discover_scan_targets(target_path: str | os.PathLike[str]) -> list[Path]:
-    """Resolve a single file or recursively discover supported config files under a directory."""
+def _discover_scan_targets(
+    target_path: str | os.PathLike[str],
+    *,
+    recursive: bool = True,
+) -> list[Path]:
+    """Resolve a single file or discover supported config files under a directory."""
     target = Path(target_path)
     if not target.exists():
-        raise IniParseError(f"Target path does not exist: {target}")
+        raise IniIoError(f"Target path does not exist: {target}")
 
     if target.is_file():
         return [target]
 
+    iterator = target.rglob("*") if recursive else target.glob("*")
     return sorted(
-        p
-        for p in target.rglob("*")
-        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+        p for p in iterator if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
     )
 
 
@@ -107,7 +114,7 @@ def _scan_file_diagnostics(
     try:
         doc = ConstructFile(str(file_path), False)
         return list(doc.errors), list(doc.warnings)
-    except IniParseError as exc:
+    except IniError as exc:
         return [f"Fatal error while processing {file_path}: {exc}"], []
 
 
@@ -124,7 +131,7 @@ def scan_ini(
     Parameters
     ----------
     target_path : str | os.PathLike[str]
-        File path or root directory to scan recursively for .ini, .inc, and .str files.
+        File path or root directory to scan recursively for .ini and .inc files.
     strict : bool, default=False
         If True, raises IniParseError on the first file containing structural errors.
     include_warnings : bool, default=False
@@ -140,10 +147,11 @@ def scan_ini(
 
     Raises
     ------
-    IniParseError
-        If `target_path` does not exist, if `strict` is True and a scanned file contains
-        structural errors, or if `warn_as_error` is True and a scanned file contains
-        style warnings.
+    IniIoError
+        If `target_path` does not exist.
+    IniError
+        If `strict` is True and a scanned file contains structural, I/O, or security errors,
+        or if `warn_as_error` is True and a scanned file contains style warnings.
 
     Examples
     --------
@@ -163,15 +171,15 @@ def scan_ini(
     return report
 
 
-def _count_defines(items: list[RootItem]) -> int:
+def _count_defines(items: list[AstNode]) -> int:
     """Count top-level DefineNode instances in a root AST item list."""
     return sum(1 for node in items if isinstance(node, DefineNode))
 
 
-def _count_includes_iterative(items: list[RootItem]) -> int:
+def _count_includes_iterative(items: list[AstNode]) -> int:
     """Count IncludeNode instances iteratively across an AST item list."""
     count = 0
-    stack: list[RootItem] = list(items)
+    stack: list[AstNode] = list(items)
     while stack:
         node = stack.pop()
         if isinstance(node, IncludeNode):
@@ -194,7 +202,7 @@ def inspect_ini(
     Parameters
     ----------
     file_path : str | os.PathLike[str]
-        Path to the .ini, .inc, or .str file.
+        Path to the .ini or .inc file.
     strict : bool, default=False
         If True, raises IniParseError if structural errors are present.
     warn_as_error : bool, default=False
@@ -209,8 +217,8 @@ def inspect_ini(
 
     Raises
     ------
-    IniParseError
-        If the file cannot be parsed, if `strict` is True and structural errors exist,
+    IniError
+        If the file cannot be opened or parsed, if `strict` is True and structural errors exist,
         or if `warn_as_error` is True and style warnings exist.
 
     Examples
@@ -235,10 +243,7 @@ def inspect_ini(
     block_counts: dict[str, int] = {}
     for item in top_items:
         if isinstance(item, ConstructLevel):
-            key = item._class or "<AnonymousBlock>"
-            block_counts[key] = block_counts.get(key, 0) + 1
-        elif isinstance(item, StrEntry):
-            key = item.category or "<Uncategorized>"
+            key = item.delimiter or "<AnonymousBlock>"
             block_counts[key] = block_counts.get(key, 0) + 1
         elif isinstance(item, ScriptNode):
             block_counts["BeginScript"] = block_counts.get("BeginScript", 0) + 1
@@ -255,3 +260,42 @@ def inspect_ini(
         warnings=warnings,
         schemas=schemas,
     )
+
+
+def validate_ini(
+    file_path: str | os.PathLike[str],
+    *,
+    file_content: str | Buffer | None = None,
+) -> list[IniDiagnostic]:
+    """
+    Parse a SAGE `.ini` or `.inc` file in non-strict mode and run iterative AST validation.
+
+    Parameters
+    ----------
+    file_path : str | os.PathLike[str]
+        Source configuration file path.
+    file_content : str | Buffer | None, default=None
+        Optional in-memory string or binary buffer protocol object.
+
+    Returns
+    -------
+    list[IniDiagnostic]
+        Structured AST validation diagnostics in document order.
+
+    Raises
+    ------
+    IniIoError
+        If reading the source file from disk fails.
+    IniSecurityError
+        If file size, nesting depth, or 32-bit SAGE buffer limits are exceeded.
+    IniParseError
+        If the file extension is unsupported.
+
+    Examples
+    --------
+    >>> diags = validate_ini("Armor.ini", file_content="Armor HeroArmor\\n")
+    >>> [d.code for d in diags]
+    ['unclosed-block']
+    """
+    doc = parse_ini(file_path, strict=False, file_content=file_content)
+    return doc.validate()

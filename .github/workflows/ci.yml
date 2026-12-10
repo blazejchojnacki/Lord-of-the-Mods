@@ -71,16 +71,23 @@ jobs:
             --sources "${{ github.workspace }}\src" `
             --sources "${{ github.workspace }}\include" `
             --excluded_sources "${{ github.workspace }}\tests" `
-            --export_type binary:cpp_tests.cov `
+            --export_type binary:cpp_big.cov `
             -- .\build\tests\lotm_big_tests.exe
           & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
             --sources "${{ github.workspace }}\src" `
             --sources "${{ github.workspace }}\include" `
             --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_tests.cov `
+            --input_coverage cpp_big.cov `
+            --export_type binary:cpp_ini.cov `
+            -- .\build\tests\lotm_ini_tests.exe
+          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
+            --sources "${{ github.workspace }}\src" `
+            --sources "${{ github.workspace }}\include" `
+            --excluded_sources "${{ github.workspace }}\tests" `
+            --input_coverage cpp_ini.cov `
             --export_type cobertura:cpp-coverage.xml `
             --export_type html:coverage_cpp `
-            -- .\build\tests\lotm_ini_tests.exe
+            -- .\build\tests\lotm_strings_tests.exe
 
       - name: Upload C++ Coverage Report
         uses: actions/upload-artifact@v4
@@ -140,7 +147,7 @@ jobs:
             & $venvLotm --help | Out-Null
             & $venvLotmBig --help | Out-Null
             & $venvPython -m lotm --help | Out-Null
-            & $venvPython -c "import lotm, lotm.big, lotm.ini, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+            & $venvPython -c "import lotm, lotm.big, lotm.ini, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"
             & $venvPython -m pip install mypy pytest
             & $venvPython -m mypy (Join-Path "${{ github.workspace }}" "src\lotm")
             & $venvPython -m pytest --doctest-modules --pyargs lotm
@@ -157,9 +164,13 @@ jobs:
           lotm --help
           lotm big --help
           lotm ini --help
-          lotm ini scan --help
-          lotm ini format --help
+          lotm ini check --help
+          lotm ini fix --help
           lotm ini inspect --help
+          lotm strings --help
+          lotm strings check --help
+          lotm strings fix --help
+          lotm strings inspect --help
           lotm-big --version
           lotm-big --help
           lotm-big pack --help
@@ -169,6 +180,7 @@ jobs:
           python -m lotm --help
           python -m lotm.big --help
           python -c "import lotm.pipeline; assert hasattr(lotm.pipeline, 'ArchiveEditor')"
+          python -c "import lotm.strings; assert hasattr(lotm.strings, 'parse_str')"
           python -c "import lotm.workspace; assert hasattr(lotm.workspace, 'analyze_workspace')"
 
   stable-abi-smoke-test:
@@ -201,4 +213,4 @@ jobs:
           lotm --version
           lotm --help | Out-Null
           lotm-big --help | Out-Null
-          python -c "import lotm, lotm.big, lotm.ini, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+          python -c "import lotm, lotm.big, lotm.ini, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"

@@ -10,12 +10,11 @@
 #pragma once
 
 #include <core/string_utils.hpp>
+#include <core/text_utils.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <vector>
 
 namespace lotm::ini {
@@ -27,6 +26,7 @@ namespace lotm::ini {
      * (or static `"="` / `":"` literals), avoiding per-token heap allocations and separator mutations.
      */
     struct LexedLine {
+        std::string_view code_view{};
         std::vector<std::string_view> words{};
         std::vector<std::string_view> words_signs{};
         std::vector<std::string_view> line_tokens{};
@@ -39,73 +39,22 @@ namespace lotm::ini {
         using lotm::core::rstrip_view;
         using lotm::core::trim_view;
         using lotm::core::iequals_ascii;
+        using lotm::core::collapse_whitespace;
+        using lotm::core::find_comment_start;
 
         [[nodiscard]] constexpr bool is_lex_space(char c) noexcept {
             return lotm::core::is_ascii_space(c);
         }
 
-        [[nodiscard]] inline std::string collapse_whitespace(std::string_view sv) {
-            std::string result;
-            result.reserve(sv.size());
-
-            std::size_t pos = 0;
-            const std::size_t len = sv.size();
-            while (pos < len) {
-                while (pos < len && is_lex_space(sv[pos])) {
-                    ++pos;
-                }
-                if (pos >= len) {
-                    break;
-                }
-                const std::size_t start = pos;
-                while (pos < len && !is_lex_space(sv[pos])) {
-                    ++pos;
-                }
-                if (!result.empty()) {
-                    result.push_back(' ');
-                }
-                result.append(sv.substr(start, pos - start));
-            }
-            return result;
-        }
-
-        /**
-         * @brief Finds the starting index of a comment (';' or '//') outside of double quotes
-         *        while ignoring escaped quotes ('\"') and '//' immediately preceded by ':' (such as 'http://').
-         */
-        [[nodiscard]] constexpr std::size_t find_comment_start(std::string_view raw_line) noexcept {
-            bool in_quotes = false;
-            const std::size_t len = raw_line.size();
-
-            for (std::size_t i = 0; i < len; ++i) {
-                const char c = raw_line[i];
-                if (c == '\\' && in_quotes && (i + 1) < len && raw_line[i + 1] == '"') {
-                    ++i;
-                    continue;
-                }
-                if (c == '"') {
-                    in_quotes = !in_quotes;
-                }
-                else if (!in_quotes) {
-                    if (c == ';') {
-                        return i;
-                    }
-                    if (c == '/' && (i + 1) < len && raw_line[i + 1] == '/') {
-                        if (i == 0 || raw_line[i - 1] != ':') {
-                            return i;
-                        }
-                    }
-                }
-            }
-            return std::string_view::npos;
-        }
-
     } // namespace detail
+
+    using lotm::core::for_each_line_view;
 
     /**
      * @brief Populates an existing LexedLine from a raw line view, reusing vector capacities across lines.
      */
     inline void lex_line_into(std::string_view raw_line, LexedLine& out) {
+        out.code_view = {};
         out.words.clear();
         out.words_signs.clear();
         out.line_tokens.clear();
@@ -118,6 +67,7 @@ namespace lotm::ini {
             code_part = raw_line.substr(0, comment_index);
             out.comment = detail::collapse_whitespace(raw_line.substr(comment_index));
         }
+        out.code_view = code_part;
 
         const std::size_t len = code_part.size();
 
@@ -182,43 +132,62 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Iterates over lines in a contiguous buffer matching Python's `splitlines()` behavior without allocating line strings.
+     * @brief Splits a header argument tail into zero-copy tokens, keeping double-quoted strings intact.
+     *
+     * Quoted literals (e.g. `"Courier New"`) and escaped quotes (`\"`) remain intact as a single
+     * token with surrounding quotes preserved for lossless roundtrip serialization.
      */
-    template <typename Callback>
-    inline void for_each_line_view(std::string_view content, Callback&& callback) {
+    inline void extract_header_args_into(
+        std::string_view tail,
+        std::vector<std::string_view>& out
+    ) {
+        out.clear();
+        const std::size_t len = tail.size();
         std::size_t pos = 0;
-        std::size_t line_num = 1;
-        const std::size_t len = content.size();
 
         while (pos < len) {
-            std::size_t idx = pos;
-            while (idx < len && content[idx] != '\n' && content[idx] != '\r') {
-                ++idx;
+            while (pos < len && detail::is_lex_space(tail[pos])) {
+                ++pos;
+            }
+            if (pos >= len) {
+                break;
             }
 
-            const std::string_view line = content.substr(pos, idx - pos);
-            if constexpr (std::is_invocable_r_v<bool, Callback, std::string_view, std::size_t>) {
-                if (!callback(line, line_num)) {
-                    return;
-                }
-            }
-            else {
-                callback(line, line_num);
-            }
-
-            ++line_num;
-            if (idx < len) {
-                if (content[idx] == '\r' && (idx + 1) < len && content[idx + 1] == '\n') {
-                    pos = idx + 2;
+            const std::size_t start = pos;
+            bool in_quotes = false;
+            while (pos < len) {
+                const char c = tail[pos];
+                if (in_quotes) {
+                    if (c == '\\' && (pos + 1) < len && tail[pos + 1] == '"') {
+                        pos += 2;
+                        continue;
+                    }
+                    if (c == '"') {
+                        in_quotes = false;
+                    }
+                    ++pos;
                 }
                 else {
-                    pos = idx + 1;
+                    if (detail::is_lex_space(c)) {
+                        break;
+                    }
+                    if (c == '"') {
+                        in_quotes = true;
+                    }
+                    ++pos;
                 }
             }
-            else {
-                pos = len;
-            }
+            out.push_back(tail.substr(start, pos - start));
         }
+    }
+
+    /**
+     * @brief Convenience overload returning quote-aware zero-copy header argument slices.
+     */
+    [[nodiscard]] inline std::vector<std::string_view> extract_header_args(std::string_view tail) {
+        std::vector<std::string_view> result;
+        extract_header_args_into(tail, result);
+        return result;
     }
 
 } // namespace lotm::ini

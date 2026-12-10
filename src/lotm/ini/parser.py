@@ -1,6 +1,6 @@
 """
 @file src/lotm/ini/parser.py
-@brief High-level Python entry points for parsing SAGE .ini, .inc, and .str configuration files.
+@brief High-level Python entry points for parsing SAGE .ini and .inc configuration files.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -15,6 +15,7 @@ from typing import TypeAlias
 
 from lotm._core import ini as _ini
 
+Arity = _ini.Arity
 DelimiterGroup = _ini.DelimiterGroup
 CommentNode = _ini.CommentNode
 StatementNode = _ini.StatementNode
@@ -22,18 +23,18 @@ IncludeNode = _ini.IncludeNode
 DefineNode = _ini.DefineNode
 ScriptNode = _ini.ScriptNode
 ConstructLevel = _ini.ConstructLevel
-StrEntry = _ini.StrEntry
-StrDocument = _ini.StrDocument
-StrParser = _ini.StrParser
 ConstructFile = _ini.ConstructFile
+IniError = _ini.IniError
 IniParseError = _ini.IniParseError
+IniIoError = _ini.IniIoError
+IniSecurityError = _ini.IniSecurityError
+IniAmbiguousMatchError = _ini.IniAmbiguousMatchError
 
 AstNode: TypeAlias = (
     CommentNode | StatementNode | IncludeNode | DefineNode | ScriptNode | ConstructLevel
 )
-RootItem: TypeAlias = AstNode | StrEntry
 
-SUPPORTED_EXTENSIONS = (".ini", ".inc", ".str")
+SUPPORTED_EXTENSIONS = (".ini", ".inc")
 
 
 def recognize_structure(
@@ -41,7 +42,7 @@ def recognize_structure(
     file_content: str | Buffer | None = None,
 ) -> tuple[DelimiterGroup | None, int]:
     """
-    Recognize the delimiter group and starting nesting depth of a SAGE .ini, .inc, or .str file.
+    Recognize the delimiter group and starting nesting depth of a SAGE .ini or .inc file.
 
     Parameters
     ----------
@@ -60,9 +61,10 @@ def recognize_structure(
 
     Raises
     ------
-    IniParseError
-        If `file_content` is `None` and the file cannot be opened or mapped from disk,
-        or if the input exceeds `MAX_INI_FILE_SIZE`.
+    IniIoError
+        If `file_content` is `None` and the file cannot be opened or mapped from disk.
+    IniSecurityError
+        If the input exceeds `MAX_INI_FILE_SIZE`.
 
     Examples
     --------
@@ -84,7 +86,7 @@ def parse_ini(
     file_content: str | Buffer | None = None,
 ) -> ConstructFile:
     """
-    Parse a SAGE .ini, .inc, or .str configuration file into a ConstructFile AST.
+    Parse a SAGE .ini or .inc configuration file into a ConstructFile AST.
 
     Parameters
     ----------
@@ -104,8 +106,11 @@ def parse_ini(
     Raises
     ------
     IniParseError
-        If the file path or extension is invalid, if strict mode detects structural
-        mismatches, or if SAGE engine depth/buffer bounds are exceeded.
+        If the file path extension is invalid or strict mode detects structural mismatches.
+    IniIoError
+        If `file_content` is `None` and the file cannot be opened or mapped from disk.
+    IniSecurityError
+        If SAGE engine depth, file-size, or buffer bounds are exceeded.
 
     Examples
     --------
@@ -114,45 +119,3 @@ def parse_ini(
     1
     """
     return ConstructFile(os.fspath(file_path), strict, file_content)
-
-
-def parse_str(
-    file_path: str | os.PathLike[str],
-    *,
-    strict: bool = False,
-    file_content: str | Buffer | None = None,
-) -> StrDocument:
-    """
-    Parse a SAGE .str localization file into a dedicated StrDocument AST.
-
-    Parameters
-    ----------
-    file_path : str | os.PathLike[str]
-        Path to the .str localization file.
-    strict : bool, default=False
-        If True, raises IniParseError on unclosed entries or orphaned statements.
-    file_content : str | Buffer | None, default=None
-        Optional in-memory string or binary buffer protocol object.
-        Reads from disk when None.
-
-    Returns
-    -------
-    StrDocument
-        Parsed localization document.
-
-    Raises
-    ------
-    IniParseError
-        If the file extension is not '.str', the file does not exist on disk when
-        `file_content` is None, strict mode detects structural errors, or SAGE engine
-        buffer bounds are exceeded.
-
-    Examples
-    --------
-    >>> doc = parse_str("lotr.str", file_content='OBJECT:Unit\\n"Soldier"\\nEnd\\n')
-    >>> len(doc.entries)
-    1
-    """
-    if isinstance(file_content, Buffer):
-        return _ini.parse_str_buffer(os.fspath(file_path), strict, file_content)
-    return StrParser.parse_file(os.fspath(file_path), strict, file_content)

@@ -7,6 +7,8 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 import importlib
 
 
@@ -27,6 +29,7 @@ def test_big_subpackage_exports() -> None:
     assert hasattr(big, "BigOverwriteEntry")
     assert hasattr(big, "ProgressReport")
     assert hasattr(big, "BigDiff")
+    assert hasattr(big, "BigDiffModifiedEntry")
     assert hasattr(big, "BigDiffResult")
     assert hasattr(big, "BigOverlay")
     assert hasattr(big, "BigOverlayEntry")
@@ -35,8 +38,14 @@ def test_big_subpackage_exports() -> None:
     assert hasattr(big, "BigArchiveError")
     assert hasattr(big, "BigFormatError")
     assert hasattr(big, "BigSecurityError")
+    assert hasattr(big, "BigEntryNotFoundError")
+    assert hasattr(big, "BigCancelledError")
+    assert issubclass(big.BigArchiveError, RuntimeError)
     assert issubclass(big.BigFormatError, big.BigArchiveError)
     assert issubclass(big.BigSecurityError, big.BigArchiveError)
+    assert issubclass(big.BigEntryNotFoundError, big.BigArchiveError)
+    assert issubclass(big.BigEntryNotFoundError, KeyError)
+    assert issubclass(big.BigCancelledError, big.BigArchiveError)
 
     # Pure Python API helpers
     assert hasattr(big, "create_patch")

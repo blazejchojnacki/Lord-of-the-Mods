@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lotm import big, ini, workspace
+from lotm import big, strings, workspace
 from lotm.workspace.tracer import (
     _extract_construct_tokens,
     _split_statement_key_value,
@@ -290,7 +290,7 @@ def test_trace_str_usage_across_contexts(tmp_path: Path) -> None:
     gondor_doc = idx.ini_documents["data/ini/object/gondor.ini"]
     anim_blk = gondor_doc.find_block("AnimationState", "MOVING", recursive=True)
     assert anim_blk is not None
-    anim_blk.identifier = "OBJECT:GondorAragorn"
+    anim_blk.args = [*anim_blk.args, "OBJECT:GondorAragorn"]
     aragorn_with_hdr = workspace.trace_str_usage(idx, "OBJECT:GondorAragorn")
     assert {(r.context, r.property_key) for r in aragorn_with_hdr.references} == {
         ("statement", "DisplayName"),
@@ -399,7 +399,7 @@ def test_workspace_index_overlays_and_str_parse_errors(tmp_path: Path) -> None:
         'GUI\n    "Bare Header"\nEnd\n',
         encoding="utf-8",
     )
-    overlong_ident = "I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 5)
+    overlong_ident = "I" * (strings.SAGE_MAX_IDENTIFIER_LEN + 5)
     (err_ws / "lang" / "fatal_bounds.str").write_text(
         f'OBJECT:{overlong_ident}\n    "TooLong"\nEnd\n',
         encoding="utf-8",
@@ -413,7 +413,7 @@ def test_workspace_index_overlays_and_str_parse_errors(tmp_path: Path) -> None:
         "lang/fatal_bounds.str",
     }
 
-    with pytest.raises(ini.IniParseError):
+    with pytest.raises(strings.StrError):
         workspace.index_workspace(err_ws, strict=True)
 
 

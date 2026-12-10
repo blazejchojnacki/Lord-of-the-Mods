@@ -1,6 +1,6 @@
 /**
  * @file include/ini/schema_rules.hpp
- * @brief Delimiter rule types, compile-time/runtime compilation and matching helpers, and DelimiterGroup handle.
+ * @brief Delimiter rule types and compile-time/runtime compilation and matching helpers.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -15,13 +15,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace lotm::ini {
@@ -40,29 +37,90 @@ namespace lotm::ini {
     };
 
     /**
+     * @brief Expected argument count constraint for a block header delimiter rule.
+     */
+    enum class Arity : std::uint8_t {
+        Zero,
+        One,
+        Two,
+        Any
+    };
+
+    /**
+     * @brief Returns the fixed argument count for bounded Arity values, or nullopt for Arity::Any.
+     */
+    [[nodiscard]] constexpr std::optional<std::size_t> fixed_arity_count(Arity arity) noexcept {
+        switch (arity) {
+        case Arity::Zero:
+            return std::size_t{ 0 };
+        case Arity::One:
+            return std::size_t{ 1 };
+        case Arity::Two:
+            return std::size_t{ 2 };
+        case Arity::Any:
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Checks whether `arg_count` satisfies an `Arity` constraint.
+     */
+    [[nodiscard]] constexpr bool matches_arity(Arity arity, std::size_t arg_count) noexcept {
+        const auto expected = fixed_arity_count(arity);
+        return !expected.has_value() || arg_count == *expected;
+    }
+
+    /**
+     * @brief Returns a concise diagnostic label for an Arity expectation.
+     */
+    [[nodiscard]] constexpr std::string_view arity_label(Arity arity) noexcept {
+        switch (arity) {
+        case Arity::Zero:
+            return "0";
+        case Arity::One:
+            return "1";
+        case Arity::Two:
+            return "2";
+        case Arity::Any:
+            return "any";
+        }
+        return "any";
+    }
+
+    /**
      * @brief Pre-tokenized delimiter rule isomorphic to a constexpr table entry.
      *
-     * Trailing or infix '=' in a `ConstructClass` rule (e.g. "Draw =") and leading '=' in a
+     * Trailing or infix '=' in a `ConstructClass` rule (e.g. "Draw = <arg> <arg>") and leading '=' in a
      * `StructuredValue` rule (e.g. "= FCurve") are treated as optional separator tokens during
      * matching, while `expects_equals` and `equals_after_word` record the canonical '=' position
-     * for style warnings and `FormatOptions::enforce_equals`.
+     * for style warnings and `IniFormatOptions::enforce_equals`.
+     * Trailing `<placeholder>` tokens encode header arity (`0`, `1`, `2`, or `<*>`/`<*list>`/`<flags*>` for `Any`),
+     * while `raw` holds the zero-copy delimiter specification slice preceding any placeholders.
      */
     struct DelimiterRule {
         std::string_view raw{};
+        std::string_view template_raw{};
         std::array<std::string_view, MAX_RULE_TOKENS> match_tokens{};
         std::size_t token_count{ 0 };
         std::size_t word_count{ 0 };
         std::size_t equals_after_word{ 0 };
         DelimiterKind kind{ DelimiterKind::ConstructClass };
         bool expects_equals{ false };
+        Arity arity{ Arity::Zero };
 
         [[nodiscard]] constexpr std::span<const std::string_view> tokens() const noexcept {
             return std::span<const std::string_view>{match_tokens.data(), token_count};
         }
 
+        [[nodiscard]] constexpr bool matches_arity(std::size_t arg_count) const noexcept {
+            return lotm::ini::matches_arity(arity, arg_count);
+        }
+
         [[nodiscard]] constexpr bool operator==(const DelimiterRule& other) const noexcept {
             if (kind != other.kind ||
                 expects_equals != other.expects_equals ||
+                arity != other.arity ||
                 equals_after_word != other.equals_after_word ||
                 token_count != other.token_count ||
                 word_count != other.word_count ||
@@ -170,12 +228,6 @@ namespace lotm::ini {
     };
 
     using SchemaGroup = std::span<const SchemaLevel>;
-
-    inline constexpr std::size_t INI_DELIMITER_GROUP_COUNT = 31;
-    extern const std::array<SchemaGroup, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUPS;
-    extern const std::array<std::string_view, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUP_NAMES;
-    extern const std::array<SchemaLevel, 1> STR_DELIMITER_GROUP;
-    extern const std::string_view STR_DELIMITER_GROUP_NAME;
 
     namespace detail {
 
@@ -325,29 +377,132 @@ namespace lotm::ini {
             return rule_idx == k;
         }
 
+        struct ParsedTemplateSpec {
+            std::string_view delim_prefix{};
+            Arity arity{ Arity::Zero };
+            bool valid{ true };
+        };
+
         /**
-         * @brief Counts the total number of match tokens (`:` and words) in a delimiter specification.
+         * @brief Splits a delimiter template string into its delimiter prefix and compiled Arity.
+         *
+         * Placeholders must trail the delimiter keyword(s) and be enclosed in `<...>`:
+         * - 0 placeholders -> `Arity::Zero`
+         * - 1 placeholder (e.g. `"Object <arg>"`) -> `Arity::One`
+         * - 2 placeholders (e.g. `"ChildObject <arg> <arg>"`) -> `Arity::Two`
+         * - Any placeholder containing `*` (e.g. `"<*>"`, `"<*list>"`, `"<flags*>"`) -> `Arity::Any`
          */
-        [[nodiscard]] constexpr std::size_t count_rule_tokens(std::string_view delim) noexcept {
-            std::size_t count = 0;
-            std::size_t pos = 0;
-            const std::size_t len = delim.size();
+        [[nodiscard]] constexpr ParsedTemplateSpec parse_template_spec(std::string_view spec) noexcept {
+            ParsedTemplateSpec out{};
+            const std::size_t len = spec.size();
+
+            std::size_t first_lt = std::string_view::npos;
+            for (std::size_t i = 0; i < len; ++i) {
+                if (spec[i] == '>') {
+                    out.valid = false;
+                    return out;
+                }
+                if (spec[i] == '<') {
+                    first_lt = i;
+                    break;
+                }
+            }
+
+            if (first_lt == std::string_view::npos) {
+                out.delim_prefix = lotm::core::trim_view(spec);
+                out.arity = Arity::Zero;
+                out.valid = true;
+                return out;
+            }
+
+            out.delim_prefix = lotm::core::trim_view(spec.substr(0, first_lt));
+
+            std::size_t pos = first_lt;
+            std::size_t placeholder_count = 0;
+            bool saw_wildcard = false;
+
             while (pos < len) {
-                while (pos < len && is_delim_space(delim[pos])) {
+                while (pos < len && is_delim_space(spec[pos])) {
                     ++pos;
                 }
                 if (pos >= len) {
                     break;
                 }
-                if (delim[pos] == '=') {
+                if (spec[pos] != '<') {
+                    out.valid = false;
+                    return out;
+                }
+
+                ++pos;
+                const std::size_t inner_start = pos;
+                bool closed = false;
+                while (pos < len) {
+                    if (spec[pos] == '<') {
+                        out.valid = false;
+                        return out;
+                    }
+                    if (spec[pos] == '>') {
+                        closed = true;
+                        break;
+                    }
                     ++pos;
                 }
-                else if (delim[pos] == ':') {
+                if (!closed) {
+                    out.valid = false;
+                    return out;
+                }
+
+                const std::string_view inner = lotm::core::trim_view(spec.substr(inner_start, pos - inner_start));
+                if (inner.empty()) {
+                    out.valid = false;
+                    return out;
+                }
+                if (inner.find('*') != std::string_view::npos) {
+                    saw_wildcard = true;
+                }
+                ++placeholder_count;
+                ++pos;
+            }
+
+            if (saw_wildcard) {
+                out.arity = Arity::Any;
+            }
+            else if (placeholder_count == 1) {
+                out.arity = Arity::One;
+            }
+            else if (placeholder_count == 2) {
+                out.arity = Arity::Two;
+            }
+            else {
+                out.valid = false;
+            }
+            return out;
+        }
+
+        /**
+         * @brief Counts the total number of match tokens (`:` and words) in a delimiter specification prefix.
+         */
+        [[nodiscard]] constexpr std::size_t count_rule_tokens(std::string_view delim) noexcept {
+            const std::string_view prefix = parse_template_spec(delim).delim_prefix;
+            std::size_t count = 0;
+            std::size_t pos = 0;
+            const std::size_t len = prefix.size();
+            while (pos < len) {
+                while (pos < len && is_delim_space(prefix[pos])) {
+                    ++pos;
+                }
+                if (pos >= len) {
+                    break;
+                }
+                if (prefix[pos] == '=') {
+                    ++pos;
+                }
+                else if (prefix[pos] == ':') {
                     ++count;
                     ++pos;
                 }
                 else {
-                    while (pos < len && !is_delim_space(delim[pos]) && delim[pos] != '=' && delim[pos] != ':') {
+                    while (pos < len && !is_delim_space(prefix[pos]) && prefix[pos] != '=' && prefix[pos] != ':') {
                         ++pos;
                     }
                     ++count;
@@ -359,26 +514,31 @@ namespace lotm::ini {
     } // namespace detail
 
     /**
-     * @brief Tokenizes a raw delimiter specification into a DelimiterRule at compile time or runtime without heap allocation.
+     * @brief Tokenizes a delimiter template string into a DelimiterRule at compile time or runtime without heap allocation.
      *
      * Note: For runtime usage, the backing memory of `delim` must outlive the returned DelimiterRule.
      */
     [[nodiscard]] constexpr DelimiterRule compile_delimiter_rule(std::string_view delim) noexcept {
+        const detail::ParsedTemplateSpec parsed = detail::parse_template_spec(delim);
+        const std::string_view prefix = parsed.delim_prefix;
+
         DelimiterRule rule{};
-        rule.raw = delim;
+        rule.raw = prefix;
+        rule.template_raw = delim;
+        rule.arity = parsed.arity;
 
         std::size_t pos = 0;
-        const std::size_t len = delim.size();
+        const std::size_t len = prefix.size();
 
         while (pos < len) {
-            while (pos < len && detail::is_delim_space(delim[pos])) {
+            while (pos < len && detail::is_delim_space(prefix[pos])) {
                 ++pos;
             }
             if (pos >= len) {
                 break;
             }
 
-            if (delim[pos] == '=') {
+            if (prefix[pos] == '=') {
                 if (rule.token_count == 0 && !rule.expects_equals) {
                     rule.kind = DelimiterKind::StructuredValue;
                     rule.expects_equals = true;
@@ -390,7 +550,7 @@ namespace lotm::ini {
                 }
                 ++pos;
             }
-            else if (delim[pos] == ':') {
+            else if (prefix[pos] == ':') {
                 if (rule.token_count < MAX_RULE_TOKENS) {
                     rule.match_tokens[rule.token_count++] = ":";
                 }
@@ -398,11 +558,11 @@ namespace lotm::ini {
             }
             else {
                 const std::size_t start = pos;
-                while (pos < len && !detail::is_delim_space(delim[pos]) && delim[pos] != '=' && delim[pos] != ':') {
+                while (pos < len && !detail::is_delim_space(prefix[pos]) && prefix[pos] != '=' && prefix[pos] != ':') {
                     ++pos;
                 }
                 if (rule.token_count < MAX_RULE_TOKENS) {
-                    rule.match_tokens[rule.token_count++] = delim.substr(start, pos - start);
+                    rule.match_tokens[rule.token_count++] = prefix.substr(start, pos - start);
                 }
                 ++rule.word_count;
             }
@@ -412,7 +572,7 @@ namespace lotm::ini {
     }
 
     /**
-     * @brief Compiles, stably sorts, and first-character-buckets an array of raw delimiter strings at compile time.
+     * @brief Compiles, stably sorts, and first-character-buckets an array of delimiter template strings at compile time.
      */
     template <std::size_t N>
     [[nodiscard]] constexpr CompiledRuleLevel<N> compile_static_rules(
@@ -565,10 +725,13 @@ namespace lotm::ini {
 
         [[nodiscard]] constexpr bool validate_static_level(SchemaLevel level) noexcept {
             for (const auto& rule : level.rules) {
+                if (!parse_template_spec(rule.template_raw).valid) {
+                    return false;
+                }
                 if (rule.token_count == 0 || rule.word_count == 0) {
                     return false;
                 }
-                if (count_rule_tokens(rule.raw) > MAX_RULE_TOKENS) {
+                if (count_rule_tokens(rule.template_raw) > MAX_RULE_TOKENS) {
                     return false;
                 }
                 if (rule.raw.size() > MAX_DELIMITER_LEN) {
@@ -578,397 +741,6 @@ namespace lotm::ini {
             return true;
         }
 
-        /**
-         * @brief Validates a user-supplied DelimiterGroup name before storing it.
-         * @throws std::invalid_argument If containing newlines or exceeding MAX_DELIMITER_LEN.
-         */
-        inline void validate_group_name(std::string_view group_name) {
-            for (const char c : group_name) {
-                if (c == '\r' || c == '\n') {
-                    throw std::invalid_argument("DelimiterGroup name cannot contain newline characters.");
-                }
-            }
-            if (group_name.size() > MAX_DELIMITER_LEN) {
-                throw std::invalid_argument(
-                    "DelimiterGroup name length (" + std::to_string(group_name.size()) +
-                    ") exceeds maximum allowed length (" + std::to_string(MAX_DELIMITER_LEN) + ")."
-                );
-            }
-        }
-
-        /**
-         * @brief Validates a user-supplied delimiter specification before compiling it into a DelimiterGroup.
-         * @throws std::invalid_argument If empty, malformed, containing newlines/comments, or exceeding token/length bounds.
-         */
-        inline void validate_delimiter_spec(std::string_view delim) {
-            for (std::size_t i = 0; i < delim.size(); ++i) {
-                const char c = delim[i];
-                if (c == '\r' || c == '\n') {
-                    throw std::invalid_argument("Delimiter specification cannot contain newline characters.");
-                }
-                if (c == ';' || (c == '/' && (i + 1) < delim.size() && delim[i + 1] == '/')) {
-                    throw std::invalid_argument("Delimiter specification cannot contain comment markers.");
-                }
-            }
-
-            std::string_view clean = lotm::core::trim_view(delim);
-            while (!clean.empty() && (clean.back() == '=' || clean.back() == ' ')) {
-                clean.remove_suffix(1);
-            }
-            while (!clean.empty() && (clean.front() == '=' || clean.front() == ' ')) {
-                clean.remove_prefix(1);
-            }
-            if (clean.size() > MAX_DELIMITER_LEN) {
-                throw std::invalid_argument(
-                    "Delimiter specification length (" + std::to_string(clean.size()) +
-                    ") exceeds maximum allowed length (" + std::to_string(MAX_DELIMITER_LEN) + ")."
-                );
-            }
-
-            const std::size_t tok_count = count_rule_tokens(delim);
-            if (tok_count == 0) {
-                throw std::invalid_argument("Delimiter specification cannot be empty or contain only '='.");
-            }
-            if (tok_count > MAX_RULE_TOKENS) {
-                throw std::invalid_argument(
-                    "Delimiter specification token count (" + std::to_string(tok_count) +
-                    ") exceeds MAX_RULE_TOKENS (" + std::to_string(MAX_RULE_TOKENS) + ")."
-                );
-            }
-            if (compile_delimiter_rule(delim).word_count == 0) {
-                throw std::invalid_argument("Delimiter specification must contain at least one keyword token.");
-            }
-        }
-
     } // namespace detail
-
-    /**
-     * @brief Identifies the backing storage origin of a DelimiterGroup.
-     */
-    enum class SchemaOrigin : std::uint8_t {
-        Empty,
-        BuiltinIni,
-        BuiltinStr,
-        Custom
-    };
-
-    /**
-     * @brief Lightweight, immutable handle to a compiled schema group of delimiter levels.
-     *
-     * Built-in schema groups reference compile-time `.rodata` spans directly with zero heap allocations.
-     * User-supplied groups prevalidate all specifications once and store them in an immutable,
-     * SSO/move-safe shared backing buffer so `std::string_view` rule slices never dangle.
-     */
-    class DelimiterGroup {
-    public:
-        DelimiterGroup() noexcept = default;
-        ~DelimiterGroup() = default;
-
-        DelimiterGroup(const DelimiterGroup&) noexcept = default;
-        DelimiterGroup& operator=(const DelimiterGroup&) noexcept = default;
-
-        DelimiterGroup(DelimiterGroup&& other) noexcept
-            : levels_(std::exchange(other.levels_, {})),
-            owned_(std::move(other.owned_)),
-            origin_(std::exchange(other.origin_, SchemaOrigin::Empty)),
-            schema_index_(std::exchange(other.schema_index_, std::nullopt)),
-            name_(std::exchange(other.name_, {})) {
-        }
-
-        DelimiterGroup& operator=(DelimiterGroup&& other) noexcept {
-            if (this != &other) {
-                levels_ = std::exchange(other.levels_, {});
-                owned_ = std::move(other.owned_);
-                origin_ = std::exchange(other.origin_, SchemaOrigin::Empty);
-                schema_index_ = std::exchange(other.schema_index_, std::nullopt);
-                name_ = std::exchange(other.name_, {});
-            }
-            return *this;
-        }
-
-        explicit DelimiterGroup(
-            std::span<const std::vector<std::string>> raw_levels,
-            std::span<const std::size_t> optional_level_indices = {},
-            std::string_view group_name = {}
-        ) {
-            detail::validate_group_name(group_name);
-
-            if (raw_levels.empty()) {
-                if (!optional_level_indices.empty()) {
-                    throw std::invalid_argument("Cannot specify optional_levels on an empty DelimiterGroup.");
-                }
-                if (!group_name.empty()) {
-                    auto owned = std::make_shared<OwnedGroup>();
-                    owned->name = std::string{ group_name };
-                    name_ = owned->name;
-                    owned_ = std::move(owned);
-                }
-                return;
-            }
-
-            std::vector<bool> is_optional(raw_levels.size(), false);
-            for (const std::size_t opt_idx : optional_level_indices) {
-                if (opt_idx >= raw_levels.size()) {
-                    throw std::invalid_argument(
-                        "Optional level index (" + std::to_string(opt_idx) +
-                        ") out of range for DelimiterGroup with " + std::to_string(raw_levels.size()) + " level(s)."
-                    );
-                }
-                if (opt_idx == 0) {
-                    throw std::invalid_argument("Level 0 of a DelimiterGroup cannot be optional.");
-                }
-                if (opt_idx + 1 == raw_levels.size()) {
-                    throw std::invalid_argument("The final level of a DelimiterGroup cannot be optional.");
-                }
-                is_optional[opt_idx] = true;
-            }
-
-            std::size_t total_chars = 0;
-            for (const auto& level : raw_levels) {
-                for (const auto& delim : level) {
-                    detail::validate_delimiter_spec(delim);
-                    total_chars += delim.size();
-                }
-            }
-
-            auto owned = std::make_shared<OwnedGroup>();
-            owned->name = std::string{ group_name };
-            owned->text_buffer.reserve(total_chars);
-
-            struct SliceRange {
-                std::size_t offset{ 0 };
-                std::size_t length{ 0 };
-            };
-            std::vector<std::vector<SliceRange>> level_slices;
-            level_slices.reserve(raw_levels.size());
-
-            for (const auto& level : raw_levels) {
-                std::vector<SliceRange> slices;
-                slices.reserve(level.size());
-                for (const auto& delim : level) {
-                    const std::size_t offset = owned->text_buffer.size();
-                    owned->text_buffer.append(delim);
-                    slices.push_back(SliceRange{ offset, delim.size() });
-                }
-                level_slices.push_back(std::move(slices));
-            }
-
-            const std::string_view buf_view{ owned->text_buffer };
-            owned->compiled_levels.reserve(level_slices.size());
-            for (const auto& slices : level_slices) {
-                std::vector<DelimiterRule> level_rules;
-                level_rules.reserve(slices.size());
-                for (const auto& slice : slices) {
-                    level_rules.push_back(compile_delimiter_rule(buf_view.substr(slice.offset, slice.length)));
-                }
-                std::ranges::stable_sort(level_rules, detail::rule_precedes);
-                owned->compiled_levels.push_back(std::move(level_rules));
-            }
-
-            owned->level_indices.resize(owned->compiled_levels.size());
-            owned->level_spans.reserve(owned->compiled_levels.size());
-            for (std::size_t i = 0; i < owned->compiled_levels.size(); ++i) {
-                const auto& compiled_level = owned->compiled_levels[i];
-                auto& idx = owned->level_indices[i];
-                idx.bucket_indices.resize(compiled_level.size());
-                detail::build_rule_buckets(
-                    compiled_level,
-                    idx.cc_offsets,
-                    idx.sv_offsets,
-                    idx.bucket_indices,
-                    idx.cc_count,
-                    idx.sv_count
-                );
-                owned->level_spans.emplace_back(
-                    std::span<const DelimiterRule>{ compiled_level.data(), compiled_level.size() },
-                    idx.cc_offsets.data(),
-                    idx.sv_offsets.data(),
-                    idx.bucket_indices.data(),
-                    idx.sv_count,
-                    is_optional[i]
-                );
-            }
-
-            name_ = owned->name;
-            levels_ = owned->level_spans;
-            owned_ = std::move(owned);
-            origin_ = SchemaOrigin::Custom;
-        }
-
-        explicit DelimiterGroup(
-            const std::vector<std::vector<std::string>>& raw_levels,
-            const std::vector<std::size_t>& optional_level_indices = {},
-            std::string_view group_name = {}
-        )
-            : DelimiterGroup(
-                std::span<const std::vector<std::string>>{ raw_levels },
-                std::span<const std::size_t>{ optional_level_indices },
-                group_name
-            ) {
-        }
-
-        [[nodiscard]] static DelimiterGroup from_builtin(std::size_t group_index) {
-            if (group_index >= INI_DELIMITER_GROUPS.size()) {
-                throw std::out_of_range(
-                    "Built-in delimiter group index (" + std::to_string(group_index) +
-                    ") out of range (builtin_count=" + std::to_string(INI_DELIMITER_GROUPS.size()) + ")."
-                );
-            }
-            return from_builtin_unchecked(group_index);
-        }
-
-        [[nodiscard]] static DelimiterGroup from_builtin_unchecked(std::size_t group_index) noexcept {
-            return DelimiterGroup{
-                INI_DELIMITER_GROUPS[group_index],
-                SchemaOrigin::BuiltinIni,
-                INI_DELIMITER_GROUP_NAMES[group_index],
-                group_index
-            };
-        }
-
-        [[nodiscard]] static DelimiterGroup from_str_schema() noexcept {
-            return DelimiterGroup{
-                STR_DELIMITER_GROUP,
-                SchemaOrigin::BuiltinStr,
-                STR_DELIMITER_GROUP_NAME,
-                std::nullopt
-            };
-        }
-
-        [[nodiscard]] static constexpr std::size_t builtin_count() noexcept {
-            return INI_DELIMITER_GROUP_COUNT;
-        }
-
-        [[nodiscard]] std::span<const SchemaLevel> levels() const noexcept { return levels_; }
-        [[nodiscard]] std::size_t size() const noexcept { return levels_.size(); }
-        [[nodiscard]] bool empty() const noexcept { return levels_.empty(); }
-        [[nodiscard]] SchemaLevel operator[](std::size_t level) const noexcept { return levels_[level]; }
-
-        [[nodiscard]] bool is_optional_level(std::size_t schema_idx) const noexcept {
-            return schema_idx < levels_.size() && levels_[schema_idx].optional;
-        }
-
-        [[nodiscard]] std::vector<std::size_t> optional_levels() const {
-            std::vector<std::size_t> out;
-            for (std::size_t i = 0; i < levels_.size(); ++i) {
-                if (levels_[i].optional) {
-                    out.push_back(i);
-                }
-            }
-            return out;
-        }
-
-        /**
-         * @brief Counts mandatory (non-optional) levels strictly preceding `schema_idx`.
-         */
-        [[nodiscard]] int mandatory_depth_of(std::size_t schema_idx) const noexcept {
-            const std::size_t bound = std::min(schema_idx, levels_.size());
-            int depth = 0;
-            for (std::size_t i = 0; i < bound; ++i) {
-                if (!levels_[i].optional) {
-                    ++depth;
-                }
-            }
-            return depth;
-        }
-
-        /**
-         * @brief Returns the smallest schema level index whose `mandatory_depth_of(i) == logical_depth`,
-         *        or `size()` if no level maps to `logical_depth`.
-         */
-        [[nodiscard]] std::size_t first_schema_index_for_depth(int logical_depth) const noexcept {
-            if (logical_depth < 0) {
-                return levels_.size();
-            }
-            int depth = 0;
-            for (std::size_t i = 0; i < levels_.size(); ++i) {
-                if (depth == logical_depth) {
-                    return i;
-                }
-                if (!levels_[i].optional) {
-                    ++depth;
-                }
-            }
-            return levels_.size();
-        }
-
-        [[nodiscard]] SchemaOrigin origin() const noexcept { return origin_; }
-        [[nodiscard]] std::string_view name() const noexcept { return name_; }
-        [[nodiscard]] bool is_static() const noexcept {
-            return origin_ == SchemaOrigin::BuiltinIni || origin_ == SchemaOrigin::BuiltinStr;
-        }
-        [[nodiscard]] bool is_str_schema() const noexcept { return origin_ == SchemaOrigin::BuiltinStr; }
-        [[nodiscard]] std::optional<std::size_t> schema_index() const noexcept { return schema_index_; }
-
-        [[nodiscard]] std::vector<std::vector<std::string>> to_strings() const {
-            std::vector<std::vector<std::string>> out;
-            out.reserve(levels_.size());
-            for (const auto& level : levels_) {
-                std::vector<std::string> level_strs;
-                level_strs.reserve(level.size());
-                for (const auto& rule : level.rules) {
-                    level_strs.emplace_back(rule.raw);
-                }
-                out.push_back(std::move(level_strs));
-            }
-            return out;
-        }
-
-        [[nodiscard]] bool operator==(const DelimiterGroup& other) const noexcept {
-            if (levels_.data() == other.levels_.data() && levels_.size() == other.levels_.size()) {
-                return true;
-            }
-            if (levels_.size() != other.levels_.size()) {
-                return false;
-            }
-            for (std::size_t i = 0; i < levels_.size(); ++i) {
-                if (levels_[i].optional != other.levels_[i].optional ||
-                    levels_[i].size() != other.levels_[i].size()) {
-                    return false;
-                }
-                for (std::size_t j = 0; j < levels_[i].size(); ++j) {
-                    if (!(levels_[i][j] == other.levels_[i][j])) {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        }
-
-    private:
-        struct OwnedLevelIndex {
-            std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> cc_offsets{};
-            std::array<std::uint32_t, RULE_BUCKET_COUNT + 1> sv_offsets{};
-            std::vector<std::uint32_t> bucket_indices{};
-            std::uint32_t cc_count{ 0 };
-            std::uint32_t sv_count{ 0 };
-        };
-
-        struct OwnedGroup {
-            std::string name{};
-            std::string text_buffer{};
-            std::vector<std::vector<DelimiterRule>> compiled_levels{};
-            std::vector<OwnedLevelIndex> level_indices{};
-            std::vector<SchemaLevel> level_spans{};
-        };
-
-        DelimiterGroup(
-            SchemaGroup static_levels,
-            SchemaOrigin origin,
-            std::string_view static_name,
-            std::optional<std::size_t> index = std::nullopt
-        ) noexcept
-            : levels_(static_levels),
-            origin_(origin),
-            schema_index_(index),
-            name_(static_name) {
-        }
-
-        SchemaGroup levels_{};
-        std::shared_ptr<const OwnedGroup> owned_{};
-        SchemaOrigin origin_{ SchemaOrigin::Empty };
-        std::optional<std::size_t> schema_index_{ std::nullopt };
-        std::string_view name_{};
-    };
 
 } // namespace lotm::ini

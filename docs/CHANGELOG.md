@@ -6,6 +6,40 @@ All notable changes to the Lord of the Mods (`lotm`) project will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-10
+
+### Added
+- **Shared Native Core & Internal Plumbing (`lotm_core` / `lotm._io`)**:
+  - Promoted `lotm_core` to a `STATIC` library housing `CoreError` (`IoError`, `FileSizeLimitError`, `BoundsError`), `StableVector<T>`, `SequenceMixin`, `validate_sage_bounds`, `MMapFile`, `text_utils.hpp`, and `TextEncoding` (`utf-8`, `utf-8-sig`, `cp1252`, `utf-16-le`, `utf-16-be`).
+  - Centralized shared `nanobind` sequence/positional-mutation binding templates in `src/bindings/py_utils.hpp` and Python atomic file writes + encoding fallback helpers in `src/lotm/_io.py`.
+- **First-Class `.str` Localization Domain (`lotm_strings` / `lotm.strings`)**:
+  - Extracted standalone `lotm_strings` C++ library, `lotm._core.strings` (`strings.pyi`), `lotm.strings` Python package, and action-first `lotm strings check/fix/inspect` CLI.
+  - Added `StrFormatOptions` (+ `.canonical()`), `StrError` hierarchy (`StrParseError`, `StrIoError`, `StrSecurityError`, `StrAmbiguousMatchError`), flexible `<Category>:<Identifier>` parsing, wildcard `find_entry`/`find_all`, pointer-identity overloaded `remove()`, `source_encoding`, and `clone()`.
+- **Interactive Pipeline Sessions & Streaming Repack (`lotm.pipeline`)**:
+  - Added `ArchiveEditor` interactive session controls (`has_changes`, `staged_entries`, `is_staged()`, `discard()`, `clear_staged()`, `set_format_options()`, `set_encoding()`, `preview_entry_bytes()`), BLAKE2b dirty tracking so `open_ini()`/`open_str()` do not mark entries modified until changed, and source-encoding preservation with UTF-8 fallback warnings.
+  - Backed `ArchiveEditor.save()` with native 1 MiB chunk-streaming `BigPacker.pack_from_sources()` so untouched entries stream directly from source `.big` byte offsets without materializing full archives in RAM.
+- **INI AST Modernization, Validation, Repair & Action-First CLI (`lotm_ini` / `lotm.ini`)**:
+  - Replaced `ConstructLevel` header fields with `property`, `delimiter`, `has_equals`, ordered `args`, quote-aware tokenization, and empirically validated compile-time header arity rules.
+  - Added unordered glob `find_block`/`find_all`, pointer-identity overloaded `remove()`, cycle-checked cross-parent `move_to()`, `DelimiterGroup.can_nest()`/`allowed_children()`, `ConstructFile.validate()` (`IniDiagnostic`), `StatementNode.key`/`value`/`has_equals`, `IniError` hierarchy (`IniParseError`, `IniIoError`, `IniSecurityError`, `IniAmbiguousMatchError`), non-destructive `ConstructFile.repair(unsafe=...)` / `repair_ini()`, and action-first `lotm ini check/fix/inspect` CLI subcommands.
+- **BIG Multi-Overlay Parity, Bounded Reads & Ergonomics (`lotm_big` / `lotm.big`)**:
+  - Added `BigEntryNotFoundError(BigArchiveError, KeyError)`, `BigCancelledError(BigArchiveError)`, and bounded prefix reads `read_entry(..., max_bytes=...)` on `BigArchive` and `BigOverlay` (with `UserWarning` for `max_bytes=0` and full upfront bounds validation).
+  - Added `BigOverlay.resolve_all()` (full load-order override chain), `BigOverlay.find_overwrites()`, `BigOverlay.extract_all(..., safe_mode=...)`, and `BigOverlay` support in top-level `lotm.big.find_overwrites()`.
+  - Added `BigDiffModifiedEntry` (`base_entry`, `target_entry`, `size_delta`, `.name`/`.size`/`.offset`), `BigOverlay` and mixed archive/overlay support, and `progress_callback` cancellation across `BigDiff.compare()`, `create_patch()`, and `create_patch_to_memory()`.
+  - Added `filter_pattern: str | Sequence[str] | None` exact case-insensitive virtual path sequence filtering (with `UserWarning` on missing requested entries) across `unpack()`, `find_overwrites()`, `diff()`, `create_patch()`, and `create_patch_to_memory()`.
+  - Added `BigPacker.pack_from_sources()` for constant-memory multi-source streaming repacking across in-memory buffers and on-disk `.big` archive slices.
+- **Developer Tooling & Structural Splits**:
+  - Split `big_staging.cpp`, `big_writer.cpp`, `delimiter_group.hpp`, `workspace/{diagnostic_types,duplicates,diagnostics}.py`, and large test suites; unified schema tooling under `tools/ini_schema_analyzer.py` + `tools/schema_suite/` and added `--canonical` / benchmarks to `tools/ini_validator.cpp`.
+
+### Changed
+- **Breaking (`lotm.ini`)**: Removed `.str` symbols (`RootItem`, `StrEntry`, `StrDocument`, `StrParser`, `DelimiterGroup.from_str_schema()`) from `lotm.ini` in favor of `lotm.strings`; renamed `FormatOptions` to `IniFormatOptions` (+ `.canonical()`); replaced `ConstructLevel` `_class`/`name`/`identifier` with `property`/`delimiter`/`has_equals`/`args`; replaced `lotm ini scan/format` with `lotm ini check/fix/inspect`.
+- **Breaking (`lotm.big`)**: `BigDiffResult.modified` now holds `list[BigDiffModifiedEntry]` (preserving `.name`/`.size`/`.offset` convenience properties while exposing `.base_entry`, `.target_entry`, and `.size_delta`); `BigArchiveError` now explicitly subclasses `RuntimeError` at runtime matching stubs and docs.
+- Updated `lotm big diff -v` output to display baseline/target sizes and signed `size_delta`.
+
+### Fixed & Hardened
+- Hardened `BigArchive.stream_entry` / `BigOverlay.stream_entry` Python bindings against 0-byte `PyMemoryView_FromMemory(NULL, ...)` crashes and attached an RAII `memoryview.release()` guard to prevent Use-After-Free on retained views.
+- Enforced upfront payload bounds validation in `BigDiff::create_patch_to_memory` prior to buffer allocation and blocked self-overwrite of any open source or mounted overlay archive in `ArchiveEditor.save()` and `ArchiveEditor.save_patch()`.
+
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

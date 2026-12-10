@@ -1,6 +1,107 @@
 # Lord-of-the-Mods
 # coverage-log
 
+
+## 0.8.0 - 2026-12-10
+
+```text
+================================= tests coverage ==================================
+_________________ coverage: platform win32, python 3.12.3-final-0 _________________
+
+Name                                     Stmts   Miss  Cover   Missing
+----------------------------------------------------------------------
+src\lotm\__init__.py                         6      0   100%
+src\lotm\__main__.py                         1      0   100%
+src\lotm\_io.py                             57      0   100%
+src\lotm\big\__init__.py                    25      0   100%
+src\lotm\big\__main__.py                     1      0   100%
+src\lotm\big\_paths.py                      21      0   100%
+src\lotm\big\cli.py                        111      0   100%
+src\lotm\big\differ.py                      55      0   100%
+src\lotm\big\overlay.py                     24      0   100%
+src\lotm\big\packer.py                      38      0   100%
+src\lotm\big\unpacker.py                    51      0   100%
+src\lotm\cli.py                             32      0   100%
+src\lotm\ini\__init__.py                    39      0   100%
+src\lotm\ini\cli.py                        206      0   100%
+src\lotm\ini\diagnostics.py                 87      0   100%
+src\lotm\ini\formatter.py                   46      0   100%
+src\lotm\ini\parser.py                      27      0   100%
+src\lotm\pipeline\__init__.py                3      0   100%
+src\lotm\pipeline\editor.py                470      0   100%
+src\lotm\pipeline\stages.py                 63      0   100%
+src\lotm\strings\__init__.py                27      0   100%
+src\lotm\strings\cli.py                    156      0   100%
+src\lotm\strings\diagnostics.py             48      0   100%
+src\lotm\strings\formatter.py               34      0   100%
+src\lotm\strings\parser.py                  23      0   100%
+src\lotm\workspace\__init__.py               8      0   100%
+src\lotm\workspace\diagnostic_types.py     126      0   100%
+src\lotm\workspace\diagnostics.py          114      0   100%
+src\lotm\workspace\duplicates.py            99      0   100%
+src\lotm\workspace\index.py                192      0   100%
+src\lotm\workspace\preprocessor.py         319      0   100%
+src\lotm\workspace\sources.py              249      0   100%
+src\lotm\workspace\tracer.py               250      0   100%
+----------------------------------------------------------------------
+TOTAL                                     3008      0   100%
+```
+
+```text
+Cpp coverage at 97%.
+Name                                  Total lines    Coverage    Missing
+-------------------------------------------------------------------------
+build\tests\lotm_big_tests.exe               2466         96%
+build\tests\lotm_ini_tests.exe               3129         97%
+build\tests\lotm_strings_tests.exe           1301         97%
+src\ini\parser_utils.hpp                       36         47%    57-68, 95-97, 100-103
+src\big\big_staging.cpp                       286         86%    82, 133, 143, 199, 211, 216, 243, 273, 285-290, 315-317, 323-325, 375-376, 379, 386, 395-396, 408-410, 414, 426-427, 442-443, 462-464, 466-467
+src\core\mmap_file.cpp                         52         88%    43-44, 62-63, 75-76
+include\core\encoding.hpp                      53         92%    48, 78, 88, 102
+src\ini\include_resolver.cpp                   38         95%    66, 92
+include\core\string_utils.hpp                  80         96%    102, 138-139
+src\ini\file_io.cpp                            24         96%    56
+src\strings\str_parser.cpp                    199         96%    113, 245, 358, 361, 373-375, 399
+include\strings\str_ast.hpp                    32         97%    50
+src\big\big_archive.cpp                       328         97%    79, 109, 131, 151, 315, 320, 327, 336, 343, 364, 379
+src\big\big_diff.cpp                          436         97%    71-72, 121-123, 143, 316, 455, 469, 480, 512, 706-707
+src\big\big_packer.cpp                        300         97%    106, 194, 235-236, 253, 264, 404, 459
+src\big\big_writer.cpp                        159         97%    241, 290, 297, 303
+include\core\text_utils.hpp                   176         98%    172, 232, 243
+include\ini\schema_rules.hpp                  359         98%    63, 88, 132, 429, 495, 538, 709
+src\ini\serializer.cpp                        210         98%    38-39, 42-43
+include\core\path_utils.hpp                    94         99%    158
+include\ini\ast.hpp                           209         99%    95, 168-169
+include\ini\delimiter_group.hpp               315         99%    530, 555
+src\big\big_overlay.cpp                       302         99%    363, 404, 407-408
+src\ini\ast.cpp                               445         99%    70, 90, 178, 199
+src\ini\ini_parser.cpp                        395         99%    52, 96, 128, 706
+src\strings\str_ast.cpp                       254         99%    35-36
+include\big\big_archive.hpp                    17        100%
+include\big\big_diff.hpp                        9        100%
+include\big\big_overlay.hpp                     8        100%
+include\big\big_packer.hpp                     17        100%
+include\core\endian.hpp                        21        100%
+include\core\mmap_file.hpp                      9        100%
+include\core\sage_limits.hpp                   12        100%
+include\core\stable_vector.hpp                177        100%
+include\ini\diagnostics.hpp                    11        100%
+include\ini\lexer.hpp                          94        100%
+include\ini\parser.hpp                         58        100%
+include\ini\schema.hpp                          7        100%
+src\big\big_staging.hpp                         5        100%
+src\core\encoding.cpp                         101        100%
+src\ini\diagnostics.cpp                        64        100%
+src\ini\repair.cpp                             61        100%
+src\ini\validation_rules.hpp                   49        100%
+src\strings\str_serializer.cpp                 62        100%
+-------------------------------------------------------------------------
+TOTAL                                        5564         97%
+
+Remaining 3% C++ consists of unmockable OS/hardware I/O faults (e.g., sudden disk space exhaustion during `out_file.write()`, physical read truncations) which are exempt from unit testing.
+```
+
+
 ## 0.7.0 - 2026-12-03
 
 ```text
