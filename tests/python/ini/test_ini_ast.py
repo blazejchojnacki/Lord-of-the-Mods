@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import gc
 from pathlib import Path
 from typing import Any
 
@@ -119,12 +120,59 @@ def test_delimiter_group_bindings_and_validation() -> None:
     assert "optional=[1]" in repr(custom_opt)
     assert custom_opt != ini.DelimiterGroup(opt_levels)
 
-    # Structural equality against built-in G_ARMY_SUMMARY_DESCRIPTION
+    # Structural equality against built-in G_ARMY_SUMMARY_DESCRIPTION (both Arity.Zero)
     custom_army = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
+    assert custom_army.to_list() == g_army.to_list()
     assert custom_army == g_army
+    assert custom_army != ini.DelimiterGroup(
+        [["ArmySummaryDescription <arg>"], ["UnitCategory"]]
+    )
     assert single_idx != object_idx
 
-    # Prevalidation rejects malformed delimiter specs
+    # Inline template placeholders compile into Arity on custom DelimiterGroup rules
+    tpl_group = ini.DelimiterGroup(
+        [
+            ["CustomObj <name>"],
+            [
+                "CustomPair = <arg> <arg>",
+                "CustomList = <*list>",
+                "CustomFlags = <flags*>",
+            ],
+        ]
+    )
+    assert tpl_group[0] == ["CustomObj"]
+    assert "CustomPair =" in tpl_group[1]
+    assert "CustomList =" in tpl_group[1]
+    assert "CustomFlags =" in tpl_group[1]
+    tpl_doc = ini.ConstructFile(
+        "tpl.ini",
+        [tpl_group],
+        0,
+        True,
+        (
+            "CustomObj Hero\n"
+            "    CustomPair = A B\n"
+            "    End\n"
+            "    CustomList = X Y Z\n"
+            "    End\n"
+            "    CustomFlags =\n"
+            "    End\n"
+            "End\n"
+        ),
+        0,
+    )
+    hero_tpl = tpl_doc.find_block("CustomObj", "Hero")
+    assert hero_tpl is not None
+    assert hero_tpl.expected_arity == ini.Arity.One
+    pair_tpl = hero_tpl.find_block("CustomPair")
+    list_tpl = hero_tpl.find_block("CustomList")
+    flags_tpl = hero_tpl.find_block("CustomFlags")
+    assert pair_tpl is not None and pair_tpl.expected_arity == ini.Arity.Two
+    assert list_tpl is not None and list_tpl.expected_arity == ini.Arity.Any
+    assert flags_tpl is not None and flags_tpl.expected_arity == ini.Arity.Any
+    assert not any("arity mismatch" in w for w in tpl_doc.warnings)
+
+    # Prevalidation rejects malformed delimiter specs and malformed template placeholders
     for bad_spec in (
         "",
         "   \t  ",
@@ -136,6 +184,14 @@ def test_delimiter_group_bindings_and_validation() -> None:
         "Object // comment",
         "T1 T2 T3 T4 T5 T6 T7 T8 T9",
         "X" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1),
+        "Object <arg",
+        "Object arg>",
+        "Object <>",
+        "Object <   >",
+        "Object <a<b>>",
+        "Object <arg> Extra",
+        "Object <a> <b> <c>",
+        "<arg>",
     ):
         with pytest.raises(ValueError):
             ini.DelimiterGroup([[bad_spec]])
@@ -157,6 +213,8 @@ def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
     c2 = ini.CommentNode()
     c2.text = "; comment 1"
     assert c1 == c2
+    assert c1.source_line == 0
+    assert c1.source_end_line == 0
     assert "CommentNode" in repr(c1)
 
     s1 = ini.StatementNode("Damage = 50", "; inline")
@@ -164,7 +222,40 @@ def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
     s2.text = "Damage = 50"
     s2.comment = "; inline"
     assert s1 == s2
+    assert s1.source_line == 0
+    assert s1.key == "Damage"
+    assert s1.value == "50"
+    assert s1.has_equals is True
     assert "StatementNode" in repr(s1)
+
+    # StatementNode parsed key/value/has_equals across separators, bare flags, empty text, and live mutation
+    s_compact = ini.StatementNode("Damage=75")
+    assert (s_compact.key, s_compact.value, s_compact.has_equals) == (
+        "Damage",
+        "75",
+        True,
+    )
+    s_space = ini.StatementNode("Side Men")
+    assert (s_space.key, s_space.value, s_space.has_equals) == ("Side", "Men", False)
+    s_bare = ini.StatementNode("BareFlag")
+    assert (s_bare.key, s_bare.value, s_bare.has_equals) == ("BareFlag", "", False)
+    s_empty_val = ini.StatementNode("Key = ")
+    assert (s_empty_val.key, s_empty_val.value, s_empty_val.has_equals) == (
+        "Key",
+        "",
+        True,
+    )
+    s_blank = ini.StatementNode("   \t  ")
+    assert (s_blank.key, s_blank.value, s_blank.has_equals) == ("", "", False)
+    s_blank.text = "Updated = 123"
+    assert (s_blank.key, s_blank.value, s_blank.has_equals) == (
+        "Updated",
+        "123",
+        True,
+    )
+    for ro_attr in ("key", "value", "has_equals", "source_line"):
+        with pytest.raises(AttributeError):
+            setattr(s1, ro_attr, "x")
 
     inc1 = ini.IncludeNode('  "..\\shared\\macros.inc" ', "; inc cmt")
     inc2 = ini.IncludeNode()
@@ -172,6 +263,7 @@ def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
     inc2.comment = "; inc cmt"
     assert inc1 == inc2
     assert inc1.clean_path == "../shared/macros.inc"
+    assert inc1.source_line == 0
     assert "IncludeNode" in repr(inc1)
 
     def1 = _core.ini.DefineNode("#define DAMAGE 50", "; macro cmt")
@@ -179,6 +271,7 @@ def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
     def2.text = "#define DAMAGE 50"
     def2.comment = "; macro cmt"
     assert def1 == def2
+    assert def1.source_line == 0
     assert "DefineNode" in repr(def1)
 
     scr = ini.ScriptNode(
@@ -197,11 +290,24 @@ def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
     scr.end_token = "EndScript"
     scr.end_comment = "; end"
     scr.content = ['CurDrawableShowSubObject("BOW")', "if x then end"]
+    assert scr.source_line == 0
+    assert scr.source_end_line == 0
 
-    with pytest.raises(ini.IniParseError):
-        scr.name = "A" * 257
-    with pytest.raises(ini.IniParseError):
-        scr.identifier = "B" * 513
+    with pytest.raises(ini.IniSecurityError):
+        scr.name = "A" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1)
+    with pytest.raises(ini.IniSecurityError):
+        scr.identifier = "B" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1)
+
+    for node, attr in (
+        (c1, "source_line"),
+        (c1, "source_end_line"),
+        (inc1, "source_line"),
+        (def1, "source_line"),
+        (scr, "source_line"),
+        (scr, "source_end_line"),
+    ):
+        with pytest.raises(AttributeError):
+            setattr(node, attr, 42)
 
     assert scr == ini.ScriptNode(
         "BeginScript",
@@ -220,39 +326,74 @@ def test_ast_leaf_nodes_properties_equality_and_repr() -> None:
 
 
 def test_construct_level_container_operations_and_indexing() -> None:
-    """Verify ConstructLevel sequence protocol, negative indexing, and bounds checks."""
+    """Verify ConstructLevel fields, removed legacy attributes, bounds validation, sequence protocol, and indexing."""
     block = ini.ConstructLevel(
-        _class="Object",
-        name="GondorArcher",
-        identifier="ModTag_01",
+        delimiter="Object",
+        args=["GondorArcher", "ModTag_01"],
+        property="",
+        has_equals=False,
         comment="; lead",
         header_comment="; hdr",
         end_token="End",
         end_comment="; tail",
+        expects_equals=False,
     )
     assert len(block) == 0
-    assert block._class == "Object"
-    assert block.name == "GondorArcher"
-    assert block.identifier == "ModTag_01"
+    assert block.property == ""
+    assert block.delimiter == "Object"
+    assert block.has_equals is False
+    assert block.args == ["GondorArcher", "ModTag_01"]
     assert block.comment == "; lead"
     assert block.header_comment == "; hdr"
     assert block.end_token == "End"
     assert block.end_comment == "; tail"
+    assert block.expects_equals is False
+    assert block.expected_arity == ini.Arity.Any
+    assert block.source_line == 0
+    assert block.source_end_line == 0
 
-    block._class = "ChildObject"
-    block.name = "GondorRanger"
-    block.identifier = "GondorArcher"
+    for removed_attr in (
+        "_class",
+        "name",
+        "identifier",
+        "canonical_class",
+        "missing_equals",
+        "remove_block",
+    ):
+        assert not hasattr(block, removed_attr)
+
+    for ro_attr in ("expected_arity", "source_line", "source_end_line"):
+        with pytest.raises(AttributeError):
+            setattr(block, ro_attr, 1)
+
+    block.property = "Size"
+    block.has_equals = True
+    block.expects_equals = True
+    assert "property='Size'" in repr(block)
+    block.property = ""
+    block.has_equals = False
+    block.expects_equals = False
+    block.delimiter = "ChildObject"
+    block.args = ["GondorRanger", "GondorArcher"]
     block.comment = "; updated lead"
     block.header_comment = "; updated hdr"
     block.end_token = "END"
     block.end_comment = "; updated tail"
 
-    with pytest.raises(ini.IniParseError):
-        block._class = "C" * 257
-    with pytest.raises(ini.IniParseError):
-        block.name = "N" * 257
-    with pytest.raises(ini.IniParseError):
-        block.identifier = "I" * 513
+    with pytest.raises(ini.IniSecurityError):
+        block.property = "P" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1)
+    with pytest.raises(ini.IniSecurityError):
+        block.delimiter = "D" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1)
+    with pytest.raises(ini.IniSecurityError):
+        block.args = ["N" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1)]
+    with pytest.raises(ini.IniSecurityError):
+        block.args = ["A" * 250, "B" * 265]
+    with pytest.raises(ini.IniSecurityError):
+        ini.ConstructLevel(
+            delimiter="FCurve",
+            property="Size",
+            args=["I" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1)],
+        )
 
     block.append(ini.CommentNode("; inner cmt"))
     block.append(ini.StatementNode("Health = 200"))
@@ -280,14 +421,14 @@ def test_construct_level_container_operations_and_indexing() -> None:
     iterated = list(block)
     assert len(iterated) == 2
     assert "ConstructLevel" in repr(block)
+    assert "delimiter='ChildObject'" in repr(block)
     assert "ChildObject GondorRanger GondorArcher" in block.print()
 
     block.items = [ini.StatementNode("Side = Men")]
     assert len(block) == 1
     expected_block = ini.ConstructLevel(
-        _class="ChildObject",
-        name="GondorRanger",
-        identifier="GondorArcher",
+        delimiter="ChildObject",
+        args=["GondorRanger", "GondorArcher"],
         comment="; updated lead",
         header_comment="; updated hdr",
         end_token="END",
@@ -334,12 +475,12 @@ def test_construct_file_overloads_and_sequence_protocol(sample_ini_file: Path) -
 
     # Verify in-place reference semantics on ConstructFile indexing and iteration
     assert isinstance(meta_parsed[0], ini.ConstructLevel)
-    meta_parsed[0].name = "MirkwoodBow"
+    meta_parsed[0].args = ["MirkwoodBow"]
     assert "CustomWeapon MirkwoodBow" in meta_parsed.print()
 
     for root_node in meta_parsed:
         if isinstance(root_node, ini.ConstructLevel):
-            root_node.name = "LorienBow"
+            root_node.args = ["LorienBow"]
     assert "CustomWeapon LorienBow" in meta_parsed.print()
 
     # Property read/write accessors
@@ -513,7 +654,7 @@ def test_optional_module_wrappers_and_non_stackability() -> None:
         "Object GondorUnit\n"
         "    AddModule\n"
         "        Behavior = EmotionTrackerUpdate ModuleTag_Add\n"
-        "            AddEmotion = OVERRIDE\n"
+        "            AddEmotion = OVERRIDE Terror_Base\n"
         "                Duration = 3000\n"
         "            End\n"
         "        End\n"
@@ -659,8 +800,15 @@ def test_module_level_functions_and_security_guards(
         ini.validate_include(missing_in_root_inc, hero_ini, vroot)
 
     escape_inc = ini.IncludeNode('"..\\..\\notes.txt"')
-    with pytest.raises(ini.IniParseError, match="Security violation"):
+    with pytest.raises(ini.IniSecurityError, match="Security violation"):
         ini.validate_include(escape_inc, hero_ini, vroot)
+
+    # Missing file on recognize_structure and load_file raises IniIoError
+    missing_path = ini_mod_directory / "does_not_exist.ini"
+    with pytest.raises(ini.IniIoError):
+        ini.recognize_structure(missing_path)
+    with pytest.raises(ini.IniIoError):
+        ini.load_file(missing_path)
 
     # load_file on .ini and .txt
     ini_text, loaded_delims = ini.load_file(sample_ini_file)
@@ -700,7 +848,7 @@ def test_ast_reallocation_and_replacement_memory_safety() -> None:
 
     # Mutating retained references after reallocations must succeed and reflect in parent AST
     health_stmt.text = "Health = 250"
-    hero_block.name = "GondorEliteArcher"
+    hero_block.args = ["GondorEliteArcher"]
     printed = doc.print()
     assert "Object GondorEliteArcher\n" in printed
     assert "    Health = 250\n" in printed
@@ -721,16 +869,18 @@ def test_ast_reallocation_and_replacement_memory_safety() -> None:
     # Re-parsing doc via construct() must not invalidate hero_block or health_stmt
     doc.file_content = "Weapon GondorSword\n    Damage = 40\nEnd\n"
     doc.construct()
-    assert hero_block.name == "GondorEliteArcher"
+    assert hero_block.args == ["GondorEliteArcher"]
     assert health_stmt.text == "Health = 500"
 
 
 def test_ast_query_mutation_and_set_value_validation(sample_ini_file: Path) -> None:
-    """Verify find_block, find_all, get_value, set_value, remove_value, remove_block, and set_value validation."""
+    """Verify find_block, find_all, get_value, set_value, remove_value, remove, and set_value validation."""
     doc = ini.parse_ini(sample_ini_file, strict=True)
+    assert not hasattr(doc, "remove_block")
 
     obj = doc.find_block("Object", "GondorAragorn")
     assert obj is not None
+    assert not hasattr(obj, "remove_block")
     assert obj.get_value("Side") == "Men"
     assert obj.get_value("MissingKey", default="Fallback") == "Fallback"
 
@@ -753,16 +903,18 @@ def test_ast_query_mutation_and_set_value_validation(sample_ini_file: Path) -> N
         obj.set_value("Bad=Key", "10")
     with pytest.raises(ValueError, match="newline"):
         obj.set_value("ValidKey", "Line1\nLine2")
-    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
+    with pytest.raises(ini.IniSecurityError, match="exceeds SAGE engine limit"):
         obj.set_value("K" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1), "10")
-    with pytest.raises(ini.IniParseError, match="exceeds SAGE engine limit"):
+    with pytest.raises(ini.IniSecurityError, match="exceeds SAGE engine limit"):
         obj.set_value("ValidKey", "V" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1))
 
     assert obj.remove_value("Side")
     assert obj.get_value("Side") is None
-    assert obj.remove_block("Draw", "W3DScriptedModelDraw", "ModuleTag_Draw")
+    draw_blk = obj.find_block("Draw", "W3DScriptedModelDraw", "ModuleTag_Draw")
+    assert draw_blk is not None
+    assert obj.remove(draw_blk) is True
     assert obj.find_block("Draw") is None
-    assert doc.remove_block("Object", "GondorAragorn")
+    assert doc.remove(obj) is True
     assert doc.find_block("Object") is None
 
 
@@ -772,37 +924,46 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     assert doc.errors == []
     assert doc.warnings == []
 
-    override_blk = doc.find_block("AddEmotion", "OVERRIDE", recursive=True)
+    override_blk = doc.find_block(
+        "OVERRIDE", "Terror_Base", property="AddEmotion", recursive=True
+    )
     assert override_blk is not None
-    assert override_blk._class == "AddEmotion ="
-    assert override_blk.canonical_class == "AddEmotion ="
-    assert override_blk.name == "OVERRIDE"
-    assert override_blk.identifier == ""
-    assert not override_blk.missing_equals
+    assert override_blk.property == "AddEmotion"
+    assert override_blk.delimiter == "OVERRIDE"
+    assert override_blk.has_equals is True
+    assert override_blk.expects_equals is True
+    assert override_blk.expected_arity == ini.Arity.One
+    assert override_blk.args == ["Terror_Base"]
     assert override_blk.get_value("Duration") == "5000"
-    assert doc.find_block("AddEmotion =", "OVERRIDE", recursive=True) == override_blk
+    assert (
+        doc.find_block(
+            "= OVERRIDE", "Terror_Base", property="AddEmotion", recursive=True
+        )
+        == override_blk
+    )
 
-    curve_blk = doc.find_block("Size", "FCurve", "TopCurve", recursive=True)
+    curve_blk = doc.find_block("FCurve", property="Size", recursive=True)
     assert curve_blk is not None
-    assert curve_blk._class == "Size ="
-    assert curve_blk.canonical_class == "Size ="
-    assert curve_blk.name == "FCurve"
-    assert curve_blk.identifier == "TopCurve"
-    assert not curve_blk.missing_equals
+    assert curve_blk.property == "Size"
+    assert curve_blk.delimiter == "FCurve"
+    assert curve_blk.has_equals is True
+    assert curve_blk.expects_equals is True
+    assert curve_blk.expected_arity == ini.Arity.Zero
+    assert curve_blk.args == []
     assert curve_blk.get_value("ControlPoint") == "0.0 1.0"
-    assert doc.find_block("Size =", "FCurve", "TopCurve", recursive=True) == curve_blk
+    assert doc.find_block("= FCurve", property="Size", recursive=True) == curve_blk
 
     behavior = doc.find_block(
         "Behavior", "EmotionTrackerUpdate", "ModuleTag_Emotion", recursive=True
     )
     assert behavior is not None
-    assert behavior.remove_block("AddEmotion", "OVERRIDE")
-    assert behavior.find_block("AddEmotion", "OVERRIDE") is None
+    assert behavior.remove(override_blk) is True
+    assert behavior.find_block("OVERRIDE", property="AddEmotion") is None
 
     # Custom StructuredValue delimiter supplied through explicit ConstructFile metadata
     custom_cf = ini.ConstructFile(
         name="custom_sv.inc",
-        delimiters=[ini.DelimiterGroup([["CustomRoot"], ["= CustomCurve"]])],
+        delimiters=[ini.DelimiterGroup([["CustomRoot"], ["= CustomCurve <arg>"]])],
         start_level=1,
         strict=True,
         file_content="Height = CustomCurve CurveTag\n    Point = 1\nEnd\n",
@@ -812,11 +973,12 @@ def test_structured_value_blocks_ast_fields_and_queries(sample_ini_file: Path) -
     assert len(custom_cf) == 1
     custom_blk = custom_cf[0]
     assert isinstance(custom_blk, ini.ConstructLevel)
-    assert custom_blk._class == "Height ="
-    assert custom_blk.canonical_class == "Height ="
-    assert custom_blk.name == "CustomCurve"
-    assert custom_blk.identifier == "CurveTag"
-    assert not custom_blk.missing_equals
+    assert custom_blk.property == "Height"
+    assert custom_blk.delimiter == "CustomCurve"
+    assert custom_blk.has_equals is True
+    assert custom_blk.expects_equals is True
+    assert custom_blk.expected_arity == ini.Arity.One
+    assert custom_blk.args == ["CurveTag"]
 
 
 def test_delimiter_group_names() -> None:
@@ -851,13 +1013,15 @@ def test_delimiter_group_names() -> None:
     )
     assert [grp.name for grp in multi_doc.delimiters] == ["SingleLevel", "Object"]
 
-    # Custom DelimiterGroup with optional name preserves structural equality and validates bounds
+    # Custom DelimiterGroup with optional name preserves structural equality
     named_custom = ini.DelimiterGroup(
         [["ArmySummaryDescription"], ["UnitCategory"]],
         name="CustomArmyProfile",
     )
+    unnamed_custom = ini.DelimiterGroup([["ArmySummaryDescription"], ["UnitCategory"]])
     assert named_custom.name == "CustomArmyProfile"
     assert "name='CustomArmyProfile'" in repr(named_custom)
+    assert named_custom == unnamed_custom
     assert named_custom == g_army
 
     empty_named = ini.DelimiterGroup([], name="EmptyProfile")
@@ -903,8 +1067,8 @@ def test_ini_positional_mutations_and_clone() -> None:
     # move() preserves live proxy identity across forward, backward, and negative moves
     doc.move(2, 0)
     assert isinstance(doc[0], ini.ConstructLevel)
-    first_ref.name = "MovedSword"
-    assert doc[0].name == "MovedSword"
+    first_ref.args = ["MovedSword"]
+    assert doc[0].args == ["MovedSword"]
     doc.move(-1, 1)
     assert doc[1] == ini.CommentNode("; clamped end")
 
@@ -915,7 +1079,7 @@ def test_ini_positional_mutations_and_clone() -> None:
     assert popped_cmt == ini.CommentNode("; clamped end")
     popped_last = doc.pop()
     assert isinstance(popped_last, ini.ConstructLevel)
-    assert popped_last.name == "SecondSword"
+    assert popped_last.args == ["SecondSword"]
     del doc[-1]
     assert len(doc) == 2
 
@@ -949,3 +1113,486 @@ def test_ini_positional_mutations_and_clone() -> None:
     doc_copy.clear()
     assert len(doc_copy) == 0
     assert len(doc) == 2
+
+
+def test_delimiter_group_can_nest_and_allowed_children() -> None:
+    """Verify DelimiterGroup.can_nest() and allowed_children() across optional levels, StructuredValue rules, and edge cases."""
+    empty_group = ini.DelimiterGroup()
+    assert not empty_group.can_nest("Object", "Draw")
+    assert empty_group.allowed_children() == []
+    assert empty_group.allowed_children("Object") == []
+
+    _, g_object = _find_builtin_group("Object")
+
+    # Optional level 1 (AddModule/ReplaceModule/InheritableModule) allows fallthrough from L0 to L2,
+    # while forbidding stacking L1 inside L1.
+    assert g_object.can_nest("Object", "ReplaceModule") is True
+    assert g_object.can_nest("Object", "Draw") is True
+    assert g_object.can_nest("object", "draw =") is True
+    assert g_object.can_nest("ReplaceModule", "Draw =") is True
+    assert g_object.can_nest("ReplaceModule", "AddModule") is False
+    assert g_object.can_nest("Draw", "DefaultModelConditionState") is True
+    assert g_object.can_nest("Behavior =", "= OVERRIDE") is True
+    assert g_object.can_nest("Behavior", "= FCurve") is True
+    assert g_object.can_nest("DefaultModelConditionState", "Animation =") is True
+    assert g_object.can_nest("Animation", "Object") is False
+    assert g_object.can_nest("Object", "DefaultModelConditionState") is False
+    assert g_object.can_nest("", "Draw") is False
+    assert g_object.can_nest("Object", "") is False
+
+    # Explicit level= keyword disambiguates shadowed delimiters and handles negative/out-of-range indices
+    assert g_object.can_nest("Object", "Draw", level=0) is True
+    assert g_object.can_nest("Object", "Draw", level=1) is False
+    assert g_object.can_nest("Object", "Draw", level=-1) is False
+    assert g_object.can_nest("Object", "Draw", level=99) is False
+    assert g_object.can_nest("UnitSpecificSounds", "Turret", level=2) is True
+    assert g_object.can_nest("UnitSpecificSounds", "Turret", level=4) is False
+
+    # allowed_children() returns raw schema strings matching group[i] / to_list()
+    assert g_object.allowed_children() == g_object[0]
+    assert g_object.allowed_children(level=0) == g_object[0]
+    assert g_object.allowed_children(level=-1) == []
+    assert g_object.allowed_children(level=99) == []
+
+    level1_reachable = g_object.allowed_children(level=1)
+    assert "ReplaceModule" in level1_reachable
+    assert "Draw =" in level1_reachable
+
+    obj_children = g_object.allowed_children("Object")
+    assert "ReplaceModule" in obj_children
+    assert "Draw =" in obj_children
+    assert "Behavior =" in obj_children
+    assert g_object.allowed_children("Object", level=0) == obj_children
+    assert g_object.allowed_children("Object", level=2) == []
+
+    wrapper_children = g_object.allowed_children("ReplaceModule")
+    assert "Draw =" in wrapper_children
+    assert "AddModule" not in wrapper_children
+
+    behavior_children = g_object.allowed_children("Behavior")
+    assert "= OVERRIDE" in behavior_children
+    assert "= FCurve" in behavior_children
+
+    assert g_object.allowed_children("UnitSpecificSounds", level=2) == g_object[3]
+    assert g_object.allowed_children("UnitSpecificSounds", level=4) == []
+    assert g_object.allowed_children("NonExistentDelimiter") == []
+    assert g_object.allowed_children("") == []
+
+
+def test_ast_source_lines_arity_and_equality() -> None:
+    """Verify 1-based source_line/source_end_line on parsed nodes, unclosed blocks, expected_arity, and equality exclusion."""
+    source = (
+        "#define HERO_HP 1000\n"
+        '#include "macros.inc"\n'
+        "; comment line 3\n"
+        "; comment line 4\n"
+        "\n"
+        "Object GondorHero\n"
+        "    Side = Men\n"
+        "    Draw = W3DScriptedModelDraw ModuleTag_Draw\n"
+        "        DefaultModelConditionState\n"
+        "            Model = Hero_SKN\n"
+        "        End\n"
+        "        AnimationState = MOVING ATTACKING\n"
+        "            BeginScript\n"
+        "                x = 1\n"
+        "            EndScript\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("lines.ini", strict=True, file_content=source)
+
+    def_node = doc[0]
+    inc_node = doc[1]
+    cmt_node = doc[2]
+    obj_node = doc[3]
+    assert isinstance(def_node, ini.DefineNode)
+    assert isinstance(inc_node, ini.IncludeNode)
+    assert isinstance(cmt_node, ini.CommentNode)
+    assert isinstance(obj_node, ini.ConstructLevel)
+
+    assert def_node.source_line == 1
+    assert inc_node.source_line == 2
+    assert cmt_node.source_line == 3
+    assert cmt_node.source_end_line == 4
+    assert obj_node.source_line == 6
+    assert obj_node.source_end_line == 18
+    assert obj_node.expected_arity == ini.Arity.One
+
+    side_stmt = obj_node[0]
+    assert isinstance(side_stmt, ini.StatementNode)
+    assert side_stmt.source_line == 7
+
+    draw_blk = obj_node.find_block("Draw")
+    assert draw_blk is not None
+    assert draw_blk.source_line == 8
+    assert draw_blk.source_end_line == 17
+    assert draw_blk.expected_arity == ini.Arity.Two
+
+    default_state = draw_blk.find_block("DefaultModelConditionState")
+    assert default_state is not None
+    assert default_state.source_line == 9
+    assert default_state.source_end_line == 11
+    assert default_state.expected_arity == ini.Arity.Zero
+
+    anim_state = draw_blk.find_block("AnimationState")
+    assert anim_state is not None
+    assert anim_state.source_line == 12
+    assert anim_state.source_end_line == 16
+    assert anim_state.expected_arity == ini.Arity.Any
+    assert anim_state.args == ["MOVING", "ATTACKING"]
+
+    script_node = anim_state[0]
+    assert isinstance(script_node, ini.ScriptNode)
+    assert script_node.source_line == 13
+    assert script_node.source_end_line == 15
+
+    # source_line and source_end_line are excluded from structural equality
+    assert def_node == ini.DefineNode("#define HERO_HP 1000")
+    assert inc_node == ini.IncludeNode('"macros.inc"')
+    assert cmt_node == ini.CommentNode("; comment line 3\n; comment line 4")
+    assert side_stmt == ini.StatementNode("Side = Men")
+    assert script_node == ini.ScriptNode(content=["x = 1"])
+    synth_default = ini.ConstructLevel(
+        delimiter="DefaultModelConditionState",
+        end_token="End",
+    )
+    synth_default.append(ini.StatementNode("Model = Hero_SKN"))
+    assert default_state == synth_default
+
+    # Unclosed ConstructLevel and unclosed ScriptNode record source_line > 0 and source_end_line == 0
+    unclosed_block_doc = ini.parse_ini(
+        "unclosed_blk.ini",
+        strict=False,
+        file_content="Object UnclosedHero\n    Side = Men\n",
+    )
+    assert len(unclosed_block_doc.errors) == 1
+    unclosed_blk = unclosed_block_doc[0]
+    assert isinstance(unclosed_blk, ini.ConstructLevel)
+    assert unclosed_blk.source_line == 1
+    assert unclosed_blk.source_end_line == 0
+
+    unclosed_script_doc = ini.parse_ini(
+        "unclosed_scr.ini",
+        strict=False,
+        file_content="BeginScript Unclosed\n    x = 1\n",
+    )
+    assert len(unclosed_script_doc.errors) == 1
+    unclosed_scr = unclosed_script_doc[0]
+    assert isinstance(unclosed_scr, ini.ScriptNode)
+    assert unclosed_scr.source_line == 1
+    assert unclosed_scr.source_end_line == 0
+
+
+def test_find_block_and_find_all_unordered_glob_ambiguity_and_types() -> None:
+    """Verify unordered subset glob matching, bipartite edge cases, property filtering, ambiguity, and type checks."""
+    payload = (
+        "Object GondorHero\n"
+        "    Draw = W3DScriptedModelDraw ModuleTag_Draw1\n"
+        "        AnimationState = MOVING ATTACKING DAMAGED\n"
+        "            StateName = STATE_Combat\n"
+        "        End\n"
+        "        AnimationState = IDLE\n"
+        "            StateName = STATE_Idle\n"
+        "        End\n"
+        "    End\n"
+        "    Behavior = EmotionTrackerUpdate ModuleTag_Emo\n"
+        "        AddEmotion = OVERRIDE Terror_Base\n"
+        "            Duration = 1000\n"
+        "        End\n"
+        "        CustomEmotion = OVERRIDE Fear_Base\n"
+        "            Duration = 2000\n"
+        "        End\n"
+        "    End\n"
+        "End\n"
+        "Object MordorOrc\n"
+        "    Side = Mordor\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("queries.ini", strict=True, file_content=payload)
+
+    # Unordered subset + glob wildcards (*, ?), case-insensitive
+    combat_state = doc.find_block("AnimationState", "DAMAGED", "MOVING", recursive=True)
+    assert combat_state is not None
+    assert combat_state.get_value("StateName") == "STATE_Combat"
+
+    glob_state = doc.find_block("anim*state", "att*", "mov???", recursive=True)
+    assert glob_state == combat_state
+
+    # Bipartite matching: two distinct patterns cannot match the same single argument
+    assert doc.find_block("AnimationState", "ID*", "*LE", recursive=True) is None
+    assert doc.find_block("Object", "Gondor*", "*Hero") is None
+
+    # Property exact and glob matching for StructuredValue blocks
+    all_overrides = doc.find_all("OVERRIDE", recursive=True)
+    assert len(all_overrides) == 2
+    add_override = doc.find_block("OVERRIDE", property="Add*", recursive=True)
+    assert add_override is not None
+    assert add_override.property == "AddEmotion"
+    custom_override = doc.find_block(
+        "= OVERRIDE", "fear_*", property="CustomEmotion", recursive=True
+    )
+    assert custom_override is not None
+    assert custom_override.get_value("Duration") == "2000"
+
+    # Empty delimiter pattern returns None / []
+    assert doc.find_block("") is None
+    assert doc.find_all("   ") == []
+
+    # Multiple matches raise IniAmbiguousMatchError on both ConstructFile and ConstructLevel
+    with pytest.raises(ini.IniAmbiguousMatchError, match="matched 2 blocks"):
+        doc.find_block("Object")
+    with pytest.raises(ini.IniAmbiguousMatchError, match="matched 2 blocks"):
+        doc.find_block("OVERRIDE", recursive=True)
+
+    hero = doc.find_block("Object", "GondorHero")
+    assert hero is not None
+    with pytest.raises(ini.IniAmbiguousMatchError, match="matched 2 blocks"):
+        hero.find_block("AnimationState", recursive=True)
+
+    # Non-str argument patterns raise TypeError
+    bad_arg: Any = 123
+    with pytest.raises(TypeError, match="must be str"):
+        doc.find_block("Object", bad_arg)
+    with pytest.raises(TypeError, match="must be str"):
+        doc.find_all("Object", bad_arg)
+    with pytest.raises(TypeError, match="must be str"):
+        hero.find_block("Draw", bad_arg)
+
+
+def test_remove_by_identity_all_node_types_and_validation() -> None:
+    """Verify pointer-identity remove(target) and batch remove(targets) across all 6 AST node types."""
+    payload = (
+        "#define MACRO_A 1\n"
+        '#include "macros.inc"\n'
+        "; top comment\n"
+        "\n"
+        "BeginScript TopScr\n"
+        "    x = 1\n"
+        "EndScript\n"
+        "Object HeroA\n"
+        "    Side = Men\n"
+        "    Side = Men\n"
+        "    ; inner comment\n"
+        "\n"
+        '    #include "inner.inc"\n'
+        "    #define INNER_DEF 2\n"
+        "    Draw = W3DScriptedModelDraw ModTag_1\n"
+        "        DefaultModelConditionState\n"
+        "            Model = Hero_SKN\n"
+        "        End\n"
+        "    End\n"
+        "    BeginScript InnerScr\n"
+        "        y = 2\n"
+        "    EndScript\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("remove_test.ini", strict=True, file_content=payload)
+
+    top_def = doc[0]
+    top_inc = doc[1]
+    top_cmt = doc[2]
+    top_scr = doc[3]
+    hero = doc[4]
+    assert isinstance(top_def, ini.DefineNode)
+    assert isinstance(top_inc, ini.IncludeNode)
+    assert isinstance(top_cmt, ini.CommentNode)
+    assert isinstance(top_scr, ini.ScriptNode)
+    assert isinstance(hero, ini.ConstructLevel)
+
+    # Detached equal node is NOT removed (pointer identity, not value equality)
+    assert hero.remove(ini.StatementNode("Side = Men")) is False
+    assert doc.remove(ini.DefineNode("#define MACRO_A 1")) is False
+
+    # Removing one of two structurally identical statements leaves the sibling intact
+    first_side = hero[0]
+    second_side = hero[1]
+    assert isinstance(first_side, ini.StatementNode)
+    assert isinstance(second_side, ini.StatementNode)
+    assert first_side == second_side
+    assert hero.remove(first_side) is True
+    assert hero.remove(first_side) is False
+    assert hero.get_all_values("Side") == ["Men"]
+
+    # Recursive removal across subtree via ConstructFile.remove()
+    nested_state = doc.find_block("DefaultModelConditionState", recursive=True)
+    assert nested_state is not None
+    model_stmt = nested_state[0]
+    assert isinstance(model_stmt, ini.StatementNode)
+    assert doc.remove(model_stmt) is True
+    assert len(nested_state) == 0
+
+    # All 6 node types removable on ConstructLevel
+    inner_cmt = hero[1]
+    inner_inc = hero[2]
+    inner_def = hero[3]
+    inner_draw = hero[4]
+    inner_scr = hero[5]
+    assert isinstance(inner_cmt, ini.CommentNode)
+    assert isinstance(inner_inc, ini.IncludeNode)
+    assert isinstance(inner_def, ini.DefineNode)
+    assert isinstance(inner_draw, ini.ConstructLevel)
+    assert isinstance(inner_scr, ini.ScriptNode)
+    assert hero.remove(inner_cmt) is True
+    assert hero.remove(inner_inc) is True
+    assert hero.remove(inner_def) is True
+    assert hero.remove(inner_draw) is True
+    assert hero.remove(inner_scr) is True
+    assert len(hero) == 1  # only second_side remains
+
+    # Batch sequence remove(): deduplicates repeated references, ignores foreign nodes, supports empty sequence
+    assert doc.remove([]) == 0
+    foreign_node = ini.CommentNode("; foreign")
+    removed_count = doc.remove(
+        [top_def, top_def, top_inc, top_cmt, top_scr, foreign_node]
+    )
+    assert removed_count == 4
+    assert len(doc) == 1
+    assert doc[0] == hero
+
+    # Removing ConstructLevel from ConstructFile
+    assert doc.remove(hero) is True
+    assert len(doc) == 0
+
+    # Validation: str, bytes, and non-AST objects raise TypeError
+    bad_str: Any = "Object"
+    bad_bytes: Any = b"Object"
+    bad_int: Any = 42
+    bad_seq: Any = [ini.CommentNode("; ok"), 99]
+    with pytest.raises(TypeError, match="not str/bytes"):
+        doc.remove(bad_str)
+    with pytest.raises(TypeError, match="not str/bytes"):
+        doc.remove(bad_bytes)
+    with pytest.raises(TypeError):
+        doc.remove(bad_int)
+    with pytest.raises(TypeError, match="Expected an INI AST node"):
+        doc.remove(bad_seq)
+
+
+def test_move_to_cross_container_identity_gc_and_errors() -> None:
+    """Verify move_to() across containers, index clamping, live proxy identity, GC survival, and cycle/foreign rejection."""
+    src_doc = ini.parse_ini(
+        "src.ini",
+        strict=True,
+        file_content=(
+            "Object HeroA\n"
+            "    Side = Men\n"
+            "    Draw = W3DScriptedModelDraw TagA\n"
+            "        DefaultModelConditionState\n"
+            "            Model = HeroA_SKN\n"
+            "        End\n"
+            "    End\n"
+            "End\n"
+            "Object HeroB\n"
+            "    Side = Elves\n"
+            "End\n"
+        ),
+    )
+    dst_doc = ini.parse_ini(
+        "dst.ini",
+        strict=True,
+        file_content="Object TargetHero\n    Side = Dwarves\nEnd\n",
+    )
+
+    hero_a = src_doc.find_block("Object", "HeroA")
+    hero_b = src_doc.find_block("Object", "HeroB")
+    target_hero = dst_doc.find_block("Object", "TargetHero")
+    assert hero_a is not None
+    assert hero_b is not None
+    assert target_hero is not None
+
+    # Same-container move_to with negative / clamped indices and no-op same position
+    src_doc.move_to(hero_b, src_doc, 0)
+    assert src_doc[0] == hero_b
+    src_doc.move_to(hero_b, src_doc, 0)  # no-op
+    assert src_doc[0] == hero_b
+    src_doc.move_to(hero_b, src_doc, 999)  # clamps to end
+    assert src_doc[1] == hero_b
+    src_doc.move_to(hero_b, src_doc, -999)  # clamps to start
+    assert src_doc[0] == hero_b
+
+    # Move deeply nested ConstructLevel from src_doc into dst_doc's ConstructLevel
+    draw_a = src_doc.find_block("Draw", "TagA", recursive=True)
+    assert draw_a is not None
+    src_doc.move_to(draw_a, target_hero, index=0)
+    assert hero_a.find_block("Draw") is None
+    assert target_hero[0] == draw_a
+
+    # Live Python proxy identity preserved after cross-container move
+    draw_a.args = ["W3DScriptedModelDraw", "TagRenamed"]
+    assert target_hero.find_block("Draw", "TagRenamed") is not None
+
+    # Move ConstructLevel from ConstructLevel to ConstructFile (appending when index=None)
+    target_hero.move_to(draw_a, dst_doc)
+    assert len(target_hero) == 1
+    assert len(dst_doc) == 2
+    assert dst_doc[1] == draw_a
+
+    # Move StatementNode between ConstructLevels
+    side_stmt = hero_a[0]
+    assert isinstance(side_stmt, ini.StatementNode)
+    hero_a.move_to(side_stmt, hero_b, index=0)
+    assert len(hero_a) == 0
+    assert hero_b[0] == side_stmt
+    side_stmt.text = "Side = Dunedain"
+    assert hero_b.get_all_values("Side")[0] == "Dunedain"
+
+    # Cycle rejection: moving a ConstructLevel into itself or into a descendant raises ValueError
+    nested_state = draw_a.find_block("DefaultModelConditionState")
+    assert nested_state is not None
+    with pytest.raises(ValueError, match="into itself or one of its descendants"):
+        dst_doc.move_to(draw_a, draw_a)
+    with pytest.raises(ValueError, match="into itself or one of its descendants"):
+        dst_doc.move_to(draw_a, nested_state)
+
+    # Foreign node rejection raises ValueError; non-AST node or bad destination raises TypeError
+    with pytest.raises(ValueError, match="does not belong"):
+        src_doc.move_to(target_hero, dst_doc)
+    bad_node: Any = "not_a_node"
+    with pytest.raises(TypeError, match="Expected an INI AST node"):
+        src_doc.move_to(bad_node, dst_doc)
+    bad_dst: Any = "not_a_container"
+    with pytest.raises(
+        TypeError, match="destination must be a ConstructFile or ConstructLevel"
+    ):
+        src_doc.move_to(hero_b, bad_dst)
+    bad_remove_doc: Any = src_doc
+    with pytest.raises(TypeError, match="not str/bytes/ConstructFile"):
+        src_doc.remove(bad_remove_doc)
+
+    # Leading '=' StructuredValue query must not match ConstructClass rules, and 9+ token queries return False/empty
+    g_obj = ini.DelimiterGroup.from_builtin(1)
+    assert g_obj.can_nest("= Object", "Draw") is False
+    assert g_obj.can_nest("T1 T2 T3 T4 T5 T6 T7 T8 T9", "Draw") is False
+    assert g_obj.allowed_children("T1 T2 T3 T4 T5 T6 T7 T8 T9") == []
+
+    # GC survival: moved proxy and pre-existing descendant proxy keep destination alive after GC
+    ephemeral_src = ini.parse_ini(
+        "gc_src.ini",
+        strict=True,
+        file_content=(
+            "Object TempHero\n"
+            "    Draw = W3DScriptedModelDraw TagGC\n"
+            "        DefaultModelConditionState\n"
+            "            Model = Temp_SKN\n"
+            "        End\n"
+            "    End\n"
+            "End\n"
+        ),
+    )
+    ephemeral_dst = ini.ConstructFile()
+    moved_hero = ephemeral_src.find_block("Object", "TempHero")
+    descendant_draw = ephemeral_src.find_block("Draw", "TagGC", recursive=True)
+    assert moved_hero is not None
+    assert descendant_draw is not None
+    ephemeral_src.move_to(moved_hero, ephemeral_dst)
+    del moved_hero
+    del ephemeral_src
+    del ephemeral_dst
+    gc.collect()
+
+    assert descendant_draw.delimiter == "Draw"
+    assert descendant_draw.args == ["W3DScriptedModelDraw", "TagGC"]
+    descendant_draw.set_value("OkToChangeModelColor", "Yes")
+    assert descendant_draw.get_value("OkToChangeModelColor") == "Yes"

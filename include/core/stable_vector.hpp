@@ -15,6 +15,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -168,6 +169,34 @@ namespace lotm::core {
             elements_.insert(
                 elements_.begin() + static_cast<difference_type>(clamped),
                 std::make_unique<T>(std::move(value))
+            );
+        }
+
+        /**
+         * @brief Extracts the owned element pointer at `index` without retiring it, preserving its address.
+         * @throws std::out_of_range If `index >= size()`.
+         */
+        [[nodiscard]] std::unique_ptr<T> extract_ptr_at(size_type index) {
+            if (index >= elements_.size()) {
+                throw std::out_of_range("StableVector::extract_ptr_at index out of range.");
+            }
+            std::unique_ptr<T> extracted = std::move(elements_[index]);
+            elements_.erase(elements_.begin() + static_cast<difference_type>(index));
+            return extracted;
+        }
+
+        /**
+         * @brief Inserts an existing heap-allocated element pointer at `index` (clamped to `size()`).
+         * @throws std::invalid_argument If `ptr` is null.
+         */
+        void insert_ptr_at(size_type index, std::unique_ptr<T> ptr) {
+            if (!ptr) {
+                throw std::invalid_argument("StableVector::insert_ptr_at cannot insert a null pointer.");
+            }
+            const size_type clamped = std::min(index, elements_.size());
+            elements_.insert(
+                elements_.begin() + static_cast<difference_type>(clamped),
+                std::move(ptr)
             );
         }
 

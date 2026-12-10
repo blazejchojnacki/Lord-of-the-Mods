@@ -53,6 +53,7 @@ add_executable(lotm_ini_tests
     cpp/ini/test_recognize.cpp
     cpp/ini/test_include.cpp
     cpp/ini/test_ini.cpp
+    cpp/ini/test_diagnostics_repair.cpp
     cpp/ini/test_io.cpp
     cpp/ini/test_encoding.cpp
     cpp/ini/test_memory.cpp

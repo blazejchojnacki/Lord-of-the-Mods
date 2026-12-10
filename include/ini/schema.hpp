@@ -22,27 +22,27 @@ namespace lotm::ini {
 
         // Group: Single Level
         inline constexpr auto G_SINGLE_LEVEL_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "AudioEvent",  // multiple
-            "Multisound",  // multiple
-            "StreamedSound",  // specific to ini/soundeffects.ini
-            "AmbientStream",  // specific to ini/ambientstream.ini, ini/default/ambientstream.ini
-            "Animation",  // ini/animation2d.ini - shadows Object L4
-            "Armor",  // specific to ini/armor.ini
+            "AudioEvent <arg>",  // multiple
+            "Multisound <arg>",  // multiple
+            "StreamedSound <arg>",  // specific to ini/soundeffects.ini
+            "AmbientStream <arg>",  // specific to ini/ambientstream.ini, ini/default/ambientstream.ini
+            "Animation <arg>",  // ini/animation2d.ini - shadows Object L4
+            "Armor <arg>",  // specific to ini/armor.ini
             "AudioSettings",  // 1 occurance - specific to ini/audiosettings.ini
             "AnimationSoundClientBehaviorGlobalSetting",  // specific to ini/audiosettings.ini
-            "ModifierList",  // specific to ini/attributemodifier.ini, ini/includes/campaignmodifier.inc
-            "BannerType",  // specific to ini/bannerui.ini
-            "ButtonSet",  // 1 occurance - specific to ini/default/buttonsets.ini
-            "CommandButton",  // multiple
-            "CommandMap",  // specific to ini/commandmap.ini
-            "DebugCommandMap",  // specific to ini/commandmapdebug.ini
-            "CommandSet",  // multiple
-            "ControlBarResizer",  // specific to ini/controlbarresizer.ini
-            "DamageFX",  // specific to ini/damagefx.ini
+            "ModifierList <arg>",  // specific to ini/attributemodifier.ini, ini/includes/campaignmodifier.inc
+            "BannerType <arg>",  // specific to ini/bannerui.ini
+            "ButtonSet <arg>",  // 1 occurance - specific to ini/default/buttonsets.ini
+            "CommandButton <arg>",  // multiple
+            "CommandMap <arg>",  // specific to ini/commandmap.ini
+            "DebugCommandMap <arg>",  // specific to ini/commandmapdebug.ini
+            "CommandSet <arg>",  // multiple
+            "ControlBarResizer <arg> <arg>",  // specific to ini/controlbarresizer.ini
+            "DamageFX <arg>",  // specific to ini/damagefx.ini
             "DrawGroupInfo",  // specific to ini/drawgroupinfo.ini
-            "EmotionNugget",  // specific to ini/emotions.ini
+            "EmotionNugget <arg>",  // specific to ini/emotions.ini
             // environment.ini
-            "SkyboxTextureSet",  // specific to ini/environment.ini
+            "SkyboxTextureSet <arg>",  // specific to ini/environment.ini
             "GlowEffect",  // 1 occurance - specific to ini/environment.ini
             "RingEffect",  // 1 occurance - specific to ini/environment.ini
             "FireEffect",  // 1 occurance - specific to ini/environment.ini
@@ -50,115 +50,115 @@ namespace lotm::ini {
             "ShadowMap",  // specific to ini/environment.ini
 
             "Fire",  // specific to ini/fire.ini
-            "FontDefaultSettings",  // specific to ini/fontsettings.ini
-            "FontSubstitution",  // specific to ini/fontsubstitution.ini
+            "FontDefaultSettings <arg>",  // specific to ini/fontsettings.ini
+            "FontSubstitution <arg>",  // specific to ini/fontsubstitution.ini
             "GameData",  // 5 occurences - ini\default\gamedata.ini, ini\default\water.ini, ini\gamedatadebug.ini, ini\gamedata.ini, ini\object\gamedata.ini
-            "StaticGameLOD =",  // specific to ini/gamelod.ini
-            "DynamicGameLOD =",  // specific to ini/gamelod.ini
-            "AudioLOD =",  // specific to ini/gamelod.ini
+            "StaticGameLOD = <arg>",  // specific to ini/gamelod.ini
+            "DynamicGameLOD = <arg>",  // specific to ini/gamelod.ini
+            "AudioLOD = <arg>",  // specific to ini/gamelod.ini
             "HouseColor",  // specific to ini/housecolor.ini
-            "LightPointLevel",  // 1 occurance - specific to ini/lightpoints.ini
+            "LightPointLevel <arg>",  // 1 occurance - specific to ini/lightpoints.ini
             // LivingWorld
-            "AutoResolveArmor",  // shadowed by L2 in Object group. specific to ini/livingworldautoresolvearmor.ini
-            "AutoResolveBody",  // specific to ini/livingworldautoresolvebody.ini
-            "AutoResolveCombatChain",  // specific to ini/livingworldautoresolvecombatchain.ini
+            "AutoResolveArmor <arg>",  // shadowed by L2 in Object group. specific to ini/livingworldautoresolvearmor.ini
+            "AutoResolveBody <arg>",  // specific to ini/livingworldautoresolvebody.ini
+            "AutoResolveCombatChain <arg>",  // specific to ini/livingworldautoresolvecombatchain.ini
             "AutoResolveHandicapLevel",  // specific to ini/livingworldautoresolvehandicaps.ini
-            "AutoResolveReinforcementSchedule",  // specific to ini/livingworldautoresolvereinforcementschedule.ini
-            "AutoResolveWeapon",  // shadowed by L2 in Object group. specific to ini/includes/livingwordautoresolveweapons.inc, ini/livingworldautoresolveweapon.ini
-            "LivingWorldPlayerTemplate",  // specific to ini/livingworldplayers.ini
+            "AutoResolveReinforcementSchedule <arg>",  // specific to ini/livingworldautoresolvereinforcementschedule.ini
+            "AutoResolveWeapon <arg>",  // shadowed by L2 in Object group. specific to ini/includes/livingwordautoresolveweapons.inc, ini/livingworldautoresolveweapon.ini
+            "LivingWorldPlayerTemplate <arg>",  // specific to ini/livingworldplayers.ini
 
-            "Locomotor",  // specific to ini/locomotor.ini, ini/object/modcinematic/cinematiclocomotor.ini
-            "MappedImage",  // multiple
-            "MeshNameMatches",  // specific to ini/meshinstancingmanager.ini
+            "Locomotor <arg>",  // specific to ini/locomotor.ini, ini/object/modcinematic/cinematiclocomotor.ini
+            "MappedImage <arg>",  // multiple
+            "MeshNameMatches <arg>",  // specific to ini/meshinstancingmanager.ini
             "MiscAudio",  // 1 occurance - specific to ini/miscaudio.ini
             "Mouse",  // 1 occurance - specific to ini/mouse.ini
-            "MouseCursor",  // specific to ini/mouse.ini
+            "MouseCursor <arg>",  // specific to ini/mouse.ini
             "OnlineChatColors",  // specific to ini/multiplayer.ini
             "MultiplayerSettings",  // specific to ini/default/multiplayer.ini, ini/multiplayer.ini
-            "MultiplayerColor",  // specific to ini/multiplayer.ini
-            "MusicTrack",  // specific to ini/default/music.ini, ini/music.ini
-            "OptionGroup",  // specific to ini/optionregistry.ini
-            "ParticleSystem",  // shadowing L1 in FXList - specific to ini/particlesystem.ini
+            "MultiplayerColor <arg>",  // specific to ini/multiplayer.ini
+            "MusicTrack <arg>",  // specific to ini/default/music.ini, ini/music.ini
+            "OptionGroup <arg>",  // specific to ini/optionregistry.ini
+            "ParticleSystem <arg>",  // shadowing L1 in FXList - specific to ini/particlesystem.ini
             "Pathfinder",  // 1 occurance - specific to ini/pathfinder.ini
-            "PlayerAIType",  // specific to ini/playeraitypes.ini
-            "PlayerTemplate",  // specific to ini/playertemplate.ini
-            "Rank",  // specific to ini/rank.ini
-            "Bridge",  // specific to ini/roads.ini
-            "Road",  // specific to ini/roads.ini
-            "ShellMenuScheme",  // 1 occurance - specific to ini/shellmenuscheme.ini
-            "Science",  // specific to ini/science.ini
-            "ScoredKillEvaAnnouncer",  // specific to ini/scoredkillevaannouncer.ini
-            "SpecialPower",  // specific to ini/createaherospecialpowers.ini, ini/default/specialpower.ini, ini/specialpower.ini
-            "DialogEvent",  // specific to ini/default/speech.ini, ini/speech.ini
-            "Terrain",  // specific to ini/default/terrain.ini, ini/terrain.ini
-            "Upgrade",  // multiple
-            "VictorySystemData",  // specific to ini/default/victorysystem.ini, ini/victorysystem.ini
-            "FactionVictoryData",  // specific to ini/default/victorysystem.ini, ini/victorysystem.ini
-            "Video",  // specific to ini/default/video.ini, ini/video.ini
-            "WaterSet",  // specific to ini/water.ini
+            "PlayerAIType <arg>",  // specific to ini/playeraitypes.ini
+            "PlayerTemplate <arg>",  // specific to ini/playertemplate.ini
+            "Rank <arg>",  // specific to ini/rank.ini
+            "Bridge <arg>",  // specific to ini/roads.ini
+            "Road <arg>",  // specific to ini/roads.ini
+            "ShellMenuScheme <arg>",  // 1 occurance - specific to ini/shellmenuscheme.ini
+            "Science <arg>",  // specific to ini/science.ini
+            "ScoredKillEvaAnnouncer <arg>",  // specific to ini/scoredkillevaannouncer.ini
+            "SpecialPower <arg>",  // specific to ini/createaherospecialpowers.ini, ini/default/specialpower.ini, ini/specialpower.ini
+            "DialogEvent <arg>",  // specific to ini/default/speech.ini, ini/speech.ini
+            "Terrain <arg>",  // specific to ini/default/terrain.ini, ini/terrain.ini
+            "Upgrade <arg>",  // multiple
+            "VictorySystemData <arg>",  // specific to ini/default/victorysystem.ini, ini/victorysystem.ini
+            "FactionVictoryData <arg>",  // specific to ini/default/victorysystem.ini, ini/victorysystem.ini
+            "Video <arg>",  // specific to ini/default/video.ini, ini/video.ini
+            "WaterSet <arg>",  // specific to ini/water.ini
             "WaterTransparency",  // 1 occurance - specific to ini/water.ini
-            "WaterTextureList",  // specific to ini/default/watertextures.ini, ini/watertextures.ini
+            "WaterTextureList <arg>",  // specific to ini/default/watertextures.ini, ini/watertextures.ini
             "Weather",  // 1 occurance - specific to ini/weather.ini
-            "WeatherData",  // specific to ini/weather.ini
-            "WebpageURL",  // specific to ini/webpages.ini
-            "LoadSubsystem",  // specific to ini/default/subsystemlegend.ini, ini/default/subsystemlegendexpansion1.ini
+            "WeatherData <arg>",  // specific to ini/weather.ini
+            "WebpageURL <arg>",  // specific to ini/webpages.ini
+            "LoadSubsystem <arg>",  // specific to ini/default/subsystemlegend.ini, ini/default/subsystemlegendexpansion1.ini
             "Credits",  // supposed to be in ini/credits.ini
             "AptButtonTooltipMap",  // 1 occurance specific to ini/aptbuttontooltipmap.ini
-            "CrateData"  // specific to ini/crate.ini, ini/default/crate.ini
+            "CrateData <arg>"  // specific to ini/crate.ini, ini/default/crate.ini
             }));
         inline constexpr auto G_SINGLE_LEVEL = std::to_array<SchemaLevel>({ G_SINGLE_LEVEL_L0 });
 
         // Group: Object
         inline constexpr auto G_OBJECT_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "Object",  // shadows L1 LivingWorld
-            "ChildObject",  //
-            "ObjectReskin"  //
+            "Object <arg>",  // shadows L1 LivingWorld
+            "ChildObject <arg> <arg>",  //
+            "ObjectReskin <arg> <arg>"  //
             }));
         inline constexpr auto G_OBJECT_L1 = compile_static_rules(std::to_array<std::string_view>({
             "AddModule",  // specific to ini/object/civilian/civilianunit.ini
-            "ReplaceModule",  // multiple
+            "ReplaceModule <arg>",  // multiple
             "InheritableModule"  // specific to ini/default/object.ini
             }));
         inline constexpr auto G_OBJECT_L2 = compile_static_rules(std::to_array<std::string_view>({
-            "Draw =",  //
-            "Body =",  //
+            "Draw = <arg> <arg>",  //
+            "Body = <arg> <arg>",  //
             "ArmorSet",  //
             "WeaponSet",  //
             "LocomotorSet",  //
             "UnitSpecificSounds",  // shadowing L2 Object and crowdresponse
             "Flammability",  //
-            "ThreatBreakdown",  //
-            "ClientUpdate =",  //
-            "ClientBehavior =",  //
-            "Behavior =",  //
+            "ThreatBreakdown <arg>",  //
+            "ClientUpdate = <arg> <arg>",  //
+            "ClientBehavior = <arg> <arg>",  //
+            "Behavior = <arg> <arg>",  //
             "AutoResolveArmor",  // - shadowed by L0 in some files
             "AutoResolveWeapon",  // - shadowed by L0 in some files
             "FormationPreviewDecal",  // few
             "FormationPreviewItemDecal"  // few
             }));
         inline constexpr auto G_OBJECT_L3 = compile_static_rules(std::to_array<std::string_view>({
-            "LodOptions =",  //
+            "LodOptions = <arg>",  //
             "DefaultModelConditionState",  //
-            "ModelConditionState =",  //
+            "ModelConditionState = <*>",  //
             "IdleAnimationState",  //
-            "AnimationState =",  //
-            "TransitionState =",  //
-            "SoundState =",  //
+            "AnimationState = <*>",  //
+            "TransitionState = <*>",  //
+            "SoundState = <arg>",  //
             "ProductionModifier",  //
             "FireWeaponNugget",  //
             "InvisibilityNugget",  //
             "FloodMember",  //
-            "SoundUpgrade =",  //
+            "SoundUpgrade = <*>",  //
             "Turret",  //
             "ReplaceObject",  // specific to ini/object/createahero/createaheropowers.inc
             "DecalTemplate",  // few
             "GridDecalTemplate",  // 1 occurance - specific to ini/object/system/system.ini
-            "MeleeBehavior =",  // multiple. Shadows L2 in Stance group
-            "= OVERRIDE",  // multiple - structured value delimiter (only: AddEmotion = OVERRIDE)
+            "MeleeBehavior = <arg>",  // multiple. Shadows L2 in Stance group
+            "= OVERRIDE <arg>",  // multiple - structured value delimiter (only: AddEmotion = OVERRIDE)
             "= FCurve"  // specific to ini/object/system/system.ini - structured value delimiter (among others: Angle = FCurve)
             }));
         inline constexpr auto G_OBJECT_L4 = compile_static_rules(std::to_array<std::string_view>({
-            "Animation =",  // shadows single level delimiter
+            "Animation = <*>",  // shadows single level delimiter
             "UnitSpecificSounds"  // few. Shadowed by Object L2 and crowdresonse L2
             }));
         inline constexpr auto G_OBJECT = std::to_array<SchemaLevel>({
@@ -171,20 +171,20 @@ namespace lotm::ini {
 
         // Group: FXParticleSystem
         inline constexpr auto G_FX_PARTICLE_SYSTEM_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "FXParticleSystem"  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "FXParticleSystem <arg>"  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
             }));
         inline constexpr auto G_FX_PARTICLE_SYSTEM_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "Draw =",
-            "Alpha =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
-            "Update =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
-            "Physics =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
-            "EmissionVelocity =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
-            "EmissionVolume =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
-            "Event =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
-            "Emitter =",  // specific to ini/fxparticlesystemcustom.ini
-            "Wind =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini
+            "Draw = <arg>",
+            "Alpha = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "Update = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "Physics = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "EmissionVelocity = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "EmissionVolume = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "Event = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "Emitter = <arg>",  // specific to ini/fxparticlesystemcustom.ini
+            "Wind = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini
             "System",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
-            "Color =",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
+            "Color = <arg>",  // specific to ini/fxparticlesystem.ini, ini/fxparticlesystemcustom.ini, ini/object/modcinematic/cinematicobjects.ini
             }));
         inline constexpr auto G_FX_PARTICLE_SYSTEM = std::to_array<SchemaLevel>({
             G_FX_PARTICLE_SYSTEM_L0, G_FX_PARTICLE_SYSTEM_L1
@@ -192,7 +192,7 @@ namespace lotm::ini {
 
         // Group: FXList
         inline constexpr auto G_FX_LIST_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "FXList"  // specific to ini/fxlist.ini, ini/object/modcinematic/cinematicobjects.ini
+            "FXList <arg>"  // specific to ini/fxlist.ini, ini/object/modcinematic/cinematicobjects.ini
             }));
         inline constexpr auto G_FX_LIST_L1 = compile_static_rules(std::to_array<std::string_view>({
             "ParticleSystem",  // shadowed by L0 in single level - specific to ini/fxlist.ini, ini/object/modcinematic/cinematicobjects.ini
@@ -229,7 +229,7 @@ namespace lotm::ini {
 
         // Group: ControlBarScheme (controlbarscheme.ini, default/controlbarscheme.ini)
         inline constexpr auto G_CONTROL_BAR_SCHEME_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "ControlBarScheme"
+            "ControlBarScheme <arg>"
             }));
         inline constexpr auto G_CONTROL_BAR_SCHEME_L1 = compile_static_rules(std::to_array<std::string_view>({
             "ImagePart"
@@ -260,10 +260,10 @@ namespace lotm::ini {
 
         // Group: CrowdResponse (crowdresponse.ini)
         inline constexpr auto G_CROWD_RESPONSE_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "CrowdResponse"
+            "CrowdResponse <arg>"
             }));
         inline constexpr auto G_CROWD_RESPONSE_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "Threshold"
+            "Threshold <arg>"
             }));
         inline constexpr auto G_CROWD_RESPONSE_L2 = compile_static_rules(std::to_array<std::string_view>({
             "UnitSpecificSounds"  // shadowed by Object L2 and L4
@@ -274,8 +274,8 @@ namespace lotm::ini {
 
         // Group: EVA (ini/default/eva.ini, ini/eva.ini)
         inline constexpr auto G_EVA_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "PredefinedEvaEvent",
-            "NewEvaEvent",
+            "PredefinedEvaEvent <arg>",
+            "NewEvaEvent <arg>",
             "MiscEvaData"
             }));
         inline constexpr auto G_EVA_L1 = compile_static_rules(std::to_array<std::string_view>({
@@ -287,8 +287,8 @@ namespace lotm::ini {
 
         // Group: ExperienceLevels (experiencelevels)
         inline constexpr auto G_EXPERIENCE_LEVELS_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "ExperienceScalarTable",  // specific to ini/experiencelevels.ini
-            "ExperienceLevel"  // specific to ini/experiencelevels.ini, ini/experiencelevels_createahero.inc
+            "ExperienceScalarTable <arg>",  // specific to ini/experiencelevels.ini
+            "ExperienceLevel <arg>"  // specific to ini/experiencelevels.ini, ini/experiencelevels_createahero.inc
             }));
         inline constexpr auto G_EXPERIENCE_LEVELS_L1 = compile_static_rules(std::to_array<std::string_view>({
             "SelectionDecal"  // specific to ini/experiencelevels.ini, ini/experiencelevels_createahero.inc
@@ -302,7 +302,7 @@ namespace lotm::ini {
             "FireLogicSystem"
             }));
         inline constexpr auto G_FIRE_LOGIC_SYSTEM_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "TerrainCellType"
+            "TerrainCellType <arg>"
             }));
         inline constexpr auto G_FIRE_LOGIC_SYSTEM = std::to_array<SchemaLevel>({
             G_FIRE_LOGIC_SYSTEM_L0, G_FIRE_LOGIC_SYSTEM_L1
@@ -313,9 +313,9 @@ namespace lotm::ini {
             "FormationAssistant"
             }));
         inline constexpr auto G_FORMATION_ASSISTANT_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "UnitDefinition",
-            "FormationTemplate",
-            "FormationSelection"
+            "UnitDefinition <arg>",
+            "FormationTemplate <arg>",
+            "FormationSelection <arg>"
             }));
         inline constexpr auto G_FORMATION_ASSISTANT_L2 = compile_static_rules(std::to_array<std::string_view>({
             "Rows"
@@ -329,7 +329,7 @@ namespace lotm::ini {
             "InGameNotificationBox"
             }));
         inline constexpr auto G_IN_GAME_NOTIFICATION_BOX_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "NotificationType"
+            "NotificationType <arg>"
             }));
         inline constexpr auto G_IN_GAME_NOTIFICATION_BOX = std::to_array<SchemaLevel>({
             G_IN_GAME_NOTIFICATION_BOX_L0, G_IN_GAME_NOTIFICATION_BOX_L1
@@ -340,7 +340,7 @@ namespace lotm::ini {
             "InGameUI"
             }));
         inline constexpr auto G_IN_GAME_UI_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "RadiusCursorTemplate ="
+            "RadiusCursorTemplate = <arg>"
             }));
         inline constexpr auto G_IN_GAME_UI = std::to_array<SchemaLevel>({
             G_IN_GAME_UI_L0, G_IN_GAME_UI_L1
@@ -348,12 +348,12 @@ namespace lotm::ini {
 
         // Group: LargeGroupAudio (ini/largegroupaudio.ini)
         inline constexpr auto G_LARGE_GROUP_AUDIO_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "LargeGroupAudioMap",
+            "LargeGroupAudioMap <arg>",
             "LargeGroupAudioUnusedKnownKeys"
             }));
         inline constexpr auto G_LARGE_GROUP_AUDIO_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "Sound"  // specific to ini/fxlist.ini (shadow FXList), ini/largegroupaudio.ini - most utterances: key-value in eva.ini
-                     // in largegroupaudio.ini is delimiter followed by key-value
+            "Sound <*>"  // specific to ini/fxlist.ini (shadow FXList), ini/largegroupaudio.ini - most utterances: key-value in eva.ini
+                                     // in largegroupaudio.ini is delimiter followed by key-value
             }));
         inline constexpr auto G_LARGE_GROUP_AUDIO = std::to_array<SchemaLevel>({
             G_LARGE_GROUP_AUDIO_L0, G_LARGE_GROUP_AUDIO_L1
@@ -361,7 +361,7 @@ namespace lotm::ini {
 
         // Group: ObjectCreationList
         inline constexpr auto G_OBJECT_CREATION_LIST_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "ObjectCreationList"  // specific to ini/object/obsolete/obsolete.ini, ini/objectcreationlist.ini
+            "ObjectCreationList <arg>"  // specific to ini/object/obsolete/obsolete.ini, ini/objectcreationlist.ini
             }));
         inline constexpr auto G_OBJECT_CREATION_LIST_L1 = compile_static_rules(std::to_array<std::string_view>({
             "CreateObject",  // specific to ini/object/obsolete/obsolete.ini, ini/objectcreationlist.ini
@@ -374,13 +374,13 @@ namespace lotm::ini {
 
         // Group: Stances (ini/stances.ini)
         inline constexpr auto G_STANCES_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "StanceTemplate"
+            "StanceTemplate <arg>"
             }));
         inline constexpr auto G_STANCES_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "Stance"
+            "Stance <arg>"
             }));
         inline constexpr auto G_STANCES_L2 = compile_static_rules(std::to_array<std::string_view>({
-            "MeleeBehavior ="  // multiple. Shadows L3 in Object group
+            "MeleeBehavior = <arg>"  // multiple. Shadows L3 in Object group
             }));
         inline constexpr auto G_STANCES = std::to_array<SchemaLevel>({
             G_STANCES_L0, G_STANCES_L1, G_STANCES_L2
@@ -416,7 +416,7 @@ namespace lotm::ini {
 
         // Group: Weapon
         inline constexpr auto G_WEAPON_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "Weapon"  // specific to ini/object/modcinematic/cinematicweapon.ini, ini/weapon.ini
+            "Weapon <arg>"  // specific to ini/object/modcinematic/cinematicweapon.ini, ini/weapon.ini
             }));
         inline constexpr auto G_WEAPON_L1 = compile_static_rules(std::to_array<std::string_view>({
             "DamageNugget",  // multiple, probably INC
@@ -445,13 +445,13 @@ namespace lotm::ini {
 
         // Group: WindowTransition (windowtransitions.ini)
         inline constexpr auto G_WINDOW_TRANSITION_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "WindowTransition"
+            "WindowTransition <arg>"
             }));
         inline constexpr auto G_WINDOW_TRANSITION_L1 = compile_static_rules(std::to_array<std::string_view>({
             "Window"
             }));
         inline constexpr auto G_WINDOW_TRANSITION_L2 = compile_static_rules(std::to_array<std::string_view>({
-            "Transition ="
+            "Transition = <arg>"
             }));
         inline constexpr auto G_WINDOW_TRANSITION = std::to_array<SchemaLevel>({
             G_WINDOW_TRANSITION_L0, G_WINDOW_TRANSITION_L1, G_WINDOW_TRANSITION_L2
@@ -462,12 +462,12 @@ namespace lotm::ini {
             "AIData"
             }));
         inline constexpr auto G_AI_DATA_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "SideInfo",
-            "SkirmishBuildList",
-            "AttackPriority"
+            "SideInfo <arg>",
+            "SkirmishBuildList <arg>",
+            "AttackPriority <arg>"
             }));
         inline constexpr auto G_AI_DATA_L2 = compile_static_rules(std::to_array<std::string_view>({
-            "Structure"
+            "Structure <arg>"
             }));
         inline constexpr auto G_AI_DATA = std::to_array<SchemaLevel>({
             G_AI_DATA_L0, G_AI_DATA_L1, G_AI_DATA_L2
@@ -475,18 +475,18 @@ namespace lotm::ini {
 
         // Group: SkirmishAIData (ini/default/skirmishaidata.ini)
         inline constexpr auto G_SKIRMISH_AI_DATA_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "SkirmishAIData",
-            "AIDozerAssignment",  // no sublevels
-            "AIBase",  // no sublevels - also in multiple .inc
-            "ArmyDefinition"
+            "SkirmishAIData <arg>",
+            "AIDozerAssignment <arg>",  // no sublevels
+            "AIBase <arg>",  // no sublevels - also in multiple .inc
+            "ArmyDefinition <arg>"
             }));
         inline constexpr auto G_SKIRMISH_AI_DATA_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "CombatChainDefinition",
-            "BrutalDifficultyCheats",
-            "DifficultyTuning",
-            "AIEconomyAssigment",
-            "AIWallNodeAssignment",
-            "ArmyMemberDefinition"  // specific to ini/default/skirmishaidata.ini, ini/includes/innaiunitsevil.inc, ini/includes/innaiunitsgood.inc
+            "CombatChainDefinition <arg>",
+            "BrutalDifficultyCheats <arg>",
+            "DifficultyTuning <arg>",
+            "AIEconomyAssigment <arg>",
+            "AIWallNodeAssignment <arg>",
+            "ArmyMemberDefinition <arg>"  // specific to ini/default/skirmishaidata.ini, ini/includes/innaiunitsevil.inc, ini/includes/innaiunitsgood.inc
             }));
         inline constexpr auto G_SKIRMISH_AI_DATA = std::to_array<SchemaLevel>({
             G_SKIRMISH_AI_DATA_L0, G_SKIRMISH_AI_DATA_L1
@@ -506,16 +506,16 @@ namespace lotm::ini {
         // Group: LivingWorld
         inline constexpr auto G_LIVING_WORLD_L0 = compile_static_rules(std::to_array<std::string_view>({
             "LivingWorldMapInfo",  // specific to ini/livingworld.ini
-            "LivingWorldArmyIcon",  // multiple
-            "LivingWorldSound",  // specific to ini/livingworld.ini
-            "LivingWorldObject",  // specific to ini/livingworld.ini
-            "LivingWorldAnimObject",  // specific to ini/livingworld.ini, ini/livingworldteststructures.ini
-            "LivingWorldAITemplate",  // 1 occurance - specific to ini/livingworldaitemplate.ini
-            "LivingWorldBuildingIcon",  // specific to ini/livingworldbuildingicons.ini
-            "LivingWorldBuildPlotIcon"  // specific to ini/livingworldbuildploticons.ini
+            "LivingWorldArmyIcon <arg>",  // multiple
+            "LivingWorldSound <arg>",  // specific to ini/livingworld.ini
+            "LivingWorldObject <arg>",  // specific to ini/livingworld.ini
+            "LivingWorldAnimObject <arg>",  // specific to ini/livingworld.ini, ini/livingworldteststructures.ini
+            "LivingWorldAITemplate <arg>",  // 1 occurance - specific to ini/livingworldaitemplate.ini
+            "LivingWorldBuildingIcon <arg>",  // specific to ini/livingworldbuildingicons.ini
+            "LivingWorldBuildPlotIcon <arg>"  // specific to ini/livingworldbuildploticons.ini
             }));
         inline constexpr auto G_LIVING_WORLD_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "Object"  // LivingWorld specific - shadowing L0 Object
+            "Object <arg>"  // LivingWorld specific - shadowing L0 Object
             }));
         inline constexpr auto G_LIVING_WORLD = std::to_array<SchemaLevel>({
             G_LIVING_WORLD_L0, G_LIVING_WORLD_L1
@@ -523,7 +523,7 @@ namespace lotm::ini {
 
         // Group: AutoResolveLeadership (ini/livingworldautoresolveleadership.ini)
         inline constexpr auto G_AUTO_RESOLVE_LEADERSHIP_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "AutoResolveLeadership"
+            "AutoResolveLeadership <arg>"
             }));
         inline constexpr auto G_AUTO_RESOLVE_LEADERSHIP_L1 = compile_static_rules(std::to_array<std::string_view>({
             "BonusForLevel"
@@ -546,10 +546,10 @@ namespace lotm::ini {
 
         // Group: LivingWorldBuilding (ini/livingworldbuildings.ini)
         inline constexpr auto G_LIVING_WORLD_BUILDING_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "LivingWorldBuilding"
+            "LivingWorldBuilding <arg>"
             }));
         inline constexpr auto G_LIVING_WORLD_BUILDING_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "BuildingNugget"
+            "BuildingNugget <arg> <arg>"
             }));
         inline constexpr auto G_LIVING_WORLD_BUILDING_L2 = compile_static_rules(std::to_array<std::string_view>({
             "ArmyToSpawn"
@@ -560,7 +560,7 @@ namespace lotm::ini {
 
         // Group: LivingWorldRegionEffects (ini/livingworldregioneffects.ini)
         inline constexpr auto G_LIVING_WORLD_REGION_EFFECTS_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "LivingWorldRegionEffects"
+            "LivingWorldRegionEffects <arg>"
             }));
         inline constexpr auto G_LIVING_WORLD_REGION_EFFECTS_L1 = compile_static_rules(std::to_array<std::string_view>({
             "BordersEffect",
@@ -580,12 +580,12 @@ namespace lotm::ini {
 
         // Group: LivingWorldCampaign
         inline constexpr auto G_LIVING_WORLD_CAMPAIGN_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "LivingWorldCampaign"
+            "LivingWorldCampaign <arg>"
             }));
         inline constexpr auto G_LIVING_WORLD_CAMPAIGN_L1 = compile_static_rules(std::to_array<std::string_view>({
             "Scenario",  // few
-            "Act",  // few
-            "AddPlayer",  // ini/campaigns/scenarios/wotrtutorial.inc
+            "Act <arg>",  // few
+            "AddPlayer <arg>",  // ini/campaigns/scenarios/wotrtutorial.inc
             "Tutorial",  // ini/campaigns/scenarios/wotrtutorial.inc
             "LivingWorldVictoryType"  // ini/campaigns/common/livingworldcapitalvictory.inc, ini/campaigns/common/livingworldvictorytypes.inc
             }));
@@ -595,14 +595,14 @@ namespace lotm::ini {
             "TeamVictoryCondition",  // few
             "EyeTowerPoints",  // few
             "OwnershipSet",  // few
-            "Turn",  // ini/campaigns/scenarios/wotrtutorial.inc
+            "Turn <arg>",  // ini/campaigns/scenarios/wotrtutorial.inc
             "SpawnArmy",  // multiple
             "StartingRestriction"  // few
             }));
         inline constexpr auto G_LIVING_WORLD_CAMPAIGN_L3 = compile_static_rules(std::to_array<std::string_view>({
             "SpawnBuildings",  // few
             "SpawnArmies",  // multiple
-            "Phase"  // ini/campaigns/scenarios/wotrtutorial.inc
+            "Phase <arg>"  // ini/campaigns/scenarios/wotrtutorial.inc
             }));
         inline constexpr auto G_LIVING_WORLD_CAMPAIGN_L4 = compile_static_rules(std::to_array<std::string_view>({
             "Session"  // ini/campaigns/scenarios/wotrtutorial.inc
@@ -621,11 +621,11 @@ namespace lotm::ini {
 
         // Group: RegionCampaign
         inline constexpr auto G_REGION_CAMPAIGN_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "LivingWorldRegionCampaign",  // ini/campaigns/riskcampaign.ini, ini/campaigns/scenarios/wotrtutorial.inc
-            "RegionCampain"  // ini/livingworldregions.ini
+            "LivingWorldRegionCampaign <arg>",  // ini/campaigns/riskcampaign.ini, ini/campaigns/scenarios/wotrtutorial.inc
+            "RegionCampain <arg>"  // ini/livingworldregions.ini
             }));
         inline constexpr auto G_REGION_CAMPAIGN_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "Region",  // multiple
+            "Region <arg>",  // multiple
             "LivingWorldPlayerArmy",  // specific to ini/campaigns/common/livingworldbuildableunits.inc, ini/campaigns/common/livingworldcityarmies.inc, ini/campaigns/common/livingworldstartingunits.inc
             "ConcurrentRegionBonus"  // multiple
             }));
@@ -640,10 +640,10 @@ namespace lotm::ini {
 
         // Group: LinearCampaign (ini/linearcampaign.ini, ini/linearcampaignexpansion1.ini)
         inline constexpr auto G_LINEAR_CAMPAIGN_L0 = compile_static_rules(std::to_array<std::string_view>({
-            "LinearCampaign"
+            "LinearCampaign <arg>"
             }));
         inline constexpr auto G_LINEAR_CAMPAIGN_L1 = compile_static_rules(std::to_array<std::string_view>({
-            "Mission"
+            "Mission <arg>"
             }));
         inline constexpr auto G_LINEAR_CAMPAIGN = std::to_array<SchemaLevel>({
             G_LINEAR_CAMPAIGN_L0, G_LINEAR_CAMPAIGN_L1

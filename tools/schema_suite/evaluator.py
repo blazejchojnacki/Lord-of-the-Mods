@@ -20,7 +20,7 @@ from lotm.ini import (
     ConstructFile,
     ConstructLevel,
     DelimiterGroup,
-    IniParseError,
+    IniError,
     parse_ini,
 )
 
@@ -378,7 +378,14 @@ def _record_group_hits_for_doc(
     for item in doc.items:
         if not isinstance(item, ConstructLevel):
             continue
-        header_tokens = _lex_line_tokens(f"{item._class} {item.name}".strip())
+        if item.property:
+            sep = " = " if item.has_equals else " "
+            header_text = f"{item.property}{sep}{item.delimiter}".strip()
+        else:
+            header_text = (
+                f"{item.delimiter} =" if item.has_equals else item.delimiter
+            ).strip()
+        header_tokens = _lex_line_tokens(header_text)
         if not header_tokens:
             continue
 
@@ -483,7 +490,7 @@ def load_baseline_corpus(
                     doc=doc,
                 )
             )
-        except IniParseError as exc:
+        except IniError as exc:
             records.append(
                 BaselineFile(
                     rel_path=rel_path,
@@ -581,7 +588,7 @@ def evaluate_candidate_schema(
                 base.content,
                 init_group,
             )
-        except IniParseError as exc:
+        except IniError as exc:
             divergences.append(
                 FileDivergence(
                     rel_path=base.rel_path,
@@ -619,7 +626,7 @@ def evaluate_candidate_schema(
                     rt_group,
                 )
                 roundtrip_failed = reparsed.print() != serialized
-            except IniParseError:
+            except IniError:
                 roundtrip_failed = True
 
         if (

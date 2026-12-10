@@ -136,9 +136,9 @@ def _collect_referenced_construct_tokens(
             elif isinstance(node, ConstructLevel):
                 is_top_def = doc_is_root and depth == 0
                 header_scan = (
-                    node.identifier
+                    " ".join(node.args[1:])
                     if is_top_def
-                    else " ".join(p for p in (node.name, node.identifier) if p)
+                    else " ".join(arg for arg in node.args if arg)
                 )
                 if header_scan:
                     for tok in _extract_construct_tokens(
@@ -214,9 +214,10 @@ def _collect_missing_construct_references(
             elif isinstance(node, ConstructLevel):
                 label = _format_block_label(node)
                 is_top_def = doc_is_root and len(block_path) == 0
-                norm_cls_lower = _normalize_block_class(node._class).lower()
+                norm_cls_lower = _normalize_block_class(node.delimiter).lower()
                 if is_top_def and norm_cls_lower in _INHERITING_OBJECT_CLASSES_LOWER:
-                    parent_tok = _extract_single_identifier(node.identifier)
+                    parent_raw = " ".join(node.args[1:]) if len(node.args) > 1 else ""
+                    parent_tok = _extract_single_identifier(parent_raw)
                     if parent_tok is not None:
                         parent_lower = parent_tok.lower()
                         if (

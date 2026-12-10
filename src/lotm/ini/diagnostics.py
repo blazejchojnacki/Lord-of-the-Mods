@@ -13,15 +13,20 @@ import os
 from collections.abc import Buffer
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal, TypeAlias
 
 from lotm._core import ini as _ini
 
-from .parser import SUPPORTED_EXTENSIONS, AstNode
+from .parser import SUPPORTED_EXTENSIONS, AstNode, parse_ini
 
 ConstructFile = _ini.ConstructFile
 ConstructLevel = _ini.ConstructLevel
 DefineNode = _ini.DefineNode
+DiagnosticSeverity: TypeAlias = Literal["error", "warning"]
 IncludeNode = _ini.IncludeNode
+IniDiagnostic = _ini.IniDiagnostic
+IniError = _ini.IniError
+IniIoError = _ini.IniIoError
 IniParseError = _ini.IniParseError
 ScriptNode = _ini.ScriptNode
 
@@ -77,19 +82,22 @@ class IniInspectionReport:
     schemas: list[str] = field(default_factory=list)
 
 
-def _discover_scan_targets(target_path: str | os.PathLike[str]) -> list[Path]:
-    """Resolve a single file or recursively discover supported config files under a directory."""
+def _discover_scan_targets(
+    target_path: str | os.PathLike[str],
+    *,
+    recursive: bool = True,
+) -> list[Path]:
+    """Resolve a single file or discover supported config files under a directory."""
     target = Path(target_path)
     if not target.exists():
-        raise IniParseError(f"Target path does not exist: {target}")
+        raise IniIoError(f"Target path does not exist: {target}")
 
     if target.is_file():
         return [target]
 
+    iterator = target.rglob("*") if recursive else target.glob("*")
     return sorted(
-        p
-        for p in target.rglob("*")
-        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+        p for p in iterator if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
     )
 
 
@@ -106,7 +114,7 @@ def _scan_file_diagnostics(
     try:
         doc = ConstructFile(str(file_path), False)
         return list(doc.errors), list(doc.warnings)
-    except IniParseError as exc:
+    except IniError as exc:
         return [f"Fatal error while processing {file_path}: {exc}"], []
 
 
@@ -139,10 +147,11 @@ def scan_ini(
 
     Raises
     ------
-    IniParseError
-        If `target_path` does not exist, if `strict` is True and a scanned file contains
-        structural errors, or if `warn_as_error` is True and a scanned file contains
-        style warnings.
+    IniIoError
+        If `target_path` does not exist.
+    IniError
+        If `strict` is True and a scanned file contains structural, I/O, or security errors,
+        or if `warn_as_error` is True and a scanned file contains style warnings.
 
     Examples
     --------
@@ -208,8 +217,8 @@ def inspect_ini(
 
     Raises
     ------
-    IniParseError
-        If the file cannot be parsed, if `strict` is True and structural errors exist,
+    IniError
+        If the file cannot be opened or parsed, if `strict` is True and structural errors exist,
         or if `warn_as_error` is True and style warnings exist.
 
     Examples
@@ -234,7 +243,7 @@ def inspect_ini(
     block_counts: dict[str, int] = {}
     for item in top_items:
         if isinstance(item, ConstructLevel):
-            key = item._class or "<AnonymousBlock>"
+            key = item.delimiter or "<AnonymousBlock>"
             block_counts[key] = block_counts.get(key, 0) + 1
         elif isinstance(item, ScriptNode):
             block_counts["BeginScript"] = block_counts.get("BeginScript", 0) + 1
@@ -251,3 +260,42 @@ def inspect_ini(
         warnings=warnings,
         schemas=schemas,
     )
+
+
+def validate_ini(
+    file_path: str | os.PathLike[str],
+    *,
+    file_content: str | Buffer | None = None,
+) -> list[IniDiagnostic]:
+    """
+    Parse a SAGE `.ini` or `.inc` file in non-strict mode and run iterative AST validation.
+
+    Parameters
+    ----------
+    file_path : str | os.PathLike[str]
+        Source configuration file path.
+    file_content : str | Buffer | None, default=None
+        Optional in-memory string or binary buffer protocol object.
+
+    Returns
+    -------
+    list[IniDiagnostic]
+        Structured AST validation diagnostics in document order.
+
+    Raises
+    ------
+    IniIoError
+        If reading the source file from disk fails.
+    IniSecurityError
+        If file size, nesting depth, or 32-bit SAGE buffer limits are exceeded.
+    IniParseError
+        If the file extension is unsupported.
+
+    Examples
+    --------
+    >>> diags = validate_ini("Armor.ini", file_content="Armor HeroArmor\\n")
+    >>> [d.code for d in diags]
+    ['unclosed-block']
+    """
+    doc = parse_ini(file_path, strict=False, file_content=file_content)
+    return doc.validate()

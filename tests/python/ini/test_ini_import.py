@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import lotm
 from lotm import _core, ini
+from lotm.ini import parser as ini_parser
 
 
 def test_core_ini_submodule_exists() -> None:
@@ -30,7 +31,14 @@ def test_public_ini_exports_all_symbols() -> None:
         "SAGE_MAX_BLOCK_NAME_LEN",
         "SAGE_MAX_IDENTIFIER_LEN",
         "SUPPORTED_EXTENSIONS",
+        "Arity",
+        "DiagnosticSeverity",
+        "IniDiagnostic",
+        "IniError",
         "IniParseError",
+        "IniIoError",
+        "IniSecurityError",
+        "IniAmbiguousMatchError",
         "DelimiterGroup",
         "IniFormatOptions",
         "CommentNode",
@@ -47,17 +55,33 @@ def test_public_ini_exports_all_symbols() -> None:
         "load_file",
         "scan_file_for_errors",
         "parse_ini",
+        "check_ini_format",
         "format_ini",
+        "repair_ini",
         "scan_ini",
         "inspect_ini",
+        "validate_ini",
     }
     assert set(ini.__all__) == expected_exports
     for symbol in expected_exports:
         assert hasattr(ini, symbol), f"Missing export: {symbol}"
 
+    for reexported in (
+        "Arity",
+        "IniError",
+        "IniParseError",
+        "IniIoError",
+        "IniSecurityError",
+        "IniAmbiguousMatchError",
+    ):
+        assert getattr(ini_parser, reexported) is getattr(_core.ini, reexported)
+        assert getattr(ini, reexported) is getattr(_core.ini, reexported)
 
-def test_constants_and_exception_inheritance() -> None:
-    """Verify module constants and that IniParseError inherits from ValueError."""
+    assert ini.IniDiagnostic is _core.ini.IniDiagnostic
+
+
+def test_constants_arity_and_exception_inheritance() -> None:
+    """Verify module constants, Arity enum members, and the IniError exception hierarchy."""
     assert ini.LEVEL_INDENT == "    "
     assert ini.DEFAULT_END == "End"
     assert ini.MAX_INI_DEPTH == 16
@@ -65,4 +89,16 @@ def test_constants_and_exception_inheritance() -> None:
     assert ini.SAGE_MAX_BLOCK_NAME_LEN == 256
     assert ini.SAGE_MAX_IDENTIFIER_LEN == 512
     assert ini.SUPPORTED_EXTENSIONS == (".ini", ".inc")
-    assert issubclass(ini.IniParseError, ValueError)
+
+    assert list(ini.Arity) == [
+        ini.Arity.Zero,
+        ini.Arity.One,
+        ini.Arity.Two,
+        ini.Arity.Any,
+    ]
+
+    assert issubclass(ini.IniError, ValueError)
+    assert issubclass(ini.IniParseError, ini.IniError)
+    assert issubclass(ini.IniIoError, ini.IniError)
+    assert issubclass(ini.IniSecurityError, ini.IniError)
+    assert issubclass(ini.IniAmbiguousMatchError, ini.IniError)

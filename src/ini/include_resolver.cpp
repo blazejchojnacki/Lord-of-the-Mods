@@ -83,7 +83,7 @@ namespace lotm::ini {
         }
 
         if (!local_in_root && !root_in_root) {
-            throw IniParseError(
+            throw IniSecurityError(
                 "Security violation: " + node.raw_path + " escapes virtual root " + path_to_utf8(virtual_root)
             );
         }

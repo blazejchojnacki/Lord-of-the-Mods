@@ -22,7 +22,7 @@ from lotm.ini import (
     ConstructFile,
     ConstructLevel,
     DelimiterGroup,
-    IniParseError,
+    IniError,
     parse_ini,
 )
 
@@ -251,20 +251,26 @@ def _arity_bucket_key(arg_count: int) -> str:
     return "3+"
 
 
-def _count_header_args(block: ConstructLevel, *, is_structured_value: bool) -> int:
+def _count_header_args(block: ConstructLevel) -> int:
     """Count trailing block-header argument tokens for arity histogram bucketing."""
-    if is_structured_value:
-        return len(block.identifier.split())
-    return len(block.name.split()) + len(block.identifier.split())
+    return len(block.args)
 
 
 def _format_sample_header(block: ConstructLevel, *, max_len: int = 120) -> str:
     """Build a compact single-line representation of a block header for report samples."""
-    parts = [
-        _collapse_ws(part)
-        for part in (block._class, block.name, block.identifier)
-        if part.strip()
-    ]
+    parts: list[str] = []
+    if block.property.strip():
+        prop = _collapse_ws(block.property)
+        delim = _collapse_ws(block.delimiter)
+        if delim:
+            sep = " = " if block.has_equals else " "
+            parts.append(f"{prop}{sep}{delim}")
+        else:
+            parts.append(f"{prop} =" if block.has_equals else prop)
+    elif block.delimiter.strip():
+        delim = _collapse_ws(block.delimiter)
+        parts.append(f"{delim} =" if block.has_equals else delim)
+    parts.extend(_collapse_ws(arg) for arg in block.args if arg.strip())
     header = " ".join(parts)
     if len(header) > max_len:
         return header[: max_len - 3].rstrip() + "..."
@@ -363,22 +369,11 @@ def _pick_preferred_location(
 
 
 def _extract_class_delimiter_and_equals(block: ConstructLevel) -> tuple[str, bool]:
-    """Extract the case-preserved `ConstructClass` delimiter name and `=` presence."""
-    raw_text = (
-        block._class.strip() if block._class.strip() else block.canonical_class.strip()
-    )
-    norm = _normalize_equals_spacing(raw_text)
-    if not norm:
+    """Extract the case-preserved delimiter name and `=` presence from a `ConstructLevel`."""
+    base_delim = _collapse_ws(block.delimiter)
+    if not base_delim:
         return "", False
-
-    parts = norm.split(" ")
-    had_trailing_eq = len(parts) >= 2 and parts[-1] == "="
-    while parts and parts[-1] == "=":
-        parts.pop()
-    base_delim = " ".join(parts).strip() or norm
-
-    has_equals = (not block.missing_equals) and had_trailing_eq
-    return base_delim, has_equals
+    return base_delim, bool(block.has_equals)
 
 
 def _match_block_in_group_with_fallthrough(
@@ -388,24 +383,27 @@ def _match_block_in_group_with_fallthrough(
 ) -> int | None:
     """Match a parsed `ConstructLevel` against `group` starting at `start_schema_idx` with optional fallthrough."""
     base_delim, _ = _extract_class_delimiter_and_equals(block)
-    class_key_ci = _strip_all_equals_tokens(base_delim).lower()
-    sv_key_ci = _collapse_ws(block.name).lower()
+    is_sv = bool(block.property.strip())
+    delim_key_ci = _strip_all_equals_tokens(base_delim).lower()
+    if not delim_key_ci:
+        return None
 
     idx = start_schema_idx
     group_len = len(group)
     while idx < group_len:
         level_raws = group[idx]
-        for raw_delim in level_raws:
-            norm = _normalize_equals_spacing(raw_delim)
-            if _LEADING_EQUALS_RE.match(norm):
-                continue
-            if class_key_ci and _strip_all_equals_tokens(norm).lower() == class_key_ci:
-                return idx
-        if sv_key_ci:
+        if is_sv:
             for raw_delim in level_raws:
                 norm = _normalize_equals_spacing(raw_delim)
                 leading = _LEADING_EQUALS_RE.match(norm)
-                if leading and leading.group(1).strip().lower() == sv_key_ci:
+                if leading and leading.group(1).strip().lower() == delim_key_ci:
+                    return idx
+        else:
+            for raw_delim in level_raws:
+                norm = _normalize_equals_spacing(raw_delim)
+                if _LEADING_EQUALS_RE.match(norm):
+                    continue
+                if _strip_all_equals_tokens(norm).lower() == delim_key_ci:
                     return idx
         if not group.is_optional_level(idx):
             break
@@ -422,51 +420,29 @@ def _canonical_delimiter_and_equals(
     """
     Return `(case_sensitive_delimiter, has_equals, matched_schema_loc, is_structured_value)`.
 
-    Evaluates `ConstructClass` before `StructuredValue` within `(preferred_group_idx, schema_level)`
-    first, matching C++ `match_delimiter_rule()` precedence without cross-group leakage.
+    Dispatches on `block.property` to match `StructuredValue` vs `ConstructClass` rules within
+    `(preferred_group_idx, schema_level)` first without cross-group leakage.
     """
-    base_delim, class_has_equals = _extract_class_delimiter_and_equals(block)
+    base_delim, has_equals = _extract_class_delimiter_and_equals(block)
     if not base_delim:
         return "", False, None, False
 
-    class_lookup_key = _strip_all_equals_tokens(base_delim).lower()
-    class_candidates = catalog.class_lookup.get(class_lookup_key)
-    sv_key = _collapse_ws(block.name).lower()
-    sv_entry = catalog.structured_value_lookup.get(sv_key) if sv_key else None
-
-    if preferred_group_idx is not None:
-        if class_candidates:
-            for loc in class_candidates:
-                if (
-                    loc.group_idx == preferred_group_idx
-                    and loc.level_idx == schema_level
-                ):
-                    return base_delim, class_has_equals, loc, False
+    is_sv = bool(block.property.strip())
+    if is_sv:
+        sv_key = _collapse_ws(base_delim).lower()
+        sv_entry = catalog.structured_value_lookup.get(sv_key)
         if sv_entry is not None:
             sv_display, sv_candidates = sv_entry
-            for loc in sv_candidates:
-                if (
-                    loc.group_idx == preferred_group_idx
-                    and loc.level_idx == schema_level
-                ):
-                    return sv_display, (not block.missing_equals), loc, True
+            sv_loc = _pick_preferred_location(
+                sv_candidates, schema_level, preferred_group_idx
+            )
+            return sv_display, has_equals, sv_loc, True
+        return f"= {base_delim}", has_equals, None, True
 
-    if class_candidates:
-        for loc in class_candidates:
-            if loc.level_idx == schema_level:
-                return base_delim, class_has_equals, loc, False
-
-    if sv_entry is not None:
-        sv_display, sv_candidates = sv_entry
-        sv_loc = _pick_preferred_location(
-            sv_candidates, schema_level, preferred_group_idx
-        )
-        return sv_display, (not block.missing_equals), sv_loc, True
-
-    fallback_loc = _pick_preferred_location(
-        class_candidates, schema_level, preferred_group_idx
-    )
-    return base_delim, class_has_equals, fallback_loc, False
+    class_lookup_key = _strip_all_equals_tokens(base_delim).lower()
+    class_candidates = catalog.class_lookup.get(class_lookup_key)
+    loc = _pick_preferred_location(class_candidates, schema_level, preferred_group_idx)
+    return base_delim, has_equals, loc, False
 
 
 def _resolve_fallback_location(
@@ -591,10 +567,8 @@ def _collect_ini_or_inc_hits(
             preferred_grp_idx = (
                 block_group.schema_index if block_group is not None else None
             )
-            delim_name, has_equals, resolved_loc, is_sv = (
-                _canonical_delimiter_and_equals(
-                    item, catalog, matched_schema_idx, preferred_grp_idx
-                )
+            delim_name, has_equals, resolved_loc, _ = _canonical_delimiter_and_equals(
+                item, catalog, matched_schema_idx, preferred_grp_idx
             )
             if not delim_name:
                 continue
@@ -624,7 +598,7 @@ def _collect_ini_or_inc_hits(
                 )
                 stats_map[key] = stat
 
-            arg_count = _count_header_args(item, is_structured_value=is_sv)
+            arg_count = _count_header_args(item)
             sample_header = _format_sample_header(item)
             stat.record_hit(
                 level=stat_level_idx,
@@ -733,7 +707,7 @@ def analyze_corpus(
                 used_ini_slots,
                 file_errors,
             )
-        except IniParseError as exc:
+        except IniError as exc:
             file_errors.append(str(exc))
 
         file_records.append(

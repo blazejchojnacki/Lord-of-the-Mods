@@ -67,7 +67,14 @@ namespace lotm::ini {
                 }
             }
 
-            std::string_view clean = lotm::core::trim_view(delim);
+            const ParsedTemplateSpec parsed = parse_template_spec(delim);
+            if (!parsed.valid) {
+                throw std::invalid_argument(
+                    "Invalid delimiter template placeholder syntax in '" + std::string{ delim } + "'."
+                );
+            }
+
+            std::string_view clean = parsed.delim_prefix;
             while (!clean.empty() && (clean.back() == '=' || clean.back() == ' ')) {
                 clean.remove_suffix(1);
             }
@@ -338,6 +345,113 @@ namespace lotm::ini {
             return levels_.size();
         }
 
+        /**
+         * @brief Returns true if `child_delimiter` can appear directly inside `parent_delimiter`
+         *        under this schema group's level progression (including optional fallthrough).
+         */
+        [[nodiscard]] bool can_nest(
+            std::string_view parent_delimiter,
+            std::string_view child_delimiter,
+            std::optional<std::size_t> level = std::nullopt
+        ) const noexcept {
+            if (!detail::parse_template_spec(parent_delimiter).valid ||
+                !detail::parse_template_spec(child_delimiter).valid ||
+                detail::count_rule_tokens(parent_delimiter) > MAX_RULE_TOKENS ||
+                detail::count_rule_tokens(child_delimiter) > MAX_RULE_TOKENS) {
+                return false;
+            }
+            const DelimiterRule parent_q = compile_delimiter_rule(parent_delimiter);
+            const DelimiterRule child_q = compile_delimiter_rule(child_delimiter);
+            if (parent_q.token_count == 0 || child_q.token_count == 0 || levels_.empty()) {
+                return false;
+            }
+
+            if (level.has_value()) {
+                if (*level >= levels_.size()) {
+                    return false;
+                }
+                return level_matches_query(*level, parent_q) &&
+                    reachable_from_matches_query(*level + 1, child_q);
+            }
+
+            for (std::size_t p = 0; p < levels_.size(); ++p) {
+                if (level_matches_query(p, parent_q) &&
+                    reachable_from_matches_query(p + 1, child_q)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * @brief Returns raw schema delimiter strings permitted directly inside `parent_delimiter`
+         *        (or at `level`, defaulting to L0 when `parent_delimiter` is omitted).
+         */
+        [[nodiscard]] std::vector<std::string> allowed_children(
+            std::optional<std::string_view> parent_delimiter = std::nullopt,
+            std::optional<std::size_t> level = std::nullopt
+        ) const {
+            std::vector<std::string> out;
+            if (levels_.empty()) {
+                return out;
+            }
+
+            if (!parent_delimiter.has_value()) {
+                append_reachable_from(level.value_or(0), out);
+                return out;
+            }
+
+            if (!detail::parse_template_spec(*parent_delimiter).valid ||
+                detail::count_rule_tokens(*parent_delimiter) > MAX_RULE_TOKENS) {
+                return out;
+            }
+            const DelimiterRule parent_q = compile_delimiter_rule(*parent_delimiter);
+            if (parent_q.token_count == 0) {
+                return out;
+            }
+
+            if (level.has_value()) {
+                if (*level < levels_.size() && level_matches_query(*level, parent_q)) {
+                    append_reachable_from(*level + 1, out);
+                }
+                return out;
+            }
+
+            for (std::size_t p = 0; p < levels_.size(); ++p) {
+                if (level_matches_query(p, parent_q)) {
+                    append_reachable_from(p + 1, out);
+                }
+            }
+            return out;
+        }
+
+        /**
+         * @brief Finds the schema level index matching `delimiter_spec` starting at `start_idx`
+         *        with optional wrapper fallthrough, or `std::nullopt` if no reachable level matches.
+         *
+         * When `required_kind` is provided, `delimiter_spec` must be a bare delimiter keyword (no leading `=`)
+         * and matched rules must have exact `rule.kind == *required_kind`.
+         */
+        [[nodiscard]] std::optional<std::size_t> match_level_with_fallthrough(
+            std::size_t start_idx,
+            std::string_view delimiter_spec,
+            std::optional<DelimiterKind> required_kind = std::nullopt
+        ) const noexcept {
+            if (start_idx >= levels_.size() ||
+                !detail::parse_template_spec(delimiter_spec).valid ||
+                detail::count_rule_tokens(delimiter_spec) > MAX_RULE_TOKENS) {
+                return std::nullopt;
+            }
+            const DelimiterRule query = compile_delimiter_rule(delimiter_spec);
+            if (query.token_count == 0) {
+                return std::nullopt;
+            }
+            if (required_kind.has_value() && query.kind != DelimiterKind::ConstructClass) {
+                return std::nullopt;
+            }
+            return find_reachable_from(start_idx, query, required_kind);
+        }
+
         [[nodiscard]] SchemaOrigin origin() const noexcept { return origin_; }
         [[nodiscard]] std::string_view name() const noexcept { return name_; }
         [[nodiscard]] bool is_static() const noexcept { return origin_ == SchemaOrigin::BuiltinIni; }
@@ -407,6 +521,90 @@ namespace lotm::ini {
             name_(static_name) {
         }
 
+        [[nodiscard]] static constexpr bool rule_matches_query(
+            const DelimiterRule& rule,
+            const DelimiterRule& query,
+            std::optional<DelimiterKind> required_kind = std::nullopt
+        ) noexcept {
+            if (rule.token_count != query.token_count || rule.token_count == 0) {
+                return false;
+            }
+            if (required_kind.has_value()) {
+                if (rule.kind != *required_kind) {
+                    return false;
+                }
+            }
+            else if (query.kind == DelimiterKind::StructuredValue &&
+                rule.kind != DelimiterKind::StructuredValue) {
+                return false;
+            }
+            for (std::size_t i = 0; i < rule.token_count; ++i) {
+                if (!detail::iequals_ascii(rule.match_tokens[i], query.match_tokens[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] bool level_matches_query(
+            std::size_t schema_idx,
+            const DelimiterRule& query,
+            std::optional<DelimiterKind> required_kind = std::nullopt
+        ) const noexcept {
+            if (schema_idx >= levels_.size()) {
+                return false;
+            }
+            for (const auto& rule : levels_[schema_idx].rules) {
+                if (rule_matches_query(rule, query, required_kind)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [[nodiscard]] std::optional<std::size_t> find_reachable_from(
+            std::size_t start_idx,
+            const DelimiterRule& query,
+            std::optional<DelimiterKind> required_kind = std::nullopt
+        ) const noexcept {
+            std::size_t idx = start_idx;
+            while (idx < levels_.size()) {
+                if (level_matches_query(idx, query, required_kind)) {
+                    return idx;
+                }
+                if (!levels_[idx].optional) {
+                    break;
+                }
+                ++idx;
+            }
+            return std::nullopt;
+        }
+
+        [[nodiscard]] bool reachable_from_matches_query(
+            std::size_t start_idx,
+            const DelimiterRule& query
+        ) const noexcept {
+            return find_reachable_from(start_idx, query).has_value();
+        }
+
+        void append_reachable_from(
+            std::size_t start_idx,
+            std::vector<std::string>& out
+        ) const {
+            std::size_t idx = start_idx;
+            while (idx < levels_.size()) {
+                for (const auto& rule : levels_[idx].rules) {
+                    if (std::ranges::find(out, rule.raw) == out.end()) {
+                        out.emplace_back(rule.raw);
+                    }
+                }
+                if (!levels_[idx].optional) {
+                    break;
+                }
+                ++idx;
+            }
+        }
+
         SchemaGroup levels_{};
         std::shared_ptr<const OwnedGroup> owned_{};
         SchemaOrigin origin_{ SchemaOrigin::Empty };
@@ -415,4 +613,3 @@ namespace lotm::ini {
     };
 
 } // namespace lotm::ini
-

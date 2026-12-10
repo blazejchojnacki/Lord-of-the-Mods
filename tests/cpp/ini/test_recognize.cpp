@@ -153,6 +153,7 @@ TEST_CASE("Structure recognition across .ini and .inc files", "[ini][recognize]"
         CHECK_FALSE(str_group.has_value());
         CHECK(str_lvl == 0);
 
-        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniParseError);
+        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniIoError);
+        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniError);
     }
 }

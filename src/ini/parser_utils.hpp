@@ -42,7 +42,7 @@ namespace lotm::ini::detail {
 
     /**
      * @brief Ensures a raw file view is valid UTF-8, detecting BOM/UTF-16/CP1252,
-     *        and translating core exceptions into IniParseError.
+     *        and translating core exceptions into INI domain exceptions.
      */
     [[nodiscard]] inline std::string_view prepare_utf8_view(
         std::string_view raw_view,
@@ -54,13 +54,22 @@ namespace lotm::ini::detail {
                 raw_view, transcoded_storage, MAX_INI_FILE_SIZE, detected_encoding
             );
         }
+        catch (const lotm::core::FileSizeLimitError& err) {
+            throw IniSecurityError(err.what());
+        }
+        catch (const lotm::core::BoundsError& err) {
+            throw IniSecurityError(err.what());
+        }
+        catch (const lotm::core::IoError& err) {
+            throw IniIoError(err.what());
+        }
         catch (const lotm::core::CoreError& err) {
             throw IniParseError(err.what());
         }
     }
 
     /**
-     * @brief Thin INI-domain wrapper around lotm::core::MMapFile translating CoreError into IniParseError.
+     * @brief Thin INI-domain wrapper around lotm::core::MMapFile translating CoreError into INI domain exceptions.
      */
     class MMapFile {
     public:
@@ -82,6 +91,12 @@ namespace lotm::ini::detail {
         [[nodiscard]] static lotm::core::MMapFile open_checked(const std::filesystem::path& path) {
             try {
                 return lotm::core::MMapFile(path, MAX_INI_FILE_SIZE);
+            }
+            catch (const lotm::core::FileSizeLimitError& err) {
+                throw IniSecurityError(err.what());
+            }
+            catch (const lotm::core::IoError& err) {
+                throw IniIoError(err.what());
             }
             catch (const lotm::core::CoreError& err) {
                 throw IniParseError(err.what());

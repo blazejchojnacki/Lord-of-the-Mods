@@ -166,6 +166,6 @@ Validate and emit formatted output for a single file:
 
 ### 3.3 Errors-Only Scope & Throughput Metrics
 
-* **Structural Errors Only:** `lotm_ini_validator` reports only `parsed.errors` (strict parse errors and non-strict structural errors skipped by SAGE). Visual style warnings (`parsed.warnings`) are intentionally excluded — use `lotm ini scan --show-warnings` for style diagnostics.
+* **Structural Errors Only:** `lotm_ini_validator` reports only `parsed.errors` (strict parse errors and non-strict structural errors skipped by SAGE). Visual style warnings (`parsed.warnings`) are intentionally excluded — use `lotm ini check --warnings` for style diagnostics.
 * **Benchmark Isolation:** `Parse Time (ms)` measures `ConstructFile` construction across all iterations (`MiB/s` computed from successfully parsed input bytes, plus `files/s`). `Serialize Time (ms)` measures `parsed.print(format_opts)` across all iterations (`MiB/s` computed from actual serialized output bytes). Disk output (`-o`) and `--check-roundtrip` verification run on iteration 1 only and are excluded from core parse and serialize timings.
 * **Exit Codes:** Returns `0` when `Failed == 0` (including zero roundtrip mismatches), or `1` on argument errors, I/O errors, strict parse errors, exceptions, or roundtrip mismatches.

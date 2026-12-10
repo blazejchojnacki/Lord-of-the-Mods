@@ -26,6 +26,7 @@ namespace lotm::ini {
      * (or static `"="` / `":"` literals), avoiding per-token heap allocations and separator mutations.
      */
     struct LexedLine {
+        std::string_view code_view{};
         std::vector<std::string_view> words{};
         std::vector<std::string_view> words_signs{};
         std::vector<std::string_view> line_tokens{};
@@ -53,6 +54,7 @@ namespace lotm::ini {
      * @brief Populates an existing LexedLine from a raw line view, reusing vector capacities across lines.
      */
     inline void lex_line_into(std::string_view raw_line, LexedLine& out) {
+        out.code_view = {};
         out.words.clear();
         out.words_signs.clear();
         out.line_tokens.clear();
@@ -65,6 +67,7 @@ namespace lotm::ini {
             code_part = raw_line.substr(0, comment_index);
             out.comment = detail::collapse_whitespace(raw_line.substr(comment_index));
         }
+        out.code_view = code_part;
 
         const std::size_t len = code_part.size();
 
@@ -125,6 +128,65 @@ namespace lotm::ini {
     [[nodiscard]] inline LexedLine lex_line(std::string_view raw_line) {
         LexedLine result;
         lex_line_into(raw_line, result);
+        return result;
+    }
+
+    /**
+     * @brief Splits a header argument tail into zero-copy tokens, keeping double-quoted strings intact.
+     *
+     * Quoted literals (e.g. `"Courier New"`) and escaped quotes (`\"`) remain intact as a single
+     * token with surrounding quotes preserved for lossless roundtrip serialization.
+     */
+    inline void extract_header_args_into(
+        std::string_view tail,
+        std::vector<std::string_view>& out
+    ) {
+        out.clear();
+        const std::size_t len = tail.size();
+        std::size_t pos = 0;
+
+        while (pos < len) {
+            while (pos < len && detail::is_lex_space(tail[pos])) {
+                ++pos;
+            }
+            if (pos >= len) {
+                break;
+            }
+
+            const std::size_t start = pos;
+            bool in_quotes = false;
+            while (pos < len) {
+                const char c = tail[pos];
+                if (in_quotes) {
+                    if (c == '\\' && (pos + 1) < len && tail[pos + 1] == '"') {
+                        pos += 2;
+                        continue;
+                    }
+                    if (c == '"') {
+                        in_quotes = false;
+                    }
+                    ++pos;
+                }
+                else {
+                    if (detail::is_lex_space(c)) {
+                        break;
+                    }
+                    if (c == '"') {
+                        in_quotes = true;
+                    }
+                    ++pos;
+                }
+            }
+            out.push_back(tail.substr(start, pos - start));
+        }
+    }
+
+    /**
+     * @brief Convenience overload returning quote-aware zero-copy header argument slices.
+     */
+    [[nodiscard]] inline std::vector<std::string_view> extract_header_args(std::string_view tail) {
+        std::vector<std::string_view> result;
+        extract_header_args_into(tail, result);
         return result;
     }
 

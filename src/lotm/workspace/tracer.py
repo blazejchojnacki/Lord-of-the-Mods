@@ -366,12 +366,12 @@ def _scan_document_for_construct(
         elif isinstance(node, ConstructLevel):
             label = _format_block_label(node)
             is_top_def = doc_is_root and len(block_path) == 0
-            # On top-level definitions, `name` is the declared symbol; `identifier`
+            # On top-level definitions, `args[0]` is the declared symbol; `args[1:]`
             # may reference a parent template (e.g. `ChildObject Child Parent`).
             header_scan = (
-                node.identifier
+                " ".join(node.args[1:])
                 if is_top_def
-                else " ".join(p for p in (node.name, node.identifier) if p)
+                else " ".join(arg for arg in node.args if arg)
             )
             if header_scan:
                 _collect(
@@ -484,7 +484,7 @@ def collect_all_str_references(
                             )
             elif isinstance(node, ConstructLevel):
                 label = _format_block_label(node)
-                header_args = " ".join(p for p in (node.name, node.identifier) if p)
+                header_args = " ".join(arg for arg in node.args if arg)
                 if header_args:
                     for full_key, cat, ident in _extract_str_keys(
                         header_args, known_cats

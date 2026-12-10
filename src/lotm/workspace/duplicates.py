@@ -135,18 +135,19 @@ def _collect_duplicate_constructs(
         for item in doc.items:
             if not isinstance(item, ConstructLevel):
                 continue
-            name = item.name.strip()
+            name = item.args[0].strip() if item.args else ""
             if not name:
                 continue
-            norm_cls = _normalize_block_class(item._class)
+            norm_cls = _normalize_block_class(item.delimiter)
             namespace = _construct_namespace(norm_cls)
             group_key = (namespace.lower(), name.lower())
             if group_key not in canonical_labels:
                 canonical_labels[group_key] = (namespace, name)
+            block_ident = " ".join(item.args[1:]).strip() if len(item.args) > 1 else ""
             defn = ConstructDefinition(
                 block_class=norm_cls,
                 name=name,
-                identifier=item.identifier.strip(),
+                identifier=block_ident,
                 source_entry=entry,
                 block_path=(),
                 is_top_level=True,

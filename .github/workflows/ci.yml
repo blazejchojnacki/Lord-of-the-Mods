@@ -164,8 +164,8 @@ jobs:
           lotm --help
           lotm big --help
           lotm ini --help
-          lotm ini scan --help
-          lotm ini format --help
+          lotm ini check --help
+          lotm ini fix --help
           lotm ini inspect --help
           lotm strings --help
           lotm strings check --help

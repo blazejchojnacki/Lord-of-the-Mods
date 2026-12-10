@@ -10,6 +10,7 @@
 #pragma once
 
 #include <core/encoding.hpp>
+#include "ini/diagnostics.hpp"
 #include "ini/lexer.hpp"
 #include "ini/schema.hpp"
 #include "ini/ast.hpp"
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -53,7 +55,8 @@ namespace lotm::ini {
     /**
      * @brief Validates and resolves a #include directive path strictly within the virtual root jail.
      *
-     * @throws IniParseError If the resolved path escapes `virtual_root` or does not exist.
+     * @throws IniSecurityError If the resolved path escapes `virtual_root`.
+     * @throws IniParseError If `virtual_root` is invalid or the include target does not exist.
      */
     [[nodiscard]] std::filesystem::path validate_include(
         const IncludeNode& node,
@@ -116,42 +119,108 @@ namespace lotm::ini {
         void construct_with_metadata();
 
         [[nodiscard]] ConstructLevel* find_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         );
 
         [[nodiscard]] const ConstructLevel* find_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         ) const;
 
+        [[nodiscard]] ConstructLevel* find_block(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) {
+            return find_block(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
+        [[nodiscard]] const ConstructLevel* find_block(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) const {
+            return find_block(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
         [[nodiscard]] std::vector<ConstructLevel*> find_all(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         );
 
         [[nodiscard]] std::vector<const ConstructLevel*> find_all(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         ) const;
+
+        [[nodiscard]] std::vector<ConstructLevel*> find_all(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) {
+            return find_all(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
+        [[nodiscard]] std::vector<const ConstructLevel*> find_all(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) const {
+            return find_all(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
 
         [[nodiscard]] std::optional<std::string> get_value(std::string_view key) const;
         [[nodiscard]] std::vector<std::string> get_all_values(std::string_view key) const;
         void set_value(std::string_view key, std::string_view value);
         bool remove_value(std::string_view key, bool all_occurrences = false);
-        bool remove_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt
-        );
+
+        bool remove(const CommentNode& target);
+        bool remove(const StatementNode& target);
+        bool remove(const IncludeNode& target);
+        bool remove(const DefineNode& target);
+        bool remove(const ScriptNode& target);
+        bool remove(const ConstructLevel& target);
+        std::size_t remove(std::span<const ConstructLevel* const> targets);
+        std::size_t remove_by_ptrs(std::span<const void* const> targets);
+
+        bool move_to(const void* node_ptr, ConstructFile& destination, std::size_t index);
+        bool move_to(const void* node_ptr, ConstructLevel& destination, std::size_t index);
+
+        [[nodiscard]] std::vector<IniDiagnostic> validate() const;
+        std::vector<IniDiagnostic> repair(bool unsafe = false);
 
         [[nodiscard]] std::string print(const IniFormatOptions& options = {}) const;
 
@@ -171,24 +240,46 @@ namespace lotm::ini {
         std::vector<ContextFrame> context_stack_{};
         bool user_supplied_delimiters_{ false };
 
+        struct PendingComment {
+            std::string text{};
+            std::size_t start_line{ 0 };
+            std::size_t end_line{ 0 };
+
+            [[nodiscard]] bool empty() const noexcept { return text.empty(); }
+            void append(std::string_view line_comment, std::size_t line_num) {
+                if (text.empty()) {
+                    start_line = line_num;
+                }
+                else {
+                    text.push_back('\n');
+                }
+                text.append(line_comment);
+                end_line = line_num;
+            }
+            void clear() noexcept {
+                text.clear();
+                start_line = 0;
+                end_line = 0;
+            }
+        };
+
         void construct_from_utf8_view(
             std::string_view content_view,
             bool preserve_metadata = false,
             lotm::core::TextEncoding detected_encoding = lotm::core::TextEncoding::Utf8
         );
         void append_to_active_context(AstNode node);
+        void flush_pending_comment(PendingComment& pending_comment);
 
         template <typename NodeT>
-        NodeT* push_context_node(NodeT&& node, std::size_t next_schema_level, std::string& last_comment);
+        NodeT* push_context_node(NodeT&& node, std::size_t next_schema_level, PendingComment& pending_comment);
 
-        void parse_line(std::string_view raw_line, std::size_t line_num, LexedLine& lex_scratch, std::string& last_comment);
-        void handle_empty_line(std::string_view raw_line, std::string& last_comment);
+        void parse_line(std::string_view raw_line, std::size_t line_num, LexedLine& lex_scratch, PendingComment& pending_comment);
+        void handle_empty_line(std::string_view raw_line, PendingComment& pending_comment);
         [[nodiscard]] bool handle_block_start(
-            std::span<const std::string_view> words,
-            std::span<const std::string_view> line_tokens,
-            std::string_view inline_comment,
+            const LexedLine& lexed,
             std::size_t line_num,
-            std::string& last_comment
+            PendingComment& pending_comment
         );
         [[nodiscard]] bool handle_block_end(
             std::span<const std::string_view> words,
@@ -199,11 +290,13 @@ namespace lotm::ini {
         [[nodiscard]] bool handle_directives(
             std::span<const std::string_view> words,
             std::span<const std::string_view> words_signs,
-            std::string_view inline_comment
+            std::string_view inline_comment,
+            std::size_t line_num
         );
         void handle_statement(
             std::span<const std::string_view> words_signs,
-            std::string_view inline_comment
+            std::string_view inline_comment,
+            std::size_t line_num
         );
     };
 

@@ -8,6 +8,7 @@
  */
 
 #include "parser_utils.hpp"
+#include "validation_rules.hpp"
 #include "ini/parser.hpp"
 #include <core/path_utils.hpp>
 
@@ -18,6 +19,7 @@
 #include <span>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace lotm::ini {
 
@@ -29,107 +31,137 @@ namespace lotm::ini {
             );
 
         struct ParsedBlockHeader {
-            std::string class_token{};
-            std::string canonical_class{};
-            std::string name{};
-            std::string identifier{};
-            bool missing_equals{ false };
+            std::string property{};
+            std::string delimiter{};
+            bool has_equals{ false };
+            std::vector<std::string> args{};
         };
 
-        [[nodiscard]] bool has_expected_equals(
-            std::span<const std::string_view> line_tokens,
-            const DelimiterRule& rule
-        ) noexcept {
-            const std::size_t target_word_pos = rule.expects_equals ? rule.equals_after_word : rule.word_count;
-            std::size_t matched_words = 0;
-            for (const auto tok : line_tokens) {
-                if (tok == "=") {
-                    if (matched_words == target_word_pos) {
-                        return true;
-                    }
-                    continue;
-                }
-                if (tok == ":") {
-                    continue;
-                }
-                ++matched_words;
-                if (matched_words > target_word_pos) {
-                    return false;
-                }
-            }
-            return false;
-        }
+        struct CodeTokenSpan {
+            std::string_view text{};
+            std::size_t start{ 0 };
+            std::size_t end{ 0 };
+        };
 
-        [[nodiscard]] std::string format_class_tokens_with_equals(
-            std::span<const std::string_view> class_words,
-            std::size_t eq_pos
-        ) {
-            const std::size_t clamped_pos = std::min(eq_pos, class_words.size());
-            std::string out = detail::join_views(class_words.subspan(0, clamped_pos));
-            out.append(" =");
-            if (clamped_pos < class_words.size()) {
-                out.push_back(' ');
-                out.append(detail::join_views(class_words.subspan(clamped_pos)));
+        [[nodiscard]] CodeTokenSpan read_code_token(std::string_view code, std::size_t& pos) noexcept {
+            const std::size_t len = code.size();
+            while (pos < len && detail::is_lex_space(code[pos])) {
+                ++pos;
             }
-            return out;
+            if (pos >= len) {
+                return CodeTokenSpan{ {}, pos, pos };
+            }
+            const std::size_t start = pos;
+            if (code[pos] == '=' || code[pos] == ':') {
+                ++pos;
+                return CodeTokenSpan{ code.substr(start, 1), start, pos };
+            }
+            while (pos < len && !detail::is_lex_space(code[pos]) &&
+                code[pos] != '=' && code[pos] != ':') {
+                ++pos;
+            }
+            return CodeTokenSpan{ code.substr(start, pos - start), start, pos };
         }
 
         [[nodiscard]] ParsedBlockHeader build_block_header(
-            std::span<const std::string_view> words,
-            std::span<const std::string_view> line_tokens,
-            const DelimiterRule& rule,
-            bool split_name_and_ident
+            const LexedLine& lexed,
+            const DelimiterRule& rule
         ) {
             ParsedBlockHeader header;
-            const bool saw_equals = has_expected_equals(line_tokens, rule);
-            header.missing_equals = rule.expects_equals && !saw_equals;
+            const std::string_view code = lexed.code_view;
+            std::size_t pos = 0;
 
             if (rule.kind == DelimiterKind::StructuredValue) {
-                const std::size_t key_words = std::min<std::size_t>(1, words.size());
-                const std::size_t val_word_count = std::min(rule.word_count, words.size() - key_words);
-                const std::size_t ident_offset = key_words + val_word_count;
+                const CodeTokenSpan prop_tok = read_code_token(code, pos);
+                header.property = std::string{ prop_tok.text };
 
-                if (key_words > 0) {
-                    header.canonical_class = std::string{ words[0] } + " =";
-                    header.class_token = saw_equals ? header.canonical_class : std::string{ words[0] };
+                while (pos < code.size() && detail::is_lex_space(code[pos])) {
+                    ++pos;
+                }
+                if (pos < code.size() && code[pos] == '=') {
+                    header.has_equals = true;
+                    ++pos;
                 }
 
-                header.name = detail::join_views(words.subspan(key_words, val_word_count));
-                if (ident_offset < words.size()) {
-                    header.identifier = detail::join_views(words.subspan(ident_offset));
+                std::vector<std::string_view> matched_delim_tokens;
+                matched_delim_tokens.reserve(rule.token_count);
+                std::size_t matched = 0;
+                std::size_t delim_start = std::string_view::npos;
+                std::size_t delim_end = 0;
+                bool saw_infix_equals = false;
+
+                while (matched < rule.token_count) {
+                    const CodeTokenSpan tok = read_code_token(code, pos);
+                    if (tok.text.empty()) {
+                        break;
+                    }
+                    if (matched > 0 && tok.text == "=") {
+                        saw_infix_equals = true;
+                        continue;
+                    }
+                    if (delim_start == std::string_view::npos) {
+                        delim_start = tok.start;
+                    }
+                    delim_end = tok.end;
+                    matched_delim_tokens.push_back(tok.text);
+                    ++matched;
                 }
-                return header;
-            }
 
-            const std::size_t class_word_count = std::min(rule.word_count, words.size());
-            const auto class_words = words.subspan(0, class_word_count);
-            const auto remaining_words = words.subspan(class_word_count);
-
-            if (remaining_words.size() >= 2 && split_name_and_ident) {
-                header.name = std::string{ remaining_words[0] };
-                header.identifier = detail::join_views(remaining_words.subspan(1));
-            }
-            else if (!remaining_words.empty()) {
-                header.name = detail::join_views(remaining_words);
-            }
-
-            const bool has_only_word_tokens = (rule.word_count == rule.token_count);
-            if (class_words.empty() || (!header.missing_equals && !has_only_word_tokens)) {
-                header.class_token = std::string{ rule.raw };
-            }
-            else if (saw_equals && !header.missing_equals) {
-                const std::size_t eq_pos = rule.expects_equals ? rule.equals_after_word : class_word_count;
-                header.class_token = format_class_tokens_with_equals(class_words, eq_pos);
+                if (!saw_infix_equals && delim_start != std::string_view::npos) {
+                    header.delimiter = std::string{ code.substr(delim_start, delim_end - delim_start) };
+                }
+                else if (!matched_delim_tokens.empty()) {
+                    header.delimiter = detail::join_views(matched_delim_tokens);
+                }
             }
             else {
-                header.class_token = detail::join_views(class_words);
+                std::vector<std::string_view> matched_delim_tokens;
+                matched_delim_tokens.reserve(rule.token_count);
+                std::size_t matched = 0;
+                std::size_t delim_start = std::string_view::npos;
+                std::size_t delim_end = 0;
+                bool saw_infix_equals = false;
+
+                while (matched < rule.token_count) {
+                    const CodeTokenSpan tok = read_code_token(code, pos);
+                    if (tok.text.empty()) {
+                        break;
+                    }
+                    if (matched > 0 && tok.text == "=") {
+                        header.has_equals = true;
+                        saw_infix_equals = true;
+                        continue;
+                    }
+                    if (delim_start == std::string_view::npos) {
+                        delim_start = tok.start;
+                    }
+                    delim_end = tok.end;
+                    matched_delim_tokens.push_back(tok.text);
+                    ++matched;
+                }
+
+                if (!saw_infix_equals && delim_start != std::string_view::npos) {
+                    header.delimiter = std::string{ code.substr(delim_start, delim_end - delim_start) };
+                }
+                else if (!matched_delim_tokens.empty()) {
+                    header.delimiter = detail::join_views(matched_delim_tokens);
+                }
+
+                while (pos < code.size() && detail::is_lex_space(code[pos])) {
+                    ++pos;
+                }
+                if (pos < code.size() && code[pos] == '=') {
+                    header.has_equals = true;
+                    ++pos;
+                }
             }
 
-            if (rule.expects_equals) {
-                header.canonical_class = std::string{ rule.raw };
-            }
-            else if (saw_equals && !header.class_token.ends_with('=')) {
-                header.canonical_class = header.class_token + " =";
+            if (pos < code.size()) {
+                const auto arg_views = extract_header_args(code.substr(pos));
+                header.args.reserve(arg_views.size());
+                for (const std::string_view arg : arg_views) {
+                    header.args.emplace_back(arg);
+                }
             }
 
             return header;
@@ -248,9 +280,7 @@ namespace lotm::ini {
     }
 
     void ConstructFile::construct(bool preserve_metadata) {
-        const std::filesystem::path fs_path = lotm::core::utf8_to_path(name);
-        if (!detail::is_supported_config_ext(name) ||
-            (!file_content.has_value() && !std::filesystem::is_regular_file(fs_path))) {
+        if (!detail::is_supported_config_ext(name)) {
             throw IniParseError("file " + name + " invalid.");
         }
 
@@ -266,6 +296,11 @@ namespace lotm::ini {
             }
             construct_from_utf8_view(*file_content, preserve_metadata, detected);
             return;
+        }
+
+        const std::filesystem::path fs_path = lotm::core::utf8_to_path(name);
+        if (!std::filesystem::is_regular_file(fs_path)) {
+            throw IniIoError("INI/INC file not found: " + name);
         }
 
         detail::MMapFile mmap{ fs_path };
@@ -334,16 +369,13 @@ namespace lotm::ini {
         context_stack_.push_back(ContextFrame{ this, root_schema_level });
         current_level = start_level;
 
-        std::string last_comment;
+        PendingComment pending_comment;
         LexedLine lex_scratch;
         for_each_line_view(content_view, [&](std::string_view raw_line, std::size_t line_num) {
-            parse_line(raw_line, line_num, lex_scratch, last_comment);
+            parse_line(raw_line, line_num, lex_scratch, pending_comment);
             });
 
-        if (!last_comment.empty()) {
-            append_to_active_context(CommentNode{ std::move(last_comment) });
-            last_comment.clear();
-        }
+        flush_pending_comment(pending_comment);
 
         if (current_level != start_level) {
             std::string err_msg = "Unexpected EOF in " + name + ": unclosed block(s) remain (current_level " +
@@ -364,8 +396,19 @@ namespace lotm::ini {
             }, context_stack_.back().node);
     }
 
+    void ConstructFile::flush_pending_comment(PendingComment& pending_comment) {
+        if (!pending_comment.empty()) {
+            append_to_active_context(CommentNode{
+                std::move(pending_comment.text),
+                pending_comment.start_line,
+                pending_comment.end_line
+                });
+            pending_comment.clear();
+        }
+    }
+
     template <typename NodeT>
-    NodeT* ConstructFile::push_context_node(NodeT&& node, std::size_t next_schema_level, std::string& last_comment) {
+    NodeT* ConstructFile::push_context_node(NodeT&& node, std::size_t next_schema_level, PendingComment& pending_comment) {
         using CleanNodeT = std::decay_t<NodeT>;
         CleanNodeT* pushed_ptr = nullptr;
         std::visit([&](auto* ptr) {
@@ -376,7 +419,7 @@ namespace lotm::ini {
             }
             }, context_stack_.back().node);
         context_stack_.push_back(ContextFrame{ pushed_ptr, next_schema_level });
-        last_comment.clear();
+        pending_comment.clear();
         ++current_level;
         return pushed_ptr;
     }
@@ -385,7 +428,7 @@ namespace lotm::ini {
         std::string_view raw_line,
         std::size_t line_num,
         LexedLine& lexed,
-        std::string& last_comment
+        PendingComment& pending_comment
     ) {
         lex_line_into(raw_line, lexed);
 
@@ -394,6 +437,7 @@ namespace lotm::ini {
             if (!lexed.words.empty() && detail::iequals_ascii(lexed.words[0], "endscript")) {
                 active_script->end_token = detail::join_views(lexed.words);
                 active_script->end_comment = lexed.comment;
+                active_script->source_end_line = line_num;
                 context_stack_.pop_back();
                 --current_level;
             }
@@ -405,21 +449,15 @@ namespace lotm::ini {
 
         if (lexed.words.empty()) {
             if (!lexed.comment.empty()) {
-                if (!last_comment.empty()) {
-                    last_comment.push_back('\n');
-                }
-                last_comment.append(lexed.comment);
+                pending_comment.append(lexed.comment, line_num);
             }
-            handle_empty_line(raw_line, last_comment);
+            handle_empty_line(raw_line, pending_comment);
             return;
         }
 
         if (detail::iequals_ascii(lexed.words[0], "beginscript")) {
-            if (current_level >= static_cast<int>(MAX_INI_DEPTH)) {
-                throw IniParseError(
-                    "Security abort: Maximum INI depth (" + std::to_string(MAX_INI_DEPTH) +
-                    ") exceeded in " + name + "."
-                );
+            if (detail::is_depth_exceeded(current_level)) {
+                throw IniSecurityError(detail::format_depth_exceeded_error(name));
             }
 
             const auto ident_span = std::span<const std::string_view>{ lexed.words }.subspan(1);
@@ -432,16 +470,18 @@ namespace lotm::ini {
             push_context_node(ScriptNode{
                 std::move(n),
                 std::move(ident),
-                std::move(last_comment),
+                std::move(pending_comment.text),
                 lexed.comment,
-                "EndScript",
                 "",
-                {}
-                }, next_schema_lvl, last_comment);
+                "",
+                {},
+                line_num,
+                0
+                }, next_schema_lvl, pending_comment);
             return;
         }
 
-        if (handle_block_start(lexed.words, lexed.line_tokens, lexed.comment, line_num, last_comment)) {
+        if (handle_block_start(lexed, line_num, pending_comment)) {
             return;
         }
 
@@ -490,40 +530,34 @@ namespace lotm::ini {
                 }
             }
 
-            if (switched && handle_block_start(lexed.words, lexed.line_tokens, lexed.comment, line_num, last_comment)) {
+            if (switched && handle_block_start(lexed, line_num, pending_comment)) {
                 return;
             }
         }
 
-        if (!last_comment.empty()) {
-            append_to_active_context(CommentNode{ std::move(last_comment) });
-            last_comment.clear();
-        }
+        flush_pending_comment(pending_comment);
 
         if (handle_block_end(lexed.words, line_num, raw_line, lexed.comment)) {
             return;
         }
 
-        if (handle_directives(lexed.words, lexed.words_signs, lexed.comment)) {
+        if (handle_directives(lexed.words, lexed.words_signs, lexed.comment, line_num)) {
             return;
         }
 
-        handle_statement(lexed.words_signs, lexed.comment);
+        handle_statement(lexed.words_signs, lexed.comment, line_num);
     }
 
-    void ConstructFile::handle_empty_line(std::string_view raw_line, std::string& last_comment) {
-        if (!last_comment.empty() && detail::trim_view(raw_line).empty()) {
-            append_to_active_context(CommentNode{ std::move(last_comment) });
-            last_comment.clear();
+    void ConstructFile::handle_empty_line(std::string_view raw_line, PendingComment& pending_comment) {
+        if (!pending_comment.empty() && detail::trim_view(raw_line).empty()) {
+            flush_pending_comment(pending_comment);
         }
     }
 
     bool ConstructFile::handle_block_start(
-        std::span<const std::string_view> words,
-        std::span<const std::string_view> line_tokens,
-        std::string_view inline_comment,
+        const LexedLine& lexed,
         std::size_t line_num,
-        std::string& last_comment
+        PendingComment& pending_comment
     ) {
         if (!active_group.has_value() || *active_group >= delimiters.size()) {
             return false;
@@ -533,7 +567,7 @@ namespace lotm::ini {
         const auto match = match_with_optional_fallthrough(
             current_group,
             context_stack_.back().schema_level,
-            line_tokens
+            lexed.line_tokens
         );
         if (!match.has_value()) {
             return false;
@@ -542,41 +576,46 @@ namespace lotm::ini {
         const DelimiterRule* matched_rule = match->first;
         const std::size_t matched_schema_idx = match->second;
 
-        if (current_level >= static_cast<int>(MAX_INI_DEPTH)) {
-            throw IniParseError(
-                "Security abort: Maximum INI depth (" + std::to_string(MAX_INI_DEPTH) +
-                ") exceeded in " + name + "."
-            );
+        if (detail::is_depth_exceeded(current_level)) {
+            throw IniSecurityError(detail::format_depth_exceeded_error(name));
         }
 
-        const bool split_name_and_ident = detail::is_supported_config_ext(name);
-        ParsedBlockHeader header = build_block_header(
-            words,
-            line_tokens,
-            *matched_rule,
-            split_name_and_ident
+        ParsedBlockHeader header = build_block_header(lexed, *matched_rule);
+
+        const detail::EqualsIssue eq_issue = detail::check_equals_issue(
+            header.property,
+            matched_rule->expects_equals,
+            header.has_equals,
+            header.args.size()
         );
-
-        if (header.missing_equals) {
-            warnings.push_back(
-                "Style warning: missing '=' after delimiter '" + header.class_token + "' at " +
-                name + ":" + std::to_string(line_num)
-            );
+        if (eq_issue != detail::EqualsIssue::None) {
+            warnings.push_back(detail::format_equals_warning(
+                eq_issue, header.property, header.delimiter, name, line_num
+            ));
         }
 
-        validate_sage_bounds(header.name, header.identifier, header.class_token);
+        if (!matched_rule->matches_arity(header.args.size())) {
+            warnings.push_back(detail::format_arity_warning(
+                header.delimiter, matched_rule->arity, header.args.size(), name, line_num
+            ));
+        }
+
+        validate_construct_level_bounds(header.property, header.delimiter, header.args);
 
         push_context_node(ConstructLevel{
-            std::move(header.class_token),
-            std::move(header.name),
-            std::move(header.identifier),
-            std::move(last_comment),
-            std::string{ inline_comment },
+            std::move(header.delimiter),
+            std::move(header.args),
+            std::move(header.property),
+            header.has_equals,
+            std::move(pending_comment.text),
+            lexed.comment,
             "",
             "",
-            std::move(header.canonical_class),
-            header.missing_equals
-            }, matched_schema_idx + 1, last_comment);
+            matched_rule->expects_equals,
+            matched_rule->arity,
+            line_num,
+            0
+            }, matched_schema_idx + 1, pending_comment);
         return true;
     }
 
@@ -614,30 +653,32 @@ namespace lotm::ini {
             if (auto* lvl_ptr = std::get_if<ConstructLevel*>(&context_stack_.back().node)) {
                 (*lvl_ptr)->end_token = std::move(end_str);
                 (*lvl_ptr)->end_comment = std::string{ inline_comment };
+                (*lvl_ptr)->source_end_line = line_num;
                 context_stack_.pop_back();
                 return true;
             }
         }
 
-        append_to_active_context(StatementNode{ std::move(end_str), std::string{ inline_comment } });
+        append_to_active_context(StatementNode{ std::move(end_str), std::string{ inline_comment }, line_num });
         return true;
     }
 
     bool ConstructFile::handle_directives(
         std::span<const std::string_view> words,
         std::span<const std::string_view> words_signs,
-        std::string_view inline_comment
+        std::string_view inline_comment,
+        std::size_t line_num
     ) {
         if (words[0] == "#define") {
             std::string def_text = detail::join_views(words_signs);
-            append_to_active_context(DefineNode{ std::move(def_text), std::string{ inline_comment } });
+            append_to_active_context(DefineNode{ std::move(def_text), std::string{ inline_comment }, line_num });
             return true;
         }
         if (words[0] == "#include") {
             const std::string raw_path = words_signs.size() > 1
                 ? detail::join_views(words_signs.subspan(1))
                 : std::string{};
-            append_to_active_context(IncludeNode{ raw_path, std::string{ inline_comment } });
+            append_to_active_context(IncludeNode{ raw_path, std::string{ inline_comment }, line_num });
             return true;
         }
         return false;
@@ -645,9 +686,14 @@ namespace lotm::ini {
 
     void ConstructFile::handle_statement(
         std::span<const std::string_view> words_signs,
-        std::string_view inline_comment
+        std::string_view inline_comment,
+        std::size_t line_num
     ) {
-        append_to_active_context(StatementNode{ detail::join_views(words_signs), std::string{ inline_comment } });
+        append_to_active_context(StatementNode{
+            detail::join_views(words_signs),
+            std::string{ inline_comment },
+            line_num
+            });
     }
 
     std::vector<std::string> scan_file_for_errors(std::string_view file_path) {

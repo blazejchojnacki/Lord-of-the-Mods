@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import argparse
+import difflib
 import sys
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from lotm.strings.formatter import (
     _load_original_text,
     check_str_format,
 )
-from lotm.strings.parser import StrError, parse_str
+from lotm.strings.parser import StrError, StrIoError, parse_str
 
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
@@ -113,7 +114,7 @@ def _handle_check(args: argparse.Namespace) -> int:
     clean_files = total_files - len(issue_files)
 
     summary_parts = [f"Checked {total_files} file(s): {clean_files} clean"]
-    if check_syntax:
+    if check_syntax or syntax_errors:
         summary_parts.append(f"{len(syntax_errors)} with syntax errors")
     if check_format:
         summary_parts.append(f"{len(format_diffs)} would reformat")
@@ -151,6 +152,24 @@ def _handle_check(args: argparse.Namespace) -> int:
 
 def _handle_fix(args: argparse.Namespace) -> int:
     """Execute mutating `lotm strings fix` across a file or directory."""
+    do_format = bool(
+        args.format
+        or args.canonical
+        or args.normalize_ends
+        or args.normalize_headers
+        or args.normalize_comments
+        or args.coalesce_blank_lines
+    )
+    do_reencode = bool(args.to_utf8)
+
+    if not (do_format or do_reencode):
+        fix_parser: argparse.ArgumentParser = args._fix_parser
+        fix_parser.print_help(sys.stdout)
+        return EXIT_SUCCESS
+
+    if args.target is None:
+        raise StrIoError("Target file or directory path is required.")
+
     target = Path(args.target)
     candidates = _discover_str_targets(target, recursive=not args.no_recursive)
 
@@ -162,24 +181,30 @@ def _handle_fix(args: argparse.Namespace) -> int:
 
     for file_path in candidates:
         doc = parse_str(file_path, strict=args.strict)
-        formatted = doc.print(opts)
         original = _load_original_text(file_path, None)
-        changed = original != formatted
+        new_text = doc.print(opts) if do_format else original
+        target_encoding = "utf-8" if do_reencode else doc.source_encoding
+        text_changed = original != new_text
+        encoding_changed = do_reencode and doc.source_encoding != "utf-8"
+        changed = text_changed or encoding_changed
 
         if changed:
             changed_count += 1
-            if args.diff:
-                _, diff_text = check_str_format(
-                    file_path, strict=args.strict, options=opts
+            if args.diff and text_changed:
+                diff_lines = difflib.unified_diff(
+                    original.splitlines(keepends=True),
+                    new_text.splitlines(keepends=True),
+                    fromfile=f"{file_path} (original)",
+                    tofile=f"{file_path} (formatted)",
                 )
-                print(diff_text, end="")
+                print("".join(diff_lines), end="")
 
         if not args.dry_run:
             if args.output:
                 dest_path = Path(args.output)
-                write_atomic_text(dest_path, formatted, encoding=doc.source_encoding)
+                write_atomic_text(dest_path, new_text, encoding=target_encoding)
             elif changed:
-                write_atomic_text(file_path, formatted, encoding=doc.source_encoding)
+                write_atomic_text(file_path, new_text, encoding=target_encoding)
 
     if args.dry_run:
         print(f"Would format {changed_count} of {len(candidates)} file(s) (dry-run).")
@@ -282,11 +307,23 @@ def register_subparser(
 
     fix_parser = subparsers.add_parser(
         "fix",
-        help="Format one or more .str files in-place or to a destination path.",
+        help="Format or re-encode one or more .str files in-place or to a destination path.",
     )
     fix_parser.add_argument(
         "target",
+        nargs="?",
+        default=None,
         help="Path to a .str file or directory to format.",
+    )
+    fix_parser.add_argument(
+        "--format",
+        action="store_true",
+        help="Apply lossless indentation formatting (combine with style flags for normalization).",
+    )
+    fix_parser.add_argument(
+        "--to-utf8",
+        action="store_true",
+        help="Re-encode output as UTF-8 instead of preserving detected source encoding.",
     )
     fix_parser.add_argument(
         "--no-recursive",
@@ -315,7 +352,7 @@ def register_subparser(
         help="Print unified diffs for files that change.",
     )
     _add_format_flags(fix_parser)
-    fix_parser.set_defaults(handler=_handle_fix)
+    fix_parser.set_defaults(handler=_handle_fix, _fix_parser=fix_parser)
 
     inspect_parser = subparsers.add_parser(
         "inspect",

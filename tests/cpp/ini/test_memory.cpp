@@ -9,11 +9,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include "ini/ast.hpp"
+#include "ini/parser.hpp"
 
 using namespace lotm::ini;
 
 TEST_CASE("StableVector preserves element addresses across reallocations and replacements", "[ini][memory_safety]") {
-    ConstructLevel block{ "Object", "GondorHero" };
+    ConstructLevel block{ "Object", { "GondorHero" } };
     block.append(StatementNode{ "Health = 1000", "; initial" });
 
     const StatementNode* initial_ptr = &std::get<StatementNode>(block[0]);
@@ -40,4 +41,24 @@ TEST_CASE("StableVector preserves element addresses across reallocations and rep
     CHECK(*((it_begin + 2) - 1) == block[1]);
     CHECK(*(1 + it_begin) == block[1]);
     CHECK(it_begin < it_end);
+}
+
+TEST_CASE("StableVector pointer extraction and AST move_to preserve exact node addresses", "[ini][memory_safety]") {
+    ConstructFile doc_a;
+    doc_a.append(ConstructLevel{ "Object", { "HeroA" } });
+    auto& hero_a = std::get<ConstructLevel>(doc_a[0]);
+    hero_a.append(StatementNode{ "Health = 500", "" });
+
+    const ConstructLevel* hero_ptr = &hero_a;
+    const StatementNode* health_ptr = &std::get<StatementNode>(hero_a[0]);
+
+    ConstructFile doc_b;
+    doc_b.append(ConstructLevel{ "Object", { "HeroB" } });
+    REQUIRE(doc_a.move_to(hero_ptr, doc_b, 0));
+
+    CHECK(doc_a.empty());
+    REQUIRE(doc_b.size() == 2);
+    CHECK(&std::get<ConstructLevel>(doc_b[0]) == hero_ptr);
+    CHECK(&std::get<StatementNode>(std::get<ConstructLevel>(doc_b[0])[0]) == health_ptr);
+    CHECK(health_ptr->text == "Health = 500");
 }

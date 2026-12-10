@@ -23,7 +23,7 @@ Key dialect quirks that preclude using an off-the-shelf Lua 5.x parser or extern
 | **Domain Architecture** | Separate first-class domain: `lotm_lua` (C++20 static library) and `lotm.lua` (Python package), with `lotm_ini` delegating `ScriptNode` formatting to `lotm_lua`. |
 | **Warning Semantics** | `LuaScriptWarning` is a **non-breaking** Python warning (`UserWarning` subclass) emitted via `PyErr_WarnEx` (CPython `abi3` Limited API). On any lexical or structural error, formatting falls back non-destructively to raw lines. Callers can still promote it to an exception via `warnings.simplefilter("error", LuaScriptWarning)`. |
 | **Single-Line Blocks** | Personalisable via `LuaFormatOptions.expand_single_line_blocks`, defaulting to **`True`** (split single-line `if ... then ... end` into multi-line indented blocks). |
-| **INI Opt-In & CLI** | Formatting scripts during INI serialization is **opt-in** (`FormatOptions.format_scripts = False` by default to keep lossless roundtrips intact). `lotm ini format` adds `--format-scripts`, and **`--canonical` includes `--format-scripts`**. |
+| **INI Opt-In & CLI** | Formatting scripts during INI serialization is **opt-in** (`IniFormatOptions.format_scripts = False` by default to keep lossless roundtrips intact). `lotm ini fix` adds `--format-scripts`, and **`--canonical` includes `--format-scripts`**. |
 | **Warning Ergonomics** | `LuaScriptWarning` is defined in `lotm._core.lua` / `lotm.lua` and re-exported in `lotm.ini` so INI users do not have to import `lotm.lua` just to filter warnings. |
 
 ---

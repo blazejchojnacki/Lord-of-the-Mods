@@ -9,6 +9,9 @@
 
 #pragma once
 
+#include "ini/exceptions.hpp"
+#include "ini/schema_rules.hpp"
+
 #include <core/exceptions.hpp>
 #include <core/sage_limits.hpp>
 #include <core/stable_vector.hpp>
@@ -17,7 +20,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -26,14 +31,6 @@
 #include <vector>
 
 namespace lotm::ini {
-
-    /**
-     * @brief Domain-specific exception thrown on structural INI/INC parsing or security violations.
-     */
-    class IniParseError : public std::runtime_error {
-    public:
-        using std::runtime_error::runtime_error;
-    };
 
     using lotm::core::StableVector;
     using lotm::core::SequenceMixin;
@@ -82,8 +79,8 @@ namespace lotm::ini {
 
     /**
      * @brief Validates string lengths against legacy SAGE engine buffer limits,
-     *        translating core BoundsError into IniParseError.
-     * @throws IniParseError if bounds are exceeded.
+     *        translating core BoundsError into IniSecurityError.
+     * @throws IniSecurityError if bounds are exceeded.
      */
     inline void validate_sage_bounds(
         std::string_view name,
@@ -94,8 +91,82 @@ namespace lotm::ini {
             lotm::core::validate_sage_bounds(name, identifier, class_token);
         }
         catch (const lotm::core::BoundsError& err) {
-            throw IniParseError(err.what());
+            throw IniSecurityError(err.what());
         }
+    }
+
+    /**
+     * @brief Checks ConstructLevel header fields against legacy 32-bit SAGE buffer limits without throwing.
+     * @return An error message string if bounds are exceeded, or `std::nullopt` when valid.
+     */
+    [[nodiscard]] inline std::optional<std::string> check_construct_level_bounds_error(
+        std::string_view property,
+        std::string_view delimiter,
+        std::span<const std::string> args
+    ) {
+        if (property.size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block property length (" + std::to_string(property.size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
+        }
+        if (delimiter.size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block delimiter length (" + std::to_string(delimiter.size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
+        }
+        if (property.empty() && !args.empty() && args[0].size() > SAGE_MAX_BLOCK_NAME_LEN) {
+            return "Security abort: Block name length (" + std::to_string(args[0].size()) +
+                ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_BLOCK_NAME_LEN) + ")";
+        }
+
+        std::size_t joined_len = 0;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (args[i].size() > SAGE_MAX_IDENTIFIER_LEN) {
+                return "Security abort: Block argument length (" + std::to_string(args[i].size()) +
+                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")";
+            }
+            if (i > 0) {
+                ++joined_len;
+            }
+            joined_len += args[i].size();
+            if (joined_len > SAGE_MAX_IDENTIFIER_LEN) {
+                return "Security abort: Joined block arguments length (" + std::to_string(joined_len) +
+                    ") exceeds SAGE engine limit (" + std::to_string(SAGE_MAX_IDENTIFIER_LEN) + ")";
+            }
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Validates ConstructLevel header fields against legacy 32-bit SAGE buffer limits.
+     * @throws IniSecurityError if property, delimiter, or header arguments exceed SAGE limits.
+     */
+    inline void validate_construct_level_bounds(
+        std::string_view property,
+        std::string_view delimiter,
+        std::span<const std::string> args
+    ) {
+        if (const auto err = check_construct_level_bounds_error(property, delimiter, args)) {
+            throw IniSecurityError(*err);
+        }
+    }
+
+    /**
+     * @brief Checks ScriptNode header fields against legacy 32-bit SAGE buffer limits without throwing.
+     * @return An error message string if bounds are exceeded, or `std::nullopt` when valid.
+     */
+    [[nodiscard]] inline std::optional<std::string> check_script_bounds_error(
+        std::string_view name,
+        std::string_view identifier
+    ) {
+        if (name.size() <= SAGE_MAX_BLOCK_NAME_LEN && identifier.size() <= SAGE_MAX_IDENTIFIER_LEN) {
+            return std::nullopt;
+        }
+        try {
+            validate_sage_bounds(name, identifier);
+        }
+        catch (const IniSecurityError& err) {
+            return std::string{ err.what() };
+        }
+        return std::nullopt;
     }
 
     /**
@@ -105,13 +176,81 @@ namespace lotm::ini {
         return lotm::core::is_end_keyword(token);
     }
 
+    namespace detail {
+
+        struct ParsedStatementView {
+            std::string_view key{};
+            std::string_view value{};
+            std::size_t key_start{ 0 };
+            std::size_t key_end{ 0 };
+            std::size_t eq_pos{ std::string_view::npos };
+            std::size_t value_start{ std::string_view::npos };
+        };
+
+        /**
+         * @brief Zero-copy parser splitting a statement line into key, optional '=', and value slices.
+         */
+        [[nodiscard]] constexpr std::optional<ParsedStatementView> parse_statement_key_value(
+            std::string_view text
+        ) noexcept {
+            std::size_t pos = 0;
+            const std::size_t len = text.size();
+            while (pos < len && lotm::core::is_ascii_space(text[pos])) {
+                ++pos;
+            }
+            if (pos >= len) {
+                return std::nullopt;
+            }
+
+            std::size_t k_end = pos;
+            while (k_end < len && !lotm::core::is_ascii_space(text[k_end]) && text[k_end] != '=') {
+                ++k_end;
+            }
+
+            ParsedStatementView parsed;
+            parsed.key = text.substr(pos, k_end - pos);
+            parsed.key_start = pos;
+            parsed.key_end = k_end;
+
+            std::size_t sep_pos = k_end;
+            while (sep_pos < len && lotm::core::is_ascii_space(text[sep_pos])) {
+                ++sep_pos;
+            }
+
+            if (sep_pos < len && text[sep_pos] == '=') {
+                parsed.eq_pos = sep_pos;
+                std::size_t v_start = sep_pos + 1;
+                while (v_start < len && lotm::core::is_ascii_space(text[v_start])) {
+                    ++v_start;
+                }
+                parsed.value_start = v_start;
+                parsed.value = lotm::core::rstrip_view(text.substr(v_start));
+            }
+            else if (sep_pos < len) {
+                parsed.value_start = sep_pos;
+                parsed.value = lotm::core::rstrip_view(text.substr(sep_pos));
+            }
+            else {
+                parsed.value_start = len;
+                parsed.value = std::string_view{};
+            }
+
+            return parsed;
+        }
+
+    } // namespace detail
+
     /**
      * @brief Represents a standalone or block-internal comment.
      */
     struct CommentNode {
         std::string text{};
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
 
-        [[nodiscard]] bool operator==(const CommentNode&) const = default;
+        [[nodiscard]] bool operator==(const CommentNode& other) const noexcept {
+            return text == other.text;
+        }
     };
 
     /**
@@ -120,8 +259,32 @@ namespace lotm::ini {
     struct StatementNode {
         std::string text{};
         std::string comment{};
+        std::size_t source_line{ 0 };
 
-        [[nodiscard]] bool operator==(const StatementNode&) const = default;
+        [[nodiscard]] std::string_view key() const noexcept {
+            if (const auto parsed = detail::parse_statement_key_value(text)) {
+                return parsed->key;
+            }
+            return {};
+        }
+
+        [[nodiscard]] std::string_view value() const noexcept {
+            if (const auto parsed = detail::parse_statement_key_value(text)) {
+                return parsed->value;
+            }
+            return {};
+        }
+
+        [[nodiscard]] bool has_equals() const noexcept {
+            if (const auto parsed = detail::parse_statement_key_value(text)) {
+                return parsed->eq_pos != std::string_view::npos;
+            }
+            return false;
+        }
+
+        [[nodiscard]] bool operator==(const StatementNode& other) const noexcept {
+            return text == other.text && comment == other.comment;
+        }
     };
 
     /**
@@ -130,6 +293,7 @@ namespace lotm::ini {
     struct IncludeNode {
         std::string raw_path{};
         std::string comment{};
+        std::size_t source_line{ 0 };
 
         /**
          * @brief Returns normalized path with surrounding whitespace/quotes stripped and forward slashes.
@@ -150,7 +314,9 @@ namespace lotm::ini {
             return normalized;
         }
 
-        [[nodiscard]] bool operator==(const IncludeNode&) const = default;
+        [[nodiscard]] bool operator==(const IncludeNode& other) const noexcept {
+            return raw_path == other.raw_path && comment == other.comment;
+        }
     };
 
     /**
@@ -159,8 +325,11 @@ namespace lotm::ini {
     struct DefineNode {
         std::string text{};
         std::string comment{};
+        std::size_t source_line{ 0 };
 
-        [[nodiscard]] bool operator==(const DefineNode&) const = default;
+        [[nodiscard]] bool operator==(const DefineNode& other) const noexcept {
+            return text == other.text && comment == other.comment;
+        }
     };
 
     /**
@@ -174,6 +343,8 @@ namespace lotm::ini {
         std::string end_token{ "EndScript" };
         std::string end_comment{};
         std::vector<std::string> content{};
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
 
         ScriptNode() = default;
 
@@ -184,7 +355,9 @@ namespace lotm::ini {
             std::string hdr_cmt = "",
             std::string end_tok = "EndScript",
             std::string end_cmt = "",
-            std::vector<std::string> cont = {}
+            std::vector<std::string> cont = {},
+            std::size_t src_line = 0,
+            std::size_t src_end_line = 0
         )
             : name(std::move(n)),
             identifier(std::move(ident)),
@@ -192,7 +365,9 @@ namespace lotm::ini {
             header_comment(std::move(hdr_cmt)),
             end_token(std::move(end_tok)),
             end_comment(std::move(end_cmt)),
-            content(std::move(cont)) {
+            content(std::move(cont)),
+            source_line(src_line),
+            source_end_line(src_end_line) {
             validate_sage_bounds(name, identifier);
         }
 
@@ -202,9 +377,18 @@ namespace lotm::ini {
             const IniFormatOptions& options = {}
         ) const;
 
-        [[nodiscard]] bool operator==(const ScriptNode&) const = default;
+        [[nodiscard]] bool operator==(const ScriptNode& other) const noexcept {
+            return name == other.name &&
+                identifier == other.identifier &&
+                comment == other.comment &&
+                header_comment == other.header_comment &&
+                end_token == other.end_token &&
+                end_comment == other.end_comment &&
+                content == other.content;
+        }
     };
 
+    class ConstructFile;
     struct ConstructLevel;
 
     /**
@@ -223,28 +407,34 @@ namespace lotm::ini {
      * @brief Represents an inner block or defined object within a parsed SAGE configuration file.
      */
     struct ConstructLevel : SequenceMixin<ConstructLevel, AstNode> {
-        std::string _class;
-        std::string name;
-        std::string identifier;
-        std::string comment;
-        std::string header_comment;
-        std::string end_token;
-        std::string end_comment;
-        std::string canonical_class{};
-        bool missing_equals{ false };
-        StableVector<AstNode> items;
+        std::string property{};
+        std::string delimiter{};
+        bool has_equals{ false };
+        std::vector<std::string> args{};
+        std::string comment{};
+        std::string header_comment{};
+        std::string end_token{};
+        std::string end_comment{};
+        bool expects_equals{ false };
+        Arity expected_arity{ Arity::Any };
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
+        StableVector<AstNode> items{};
 
         ConstructLevel();
         explicit ConstructLevel(
-            std::string cls,
-            std::string blk_name = {},
-            std::string ident = {},
+            std::string delim,
+            std::vector<std::string> block_args = {},
+            std::string prop = {},
+            bool eq = false,
             std::string cmt = {},
             std::string hdr_cmt = {},
             std::string end_tok = {},
             std::string end_cmt = {},
-            std::string canon_cls = {},
-            bool no_eq = false
+            bool exp_eq = false,
+            Arity exp_arity = Arity::Any,
+            std::size_t src_line = 0,
+            std::size_t src_end_line = 0
         );
         ~ConstructLevel();
 
@@ -256,42 +446,105 @@ namespace lotm::ini {
         [[nodiscard]] ConstructLevel clone() const { return *this; }
 
         [[nodiscard]] ConstructLevel* find_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         );
 
         [[nodiscard]] const ConstructLevel* find_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         ) const;
 
+        [[nodiscard]] ConstructLevel* find_block(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) {
+            return find_block(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
+        [[nodiscard]] const ConstructLevel* find_block(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) const {
+            return find_block(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
         [[nodiscard]] std::vector<ConstructLevel*> find_all(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         );
 
         [[nodiscard]] std::vector<const ConstructLevel*> find_all(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt,
+            std::string_view target_delimiter,
+            std::span<const std::string_view> args_patterns = {},
+            std::optional<std::string_view> target_property = std::nullopt,
             bool recursive = false
         ) const;
+
+        [[nodiscard]] std::vector<ConstructLevel*> find_all(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) {
+            return find_all(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
+
+        [[nodiscard]] std::vector<const ConstructLevel*> find_all(
+            std::string_view target_delimiter,
+            std::initializer_list<std::string_view> args_patterns,
+            std::optional<std::string_view> target_property = std::nullopt,
+            bool recursive = false
+        ) const {
+            return find_all(
+                target_delimiter,
+                std::span<const std::string_view>{ args_patterns.begin(), args_patterns.size() },
+                target_property,
+                recursive
+            );
+        }
 
         [[nodiscard]] std::optional<std::string> get_value(std::string_view key) const;
         [[nodiscard]] std::vector<std::string> get_all_values(std::string_view key) const;
         void set_value(std::string_view key, std::string_view value);
         bool remove_value(std::string_view key, bool all_occurrences = false);
-        bool remove_block(
-            std::string_view block_class,
-            std::optional<std::string_view> block_name = std::nullopt,
-            std::optional<std::string_view> block_identifier = std::nullopt
-        );
+
+        bool remove(const CommentNode& target);
+        bool remove(const StatementNode& target);
+        bool remove(const IncludeNode& target);
+        bool remove(const DefineNode& target);
+        bool remove(const ScriptNode& target);
+        bool remove(const ConstructLevel& target);
+        std::size_t remove(std::span<const ConstructLevel* const> targets);
+        std::size_t remove_by_ptrs(std::span<const void* const> targets);
+
+        bool move_to(const void* node_ptr, ConstructFile& destination, std::size_t index);
+        bool move_to(const void* node_ptr, ConstructLevel& destination, std::size_t index);
 
         [[nodiscard]] std::string print(
             int level = 0,
@@ -300,9 +553,10 @@ namespace lotm::ini {
         ) const;
 
         [[nodiscard]] bool operator==(const ConstructLevel& other) const {
-            return _class == other._class &&
-                name == other.name &&
-                identifier == other.identifier &&
+            return property == other.property &&
+                delimiter == other.delimiter &&
+                has_equals == other.has_equals &&
+                args == other.args &&
                 comment == other.comment &&
                 header_comment == other.header_comment &&
                 end_token == other.end_token &&
@@ -314,26 +568,32 @@ namespace lotm::ini {
     inline ConstructLevel::ConstructLevel() = default;
 
     inline ConstructLevel::ConstructLevel(
-        std::string cls,
-        std::string blk_name,
-        std::string ident,
+        std::string delim,
+        std::vector<std::string> block_args,
+        std::string prop,
+        bool eq,
         std::string cmt,
         std::string hdr_cmt,
         std::string end_tok,
         std::string end_cmt,
-        std::string canon_cls,
-        bool no_eq
+        bool exp_eq,
+        Arity exp_arity,
+        std::size_t src_line,
+        std::size_t src_end_line
     )
-        : _class(std::move(cls)),
-        name(std::move(blk_name)),
-        identifier(std::move(ident)),
+        : property(std::move(prop)),
+        delimiter(std::move(delim)),
+        has_equals(eq),
+        args(std::move(block_args)),
         comment(std::move(cmt)),
         header_comment(std::move(hdr_cmt)),
         end_token(std::move(end_tok)),
         end_comment(std::move(end_cmt)),
-        canonical_class(std::move(canon_cls)),
-        missing_equals(no_eq) {
-        validate_sage_bounds(name, identifier, _class);
+        expects_equals(exp_eq),
+        expected_arity(exp_arity),
+        source_line(src_line),
+        source_end_line(src_end_line) {
+        validate_construct_level_bounds(property, delimiter, args);
     }
 
     inline ConstructLevel::~ConstructLevel() = default;

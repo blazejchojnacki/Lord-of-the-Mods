@@ -41,7 +41,7 @@ def test_entry_stages_matching_and_application() -> None:
     """Verify IniAstStage, StrAstStage, FormatConfigStage, and custom EntryStage protocol compliance."""
 
     def bump_damage(doc: ini.ConstructFile) -> None:
-        wpn = doc.find_block("Weapon", "GondorSword")
+        wpn = doc.find_block("Weapon", "*Sword")
         assert wpn is not None
         wpn.set_value("Damage", "99")
 
@@ -61,6 +61,27 @@ def test_entry_stages_matching_and_application() -> None:
     )
     assert b"Damage = 99" in out_ini
     assert out_ini.endswith(b"End\n\n")
+
+    # Verify Track 5A AST remove() and move_to() mutations inside IniAstStage
+    def reorganize_blocks(doc: ini.ConstructFile) -> None:
+        first = doc.find_block("Weapon", "First*")
+        second = doc.find_block("Weapon", "Second*")
+        assert first is not None and second is not None
+        dmg = first[0]
+        assert isinstance(dmg, ini.StatementNode)
+        first.move_to(dmg, second, index=0)
+        assert doc.remove(first) is True
+
+    reorg_stage = pipeline.IniAstStage(mutator=reorganize_blocks)
+    reorg_out = reorg_stage.apply(
+        "data/ini/weapons.ini",
+        b"Weapon FirstSword\n    Damage = 10\nEnd\nWeapon SecondSword\n    AttackRange = 20\nEnd\n",
+        strict=True,
+    )
+    assert b"FirstSword" not in reorg_out
+    assert (
+        b"Weapon SecondSword\n    Damage = 10\n    AttackRange = 20\nEnd\n" in reorg_out
+    )
 
     def update_str_entry(doc: strings.StrDocument) -> None:
         first = doc[0]
