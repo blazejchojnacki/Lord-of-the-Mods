@@ -32,8 +32,10 @@ def _resolve_single_source_filter(
     """Resolve a glob or exact entry sequence against an open archive or overlay."""
     if filter_pattern is None or isinstance(filter_pattern, str):
         return filter_pattern or ""
-    available_keys = {_normalize_entry_path(e.name) for e in source.get_entries()}
-    return _prepare_filter_pattern(filter_pattern, available_keys, stacklevel=4)
+    available_by_key = {
+        _normalize_entry_path(e.name): e.name for e in source.get_entries()
+    }
+    return _prepare_filter_pattern(filter_pattern, available_by_key, stacklevel=4)
 
 
 def find_overwrites(

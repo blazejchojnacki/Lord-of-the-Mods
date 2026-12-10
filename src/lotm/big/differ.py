@@ -56,10 +56,12 @@ def _resolve_diff_filter(
     """Resolve a glob or exact entry sequence across both base and target handles."""
     if filter_pattern is None or isinstance(filter_pattern, str):
         return filter_pattern or ""
-    available_keys = {_normalize_entry_path(e.name) for e in base_arc.get_entries()} | {
-        _normalize_entry_path(e.name) for e in target_arc.get_entries()
+    available_by_key = {
+        _normalize_entry_path(e.name): e.name for e in base_arc.get_entries()
     }
-    return _prepare_filter_pattern(filter_pattern, available_keys, stacklevel=4)
+    for e in target_arc.get_entries():
+        available_by_key[_normalize_entry_path(e.name)] = e.name
+    return _prepare_filter_pattern(filter_pattern, available_by_key, stacklevel=4)
 
 
 def diff(

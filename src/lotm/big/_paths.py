@@ -10,8 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Mapping, Sequence
 
 
 def _to_big_path(entry_name: str) -> str:
@@ -25,26 +24,26 @@ def _normalize_entry_path(entry_name: str) -> str:
 
 
 def _prepare_filter_pattern(
-    filter_pattern: str | Sequence[str] | None,
-    available_keys: AbstractSet[str],
+    filter_pattern: Sequence[str],
+    available_by_key: Mapping[str, str],
     *,
     stacklevel: int = 3,
-) -> str | list[str]:
-    """Normalize a glob or exact-entry sequence filter and warn on missing requested entries."""
-    if filter_pattern is None:
-        return ""
-    if isinstance(filter_pattern, str):
-        return filter_pattern
-
+) -> list[str]:
+    """Normalize an exact-entry sequence filter and warn on missing requested entries."""
+    if isinstance(filter_pattern, (bytes, bytearray)):
+        raise TypeError("filter_pattern must be str, Sequence[str], or None.")
     matched: list[str] = []
     for raw_entry in filter_pattern:
+        if not isinstance(raw_entry, str):
+            raise TypeError("filter_pattern sequence elements must be str instances.")
         norm_key = _normalize_entry_path(raw_entry)
-        if norm_key not in available_keys:
+        canonical = available_by_key.get(norm_key)
+        if canonical is None:
             warnings.warn(
                 f"Requested entry not found in archive: '{raw_entry}'",
                 UserWarning,
                 stacklevel=stacklevel,
             )
             continue
-        matched.append(raw_entry)
+        matched.append(canonical)
     return matched

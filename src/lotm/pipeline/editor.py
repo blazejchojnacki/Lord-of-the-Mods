@@ -737,6 +737,19 @@ class ArchiveEditor:
         staged_pairs, _, _, _ = self._collect_staged_payloads()
         return pack_to_memory(staged_pairs, progress_callback=progress_callback)
 
+    def _validate_output_not_source(self, dest: Path) -> None:
+        """Raise ValueError if `dest` resolves to an open source or mounted overlay archive."""
+        resolved_dest = dest.resolve()
+        if isinstance(self._source_handle, _big.BigOverlay):
+            source_paths = self._source_handle.mounted_archives
+        else:
+            source_paths = [self._source_handle.file_path]
+        for src_path in source_paths:
+            if resolved_dest == src_path.resolve():
+                raise ValueError(
+                    f"Target output path cannot overwrite an input archive: {dest}"
+                )
+
     def save_patch(
         self,
         output_file: str | os.PathLike[str],
@@ -744,8 +757,10 @@ class ArchiveEditor:
     ) -> TransformResult:
         """Write a standalone BIG4 patch containing modified and added entries atomically to disk."""
         staged_pairs, modified, added, removed = self._collect_staged_payloads()
+        dest_candidate = Path(output_file)
+        self._validate_output_not_source(dest_candidate)
         patch_bytes = pack_to_memory(staged_pairs, progress_callback=progress_callback)
-        dest = write_atomic_bytes(output_file, patch_bytes)
+        dest = write_atomic_bytes(dest_candidate, patch_bytes)
         logger.info(
             "Wrote pipeline delta patch to %s (%d bytes)",
             dest.resolve(),
@@ -783,6 +798,7 @@ class ArchiveEditor:
             raise FileNotFoundError(
                 f"Target output directory '{dest.parent}' does not exist."
             )
+        self._validate_output_not_source(dest)
 
         staged_map = {
             _normalize_entry_path(name): (name, buf) for name, buf in staged_pairs

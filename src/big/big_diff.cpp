@@ -435,6 +435,10 @@ namespace lotm::big {
                 for (char& c : rec.rel_path) {
                     if (c == '/') c = '\\';
                 }
+                if (static_cast<uintmax_t>(source_entries[i].entry.offset) + source_entries[i].entry.size >
+                    source_entries[i].archive_physical_size) {
+                    throw BigFormatError("Extraction bounds exceeded for file: " + rec.rel_path);
+                }
                 rec.size = source_entries[i].entry.size;
                 rec.offset = static_cast<uint32_t>(i);
                 total_payload_size += rec.size;
