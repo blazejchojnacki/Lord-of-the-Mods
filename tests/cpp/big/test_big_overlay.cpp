@@ -197,8 +197,9 @@ TEST_CASE("BigOverlay Load-Order Resolution and Override Semantics", "[big_overl
         REQUIRE_THROWS_AS(BigOverlay::from_directory(env.root_dir / "non_existent"), std::invalid_argument);
 
         auto overlay = BigOverlay::from_archives({ arc1 });
-        REQUIRE_THROWS_AS(overlay.resolve("missing/file.ini"), BigArchiveError);
-        REQUIRE_THROWS_AS(overlay.read_entry("missing/file.ini"), BigArchiveError);
+        REQUIRE_THROWS_AS(overlay.resolve("missing/file.ini"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(overlay.resolve_all("missing/file.ini"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(overlay.read_entry("missing/file.ini"), BigEntryNotFoundError);
     }
 
     SECTION("Negative scenario: Mounting to a closed overlay throws BigArchiveError") {
@@ -257,10 +258,10 @@ TEST_CASE("BigOverlay Chunk Streaming", "[big_overlay][stream]") {
         REQUIRE(chunk_count == 1);
     }
 
-    SECTION("Negative scenarios: Missing entry or closed overlay throws BigArchiveError") {
+    SECTION("Negative scenarios: Missing entry or closed overlay throws appropriate exception") {
         REQUIRE_THROWS_AS(
             overlay.stream_entry("data/missing.bin", [](std::span<const uint8_t>) { return true; }),
-            BigArchiveError
+            BigEntryNotFoundError
         );
 
         overlay.close();
@@ -268,5 +269,197 @@ TEST_CASE("BigOverlay Chunk Streaming", "[big_overlay][stream]") {
             overlay.stream_entry("data/large.bin", [](std::span<const uint8_t>) { return true; }),
             BigArchiveError
         );
+    }
+}
+
+TEST_CASE("BigOverlay Override History, Overwrites, Extraction, and Bounded Reads", "[big_overlay][extract][overwrites][bounded]") {
+    ScopedOverlayEnv env;
+
+    auto arc1 = env.create_archive("01_base.big", {
+        { "data/ini/weapon.ini", "Damage=10_BASE" },
+        { "data/ini/armor.ini", "Armor=Base" },
+        { "readme.txt", "BaseReadme" }
+        });
+    auto arc2 = env.create_archive("02_patch.big", {
+        { "DATA\\INI\\WEAPON.INI", "Damage=20_PATCH" },
+        { "art/hero.dds", "DDS_PATCH" }
+        });
+    auto arc3 = env.create_archive("03_mod.big", {
+        { "data/ini/weapon.ini", "Damage=30_MOD" }
+        });
+
+    auto overlay = BigOverlay::from_archives({ arc1, arc2, arc3 });
+
+    auto read_file_str = [](const std::filesystem::path& p) -> std::string {
+        std::ifstream in(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+
+    SECTION("Positive scenario: resolve_all returns full load-order chain from base to winner") {
+        const auto chain = overlay.resolve_all("DATA/ini/weapon.ini");
+        REQUIRE(chain.size() == 3);
+        REQUIRE(chain[0].source_archive == arc1);
+        REQUIRE(chain[0].override_count == 0);
+        REQUIRE(chain[1].source_archive == arc2);
+        REQUIRE(chain[1].override_count == 1);
+        REQUIRE(chain[2].source_archive == arc3);
+        REQUIRE(chain[2].override_count == 2);
+        REQUIRE(chain.back() == overlay.resolve("data/ini/weapon.ini"));
+
+        const auto single_chain = overlay.resolve_all("readme.txt");
+        REQUIRE(single_chain.size() == 1);
+        REQUIRE(single_chain[0].source_archive == arc1);
+        REQUIRE(single_chain[0].override_count == 0);
+    }
+
+    SECTION("Positive scenario: Bounded read_entry and read_entry_into on BigOverlay") {
+        const auto prefix = overlay.read_entry("data/ini/weapon.ini", 9);
+        REQUIRE(std::string(prefix.begin(), prefix.end()) == "Damage=30");
+
+        const auto full = overlay.read_entry("data/ini/weapon.ini", 999);
+        REQUIRE(std::string(full.begin(), full.end()) == "Damage=30_MOD");
+
+        const auto zero = overlay.read_entry("data/ini/weapon.ini", 0);
+        REQUIRE(zero.empty());
+
+        std::vector<uint8_t> into_buf;
+        overlay.read_entry_into(
+            "art/hero.dds",
+            [&into_buf](std::size_t sz) {
+                into_buf.resize(sz);
+                return into_buf.data();
+            },
+            3
+        );
+        REQUIRE(std::string(into_buf.begin(), into_buf.end()) == "DDS");
+    }
+
+    SECTION("Positive and negative scenarios: get_entries_exact and find_overwrites") {
+        std::vector<std::string> empty_list;
+        REQUIRE(overlay.get_entries_exact(empty_list).empty());
+        REQUIRE(overlay.find_overwrites_exact(env.root_dir / "nonexistent_out", empty_list).empty());
+
+        const auto out_dir = env.root_dir / "ow_dest";
+        REQUIRE(overlay.find_overwrites(out_dir).empty());
+
+        std::filesystem::create_directories(out_dir / "data" / "ini");
+        std::filesystem::create_directories(out_dir / "art" / "hero.dds");
+        std::ofstream(out_dir / "data" / "ini" / "weapon.ini", std::ios::binary) << "OldWeapon";
+
+        const auto all_ow = overlay.find_overwrites(out_dir);
+        REQUIRE(all_ow.size() == 2);
+
+        const auto glob_ow = overlay.find_overwrites(out_dir, "*.ini");
+        REQUIRE(glob_ow.size() == 1);
+        REQUIRE(glob_ow[0].entry.name == "data\\ini\\weapon.ini");
+
+        std::vector<std::string> wanted = { "DATA/INI/WEAPON.INI", "missing.txt" };
+        const auto exact_entries = overlay.get_entries_exact(wanted);
+        REQUIRE(exact_entries.size() == 1);
+        const auto exact_ow = overlay.find_overwrites_exact(out_dir, wanted);
+        REQUIRE(exact_ow.size() == 1);
+
+        const auto file_as_dir = env.root_dir / "not_a_dir.txt";
+        std::ofstream(file_as_dir) << "x";
+        REQUIRE_THROWS_AS(overlay.find_overwrites(file_as_dir), std::invalid_argument);
+    }
+
+    SECTION("Positive and negative scenarios: extract_all and extract_entries across normal and safe_mode") {
+        const auto out_normal = env.root_dir / "out_normal";
+        std::vector<std::string> reported;
+        overlay.extract_all(out_normal, [&](const ProgressReport& r) -> bool {
+            reported.push_back(r.entry_name);
+            return true;
+            });
+        REQUIRE(reported.size() == 4);
+        REQUIRE(read_file_str(out_normal / "data" / "ini" / "weapon.ini") == "Damage=30_MOD");
+        REQUIRE(read_file_str(out_normal / "data" / "ini" / "armor.ini") == "Armor=Base");
+        REQUIRE(read_file_str(out_normal / "art" / "hero.dds") == "DDS_PATCH");
+        REQUIRE(read_file_str(out_normal / "readme.txt") == "BaseReadme");
+
+        // Exact extraction under safe_mode=true
+        const auto out_exact = env.root_dir / "out_exact";
+        std::vector<std::string> wanted = { "DATA/INI/WEAPON.INI", "README.TXT" };
+        overlay.extract_entries(out_exact, wanted, {}, true, true);
+        REQUIRE(read_file_str(out_exact / "data" / "ini" / "weapon.ini") == "Damage=30_MOD");
+        REQUIRE(read_file_str(out_exact / "readme.txt") == "BaseReadme");
+        REQUIRE_FALSE(std::filesystem::exists(out_exact / "art" / "hero.dds"));
+
+        // Empty match under safe_mode succeeds cleanly
+        REQUIRE_NOTHROW(overlay.extract_all(out_exact, {}, "*.nonexistent", true, true));
+
+        // Cancellation under safe_mode throws BigCancelledError and rolls back
+        const auto out_cancel = env.root_dir / "out_cancel";
+        std::filesystem::create_directories(out_cancel / "data" / "ini");
+        std::ofstream(out_cancel / "data" / "ini" / "weapon.ini", std::ios::binary) << "KEEP_ME";
+        int calls = 0;
+        REQUIRE_THROWS_AS(
+            overlay.extract_all(out_cancel, [&](const ProgressReport&) -> bool { return ++calls < 2; }, "", true, true),
+            BigCancelledError
+        );
+        REQUIRE(read_file_str(out_cancel / "data" / "ini" / "weapon.ini") == "KEEP_ME");
+
+        // Mid-commit directory collision rolls back cleanly
+        const auto out_rollback = env.root_dir / "out_rollback";
+        std::filesystem::create_directories(out_rollback / "art");
+        std::ofstream(out_rollback / "art" / "hero.dds", std::ios::binary) << "ORIG_DDS";
+        std::filesystem::create_directories(out_rollback / "readme.txt");
+        REQUIRE_THROWS_AS(overlay.extract_all(out_rollback, {}, "", true, true), BigArchiveError);
+        REQUIRE(read_file_str(out_rollback / "art" / "hero.dds") == "ORIG_DDS");
+        REQUIRE_FALSE(std::filesystem::exists(out_rollback / "data" / "ini" / "weapon.ini"));
+
+        // Invalid output paths and strict create_directories=false
+        const auto file_target = env.root_dir / "occupied.txt";
+        std::ofstream(file_target) << "x";
+        REQUIRE_THROWS_AS(overlay.extract_all(file_target), std::invalid_argument);
+        REQUIRE_THROWS_AS(overlay.extract_all(env.root_dir / "missing_strict", {}, "", false, false), std::invalid_argument);
+    }
+
+    SECTION("Negative scenarios: Overlay Zip-Bomb, out-of-bounds, and closed-overlay guards") {
+        // Zip-Bomb archive mounted in overlay
+        const auto bomb_path = env.root_dir / "bomb.big";
+        {
+            std::ofstream out(bomb_path, std::ios::binary);
+            out.write("BIG4", 4);
+            constexpr uint32_t file_count = 30;
+            constexpr uint32_t payload_size = 1024;
+            uint32_t header_size = 16 + file_count * 15;
+            uint32_t total_size = header_size + payload_size;
+            uint32_t le_total = lotm::core::to_little_endian(total_size);
+            uint32_t be_count = lotm::core::to_big_endian(file_count);
+            uint32_t be_header = lotm::core::to_big_endian(header_size);
+            out.write(reinterpret_cast<const char*>(&le_total), 4);
+            out.write(reinterpret_cast<const char*>(&be_count), 4);
+            out.write(reinterpret_cast<const char*>(&be_header), 4);
+            uint32_t be_offset = lotm::core::to_big_endian(header_size);
+            uint32_t be_size = lotm::core::to_big_endian(payload_size);
+            for (uint32_t i = 0; i < file_count; ++i) {
+                out.write(reinterpret_cast<const char*>(&be_offset), 4);
+                out.write(reinterpret_cast<const char*>(&be_size), 4);
+                char name[7];
+                std::snprintf(name, sizeof(name), "f%02u.in", i);
+                out.write(name, 7);
+            }
+            std::vector<char> payload(payload_size, 'Z');
+            out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        }
+        auto bomb_overlay = BigOverlay::from_archives({ bomb_path });
+        REQUIRE_THROWS_AS(bomb_overlay.extract_all(env.root_dir / "bomb_out"), BigSecurityError);
+
+        // Truncated archive triggers BigFormatError on extract_all
+        const auto trunc_path = env.create_archive("trunc.big", { { "a.txt", "123456" } });
+        auto trunc_overlay = BigOverlay::from_archives({ trunc_path });
+        std::filesystem::resize_file(trunc_path, std::filesystem::file_size(trunc_path) - 3);
+        REQUIRE_THROWS_AS(trunc_overlay.extract_all(env.root_dir / "trunc_out"), BigFormatError);
+
+        // Closed overlay guards on all Track 6 methods
+        overlay.close();
+        std::vector<std::string> wanted = { "readme.txt" };
+        REQUIRE_THROWS_AS(overlay.get_entries_exact(wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(overlay.resolve_all("readme.txt"), BigArchiveError);
+        REQUIRE_THROWS_AS(overlay.find_overwrites(env.root_dir / "x"), BigArchiveError);
+        REQUIRE_THROWS_AS(overlay.find_overwrites_exact(env.root_dir / "x", wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(overlay.extract_all(env.root_dir / "x"), BigArchiveError);
+        REQUIRE_THROWS_AS(overlay.extract_entries(env.root_dir / "x", wanted), BigArchiveError);
     }
 }

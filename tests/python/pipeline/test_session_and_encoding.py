@@ -376,3 +376,38 @@ def test_archive_editor_encoding_preservation_and_utf8_fallback_warning(
                 strict=True,
             )
         assert "Kraków Łódź".encode() in staged_bytes
+
+
+def test_archive_editor_streaming_save_preserves_untouched_entries_and_progress(
+    tmp_path: Path,
+    sample_archive: Path,
+) -> None:
+    """Verify ArchiveEditor.save() streams untouched entries without full-archive RAM copy and supports cancellation."""
+    out_big = tmp_path / "streamed_save.big"
+    reported: list[str] = []
+
+    with pipeline.ArchiveEditor(sample_archive) as editor:
+        editor.put_bytes("data/ini/added.ini", b"Weapon NewWpn\nEnd\n")
+
+        def record_entry(report: big.ProgressReport) -> bool:
+            reported.append(report.entry_name)
+            return True
+
+        res = editor.save(out_big, progress_callback=record_entry)
+        assert res.output_path == out_big
+        assert res.added_entries == ["data\\ini\\added.ini"]
+        assert res.modified_entries == []
+        assert "art\\textures\\sword.dds" in reported
+
+        with pytest.raises(big.BigCancelledError, match="cancelled"):
+            editor.save(
+                tmp_path / "cancelled_save.big",
+                progress_callback=lambda _: False,
+            )
+        assert not (tmp_path / "cancelled_save.big").exists()
+
+    with big.BigArchive(out_big) as repacked:
+        assert (
+            repacked.read_entry("art/textures/sword.dds") == b"DDS_RAW_BINARY_PAYLOAD"
+        )
+        assert repacked.read_entry("data/ini/added.ini") == b"Weapon NewWpn\nEnd\n"

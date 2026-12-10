@@ -289,21 +289,21 @@ def test_cooperative_cancellation_across_python_api(
 ) -> None:
     """Verify returning False from progress_callback cancels operations cleanly."""
     archive_path = tmp_path / "cancel_pack.big"
-    with pytest.raises(big.BigArchiveError, match="cancelled"):
+    with pytest.raises(big.BigCancelledError, match="cancelled"):
         big.pack(
             standard_mod_directory, archive_path, progress_callback=lambda _: False
         )
     assert not archive_path.exists()
 
-    with pytest.raises(big.BigArchiveError, match="cancelled"):
+    with pytest.raises(big.BigCancelledError, match="cancelled"):
         big.pack_to_memory(standard_mod_directory, progress_callback=lambda _: False)
 
-    with pytest.raises(big.BigArchiveError, match="cancelled"):
+    with pytest.raises(big.BigCancelledError, match="cancelled"):
         big.pack_to_memory({"a.txt": b"1"}, progress_callback=lambda _: False)
 
     valid_arc = tmp_path / "valid.big"
     big.pack(standard_mod_directory, valid_arc)
-    with pytest.raises(big.BigArchiveError, match="cancelled"):
+    with pytest.raises(big.BigCancelledError, match="cancelled"):
         big.unpack(
             valid_arc, tmp_path / "cancel_out", progress_callback=lambda _: False
         )
@@ -409,9 +409,10 @@ def test_read_entry_missing_file_raises_big_archive_error(
 
     with (
         big.BigArchive(archive_path) as arc,
-        pytest.raises(big.BigArchiveError, match="Entry not found"),
+        pytest.raises(big.BigEntryNotFoundError, match="Entry not found") as exc_info,
     ):
         arc.read_entry("data/missing_unit.ini")
+    assert isinstance(exc_info.value, (big.BigArchiveError, KeyError))
 
 
 def test_closed_archive_rejects_operations_and_context_reentry(
@@ -555,7 +556,7 @@ def test_big_archive_resolve_entry(
         assert entry.name == "data\\weapon.ini"
         assert entry.size == 9
 
-        with pytest.raises(big.BigArchiveError, match="Entry not found"):
+        with pytest.raises(big.BigEntryNotFoundError, match="Entry not found"):
             arc.resolve("data/missing.ini")
 
     with pytest.raises(big.BigArchiveError, match="closed archive"):
@@ -655,7 +656,7 @@ def test_unpack_safe_mode_commit_cancellation_and_rollback(
         seen_count += 1
         return seen_count < 2
 
-    with pytest.raises(big.BigArchiveError, match="cancelled"):
+    with pytest.raises(big.BigCancelledError, match="cancelled"):
         big.unpack(
             archive_path,
             out_cancel_existing,
@@ -670,7 +671,7 @@ def test_unpack_safe_mode_commit_cancellation_and_rollback(
 
     out_cancel_new = tmp_path / "safe_cancel_new"
     seen_count = 0
-    with pytest.raises(big.BigArchiveError, match="cancelled"):
+    with pytest.raises(big.BigCancelledError, match="cancelled"):
         big.unpack(
             archive_path,
             out_cancel_new,
@@ -697,3 +698,179 @@ def test_unpack_safe_mode_commit_cancellation_and_rollback(
     evil_arc.write_bytes(big.pack_to_memory({".lotm_stg_bad/file.txt": b"evil"}))
     with pytest.raises(big.BigSecurityError, match="staging directory prefix"):
         big.unpack(evil_arc, tmp_path / "evil_out", safe_mode=True)
+
+
+def test_read_entry_max_bytes_bounds_and_warnings(tmp_path: Path) -> None:
+    """Verify bounded read_entry(..., max_bytes=...) on BigArchive with prefix, zero warning, negative, and OOB."""
+    archive_path = tmp_path / "bounded.big"
+    archive_path.write_bytes(
+        big.pack_to_memory({"data/weapon.ini": b"Damage=50;Extra", "empty.txt": b""})
+    )
+
+    with big.BigArchive(archive_path) as arc:
+        assert arc.read_entry("data/weapon.ini", max_bytes=6) == b"Damage"
+        assert arc.read_entry("data/weapon.ini", max_bytes=1024) == b"Damage=50;Extra"
+
+        meta = arc.resolve("data/weapon.ini")
+        assert arc.read_entry(meta, max_bytes=9) == b"Damage=50"
+
+        with pytest.warns(UserWarning, match="max_bytes=0"):
+            assert arc.read_entry("data/weapon.ini", max_bytes=0) == b""
+        with pytest.warns(UserWarning, match="max_bytes=0"):
+            assert arc.read_entry(meta, max_bytes=0) == b""
+
+        with pytest.raises(ValueError, match="non-negative"):
+            arc.read_entry("data/weapon.ini", max_bytes=-1)
+        with pytest.raises(ValueError, match="non-negative"):
+            arc.read_entry(meta, max_bytes=-5)
+
+    # Truncate physical file to verify out-of-bounds validation still fires even for max_bytes=0
+    with open(archive_path, "ab") as f:
+        f.truncate(archive_path.stat().st_size - 5)
+    with big.BigArchive(archive_path) as trunc_arc:
+        with pytest.raises(big.BigFormatError, match="Extraction bounds exceeded"):
+            trunc_arc.read_entry("data/weapon.ini", max_bytes=0)
+        with pytest.raises(big.BigFormatError, match="Extraction bounds exceeded"):
+            trunc_arc.read_entry("data/weapon.ini", max_bytes=4)
+
+
+def test_sequence_filter_pattern_across_unpack_and_find_overwrites(
+    standard_mod_directory: Path, tmp_path: Path
+) -> None:
+    """Verify Sequence[str] filter_pattern normalizes case/slashes, warns on missing, and handles empty lists."""
+    archive_path = tmp_path / "seq_filter.big"
+    out_dir = tmp_path / "seq_out"
+    big.pack(standard_mod_directory, archive_path)
+
+    # Empty sequence matches nothing cleanly without warning
+    assert big.unpack(archive_path, out_dir, filter_pattern=[]) == []
+    assert not (out_dir / "readme.txt").exists()
+
+    # Exact case-insensitive slash-normalized selection with missing entry warning
+    with pytest.warns(UserWarning, match="missing/ghost.ini"):
+        extracted = big.unpack(
+            archive_path,
+            out_dir,
+            filter_pattern=["DATA/WEAPON.INI", "missing/ghost.ini"],
+            safe_mode=True,
+        )
+    assert [e.name for e in extracted] == ["data\\weapon.ini"]
+    assert (out_dir / "data" / "weapon.ini").is_file()
+    assert not (out_dir / "readme.txt").exists()
+
+    # find_overwrites with sequence filter_pattern on path and open BigArchive
+    with pytest.warns(UserWarning, match="does/not/exist.txt"):
+        ow = big.find_overwrites(
+            archive_path,
+            out_dir,
+            filter_pattern=["data\\weapon.ini", "does/not/exist.txt"],
+        )
+    assert [c.name for c in ow] == ["data\\weapon.ini"]
+    assert big.find_overwrites(archive_path, out_dir, filter_pattern=[]) == []
+
+    # Direct BigArchive exact sequence validation errors
+    with big.BigArchive(archive_path) as arc:
+        assert [e.name for e in arc.get_entries(["README.TXT"])] == ["readme.txt"]
+        assert arc.get_entries(None) == arc.get_entries()
+        with pytest.raises(TypeError, match="str instances"):
+            arc.get_entries([123])  # type: ignore[list-item]
+        with pytest.raises(TypeError, match="filter_pattern"):
+            arc.get_entries(42)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="filter_pattern"):
+            arc.get_entries(b"")  # type: ignore[arg-type]
+
+    # High-level sequence filter_pattern rejects bytes and non-str elements with TypeError
+    with pytest.raises(TypeError, match="filter_pattern"):
+        big.unpack(archive_path, out_dir, filter_pattern=b"")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="str instances"):
+        big.unpack(archive_path, out_dir, filter_pattern=[123])  # type: ignore[list-item]
+
+
+def test_stream_entry_zero_byte_and_memoryview_release(tmp_path: Path) -> None:
+    """Verify stream_entry handles 0-byte entries safely and releases yielded memoryviews after callback return."""
+    archive_path = tmp_path / "stream_safety.big"
+    archive_path.write_bytes(
+        big.pack_to_memory({"empty.bin": b"", "data.bin": b"PAYLOAD"})
+    )
+
+    with big.BigArchive(archive_path) as arc:
+        empty_chunks: list[bytes] = []
+
+        def on_empty(mv: memoryview) -> bool:
+            empty_chunks.append(mv.tobytes())
+            return True
+
+        arc.stream_entry("empty.bin", on_empty)
+        assert empty_chunks == [b""]
+
+        retained: list[memoryview] = []
+
+        def retain_mv(mv: memoryview) -> bool:
+            retained.append(mv)
+            assert mv.tobytes() == b"PAYLOAD"
+            return True
+
+        arc.stream_entry("data.bin", retain_mv)
+        assert len(retained) == 1
+        with pytest.raises(ValueError, match="released"):
+            retained[0].tobytes()
+
+
+def test_pack_from_sources_binding_and_validation(tmp_path: Path) -> None:
+    """Verify BigPacker.pack_from_sources streams archive slices + zero-copy buffers and validates inputs."""
+    src_arc_path = tmp_path / "source.big"
+    src_arc_path.write_bytes(
+        big.pack_to_memory(
+            {
+                "art/hero.dds": b"DDS_PAYLOAD",
+                "data/weapon.ini": b"Damage=50",
+            }
+        )
+    )
+    out_path = tmp_path / "repacked_sources.big"
+
+    with big.BigArchive(src_arc_path) as src_arc:
+        hero = src_arc.resolve("art/hero.dds")
+        reported: list[str] = []
+        big.BigPacker.pack_from_sources(
+            [
+                ("art/hero.dds", src_arc_path, hero.offset, hero.size),
+                ("data/weapon.ini", bytearray(b"Damage=99")),
+                ("notes.txt", memoryview(b"Added")),
+            ],
+            out_path,
+            progress_callback=record_progress(reported),
+        )
+
+    assert reported == ["art\\hero.dds", "data\\weapon.ini", "notes.txt"]
+    with big.BigArchive(out_path) as repacked:
+        assert repacked.read_entry("art/hero.dds") == b"DDS_PAYLOAD"
+        assert repacked.read_entry("data/weapon.ini") == b"Damage=99"
+        assert repacked.read_entry("notes.txt") == b"Added"
+
+    # Self-overwrite and malformed descriptor validation
+    with big.BigArchive(src_arc_path) as src_arc:
+        hero = src_arc.resolve("art/hero.dds")
+        with pytest.raises(ValueError, match="cannot overwrite an input archive"):
+            big.BigPacker.pack_from_sources(
+                [("art/hero.dds", src_arc_path, hero.offset, hero.size)],
+                src_arc_path,
+            )
+        with pytest.raises(big.BigCancelledError, match="cancelled"):
+            big.BigPacker.pack_from_sources(
+                [("art/hero.dds", src_arc_path, hero.offset, hero.size)],
+                tmp_path / "cancelled_sources.big",
+                progress_callback=lambda _: False,
+            )
+
+    with pytest.raises(TypeError, match="sequence of source descriptor"):
+        big.BigPacker.pack_from_sources("", out_path)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="2-tuple"):
+        big.BigPacker.pack_from_sources(["not_a_tuple"], out_path)  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="length 2"):
+        big.BigPacker.pack_from_sources([("only_one",)], out_path)  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="32-bit unsigned"):
+        big.BigPacker.pack_from_sources(
+            [("bad.bin", src_arc_path, -1, 4)],
+            out_path,
+        )

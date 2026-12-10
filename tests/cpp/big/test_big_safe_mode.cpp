@@ -169,7 +169,7 @@ TEST_CASE("BigArchive Transactional Safe Mode Extraction", "[big_unpack][safe_mo
             return ++calls < 2;
             };
 
-        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, cancel_on_second, "", true, true), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, cancel_on_second, "", true, true), BigCancelledError);
         REQUIRE(read_file_str(env.out_dir / "a_first.txt") == "ORIGINAL_FIRST");
         REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "b_second.txt"));
         REQUIRE(count_staging_dirs(env.out_dir) == 0);
@@ -177,7 +177,7 @@ TEST_CASE("BigArchive Transactional Safe Mode Extraction", "[big_unpack][safe_mo
         // Case 2: Newly created nested output_dir is removed completely on cancellation
         std::filesystem::path nested_out = env.root_dir / "brand_new_parent" / "brand_new_out";
         calls = 0;
-        REQUIRE_THROWS_AS(archive.extract_all(nested_out, cancel_on_second, "", true, true), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.extract_all(nested_out, cancel_on_second, "", true, true), BigCancelledError);
         REQUIRE_FALSE(std::filesystem::exists(nested_out));
         REQUIRE_FALSE(std::filesystem::exists(env.root_dir / "brand_new_parent"));
     }

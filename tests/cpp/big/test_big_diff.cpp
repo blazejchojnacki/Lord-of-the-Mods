@@ -9,8 +9,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_utils.hpp"
+
 #include <big/big_archive.hpp>
 #include <big/big_diff.hpp>
+#include <big/big_overlay.hpp>
 #include <big/big_packer.hpp>
 #include <big/exceptions.hpp>
 #include <core/endian.hpp>
@@ -130,7 +133,18 @@ TEST_CASE("BigDiff Comparison Scenarios", "[big_diff][compare]") {
 
         REQUIRE(res.modified.size() == 2);
         REQUIRE(res.modified[0].target_entry.name == "d_mod_size.txt");
+        REQUIRE(res.modified[0].base_entry.size == 5);
+        REQUIRE(res.modified[0].target_entry.size == 11);
+        REQUIRE(res.modified[0].size_delta == 6);
         REQUIRE(res.modified[1].target_entry.name == "e_mod_bytes.txt");
+        REQUIRE(res.modified[1].size_delta == 0);
+        REQUIRE(res.modified[0] == res.modified[0]);
+        REQUIRE_FALSE(res.modified[0] == res.modified[1]);
+        REQUIRE((res.modified[0] < res.modified[1] || res.modified[1] < res.modified[0]));
+        REQUIRE(
+            std::hash<BigDiffModifiedEntry>{}(res.modified[0]) ==
+            std::hash<BigDiffModifiedEntry>{}(res.modified[0])
+        );
 
         REQUIRE(res.unchanged.size() == 1);
         REQUIRE(res.unchanged[0].name == "c_same.txt");
@@ -208,10 +222,10 @@ TEST_CASE("BigDiff Comparison Scenarios", "[big_diff][compare]") {
         BigArchive base_arc(env.base_file);
         BigArchive target_arc(env.target_file);
 
-        std::FILE* locked_target = _fsopen(env.target_file.string().c_str(), "rb", 0x10);
-        if (locked_target) {
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_target(env.target_file);
+            REQUIRE(locked_target.is_locked());
             REQUIRE_THROWS_AS(BigDiff::compare(base_arc, target_arc), BigArchiveError);
-            std::fclose(locked_target);
         }
     }
 
@@ -306,7 +320,11 @@ TEST_CASE("BigDiff Delta Patch Generation", "[big_diff][patch]") {
             };
         REQUIRE_THROWS_AS(
             BigDiff::create_patch(env.base_file, env.target_file, env.patch_file, "", cancel_cb),
-            BigArchiveError
+            BigCancelledError
+        );
+        REQUIRE_THROWS_AS(
+            BigDiff::create_patch_to_memory(env.base_file, env.target_file, "", cancel_cb),
+            BigCancelledError
         );
     }
 
@@ -344,13 +362,13 @@ TEST_CASE("BigDiff Delta Patch Generation", "[big_diff][patch]") {
             std::ofstream pre(env.patch_file, std::ios::binary);
             pre << "locked";
         }
-        std::FILE* locked_out = _fsopen(env.patch_file.string().c_str(), "rb", 0x10);
-        if (locked_out) {
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_out(env.patch_file);
+            REQUIRE(locked_out.is_locked());
             REQUIRE_THROWS_AS(
                 BigDiff::create_patch(base_arc, target_arc, env.patch_file),
                 BigArchiveError
             );
-            std::fclose(locked_out);
         }
         REQUIRE(std::filesystem::exists(env.patch_file));
 
@@ -395,5 +413,192 @@ TEST_CASE("BigDiff Delta Patch Generation", "[big_diff][patch]") {
             BigDiff::create_patch_to_memory(base_arc, target_arc, failing_allocator),
             std::bad_alloc
         );
+    }
+}
+
+TEST_CASE("BigDiff Overlay Combinations, Exact Filters, Progress, and Size Deltas", "[big_diff][overlay][progress][exact]") {
+    ScopedDiffEnv env;
+
+    const auto base_a = env.root_dir / "01_base_a.big";
+    const auto base_b = env.root_dir / "02_base_b.big";
+    const auto target_a = env.root_dir / "01_target_a.big";
+    const auto target_b = env.root_dir / "02_target_b.big";
+
+    env.write_archive(base_a, {
+        { "a_removed.txt", "gone" },
+        { "c_same.txt", "same" },
+        { "d_shrink.txt", "long_original" },
+        { "e_empty.txt", "" },
+        { "f_bytes.txt", "AAAA" }
+        });
+    env.write_archive(base_b, {
+        { "d_shrink.txt", "longer_override" }
+        });
+    env.write_archive(target_a, {
+        { "b_added.txt", "new_entry" },
+        { "c_same.txt", "same" },
+        { "d_shrink.txt", "tiny" },
+        { "e_empty.txt", "" },
+        { "f_bytes.txt", "BBBB" }
+        });
+    env.write_archive(target_b, {
+        { "z_added.txt", "mod_tail" }
+        });
+
+    auto base_overlay = BigOverlay::from_archives({ base_a, base_b });
+    auto target_overlay = BigOverlay::from_archives({ target_a, target_b });
+    BigArchive base_arc(base_a);
+    BigArchive target_arc(target_a);
+
+    SECTION("Positive scenario: compare, create_patch, and create_patch_to_memory across overlay and mixed combinations") {
+        // BigOverlay vs BigOverlay with progress callback
+        std::vector<std::string> progress_names;
+        const auto ov_res = BigDiff::compare(base_overlay, target_overlay, "", [&](const ProgressReport& r) -> bool {
+            progress_names.push_back(r.entry_name);
+            return true;
+            });
+        REQUIRE(ov_res.has_differences());
+        REQUIRE(ov_res.added.size() == 2);
+        REQUIRE(ov_res.removed.size() == 1);
+        REQUIRE(ov_res.unchanged.size() == 2);
+        REQUIRE(ov_res.modified.size() == 2);
+        REQUIRE(ov_res.modified[0].target_entry.name == "d_shrink.txt");
+        REQUIRE(ov_res.modified[0].base_entry.size == 15);
+        REQUIRE(ov_res.modified[0].target_entry.size == 4);
+        REQUIRE(ov_res.modified[0].size_delta == -11);
+        REQUIRE(ov_res.modified[1].target_entry.name == "f_bytes.txt");
+        REQUIRE(ov_res.modified[1].size_delta == 0);
+        REQUIRE(progress_names.size() == 7);
+
+        // Mixed BigArchive vs BigOverlay and BigOverlay vs BigArchive
+        const auto arc_vs_ov = BigDiff::compare(base_arc, target_overlay);
+        REQUIRE(arc_vs_ov.added.size() == 2);
+        const auto ov_vs_arc = BigDiff::compare(base_overlay, target_arc);
+        REQUIRE(ov_vs_arc.added.size() == 1);
+
+        // Patch to memory & disk across all 3 overlay combinations
+        const auto patch_ov_ov_mem = BigDiff::create_patch_to_memory(base_overlay, target_overlay);
+        const auto patch_ov_ov_disk = env.root_dir / "patch_ov_ov.big";
+        BigDiff::create_patch(base_overlay, target_overlay, patch_ov_ov_disk);
+        {
+            std::ifstream in(patch_ov_ov_disk, std::ios::binary);
+            std::vector<uint8_t> disk_bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            REQUIRE(disk_bytes == patch_ov_ov_mem);
+        }
+
+        const auto patch_arc_ov_mem = BigDiff::create_patch_to_memory(base_arc, target_overlay);
+        const auto patch_arc_ov_disk = env.root_dir / "patch_arc_ov.big";
+        BigDiff::create_patch(base_arc, target_overlay, patch_arc_ov_disk);
+        REQUIRE(std::filesystem::file_size(patch_arc_ov_disk) == patch_arc_ov_mem.size());
+
+        const auto patch_ov_arc_mem = BigDiff::create_patch_to_memory(base_overlay, target_arc);
+        const auto patch_ov_arc_disk = env.root_dir / "patch_ov_arc.big";
+        BigDiff::create_patch(base_overlay, target_arc, patch_ov_arc_disk);
+        REQUIRE(std::filesystem::file_size(patch_ov_arc_disk) == patch_ov_arc_mem.size());
+
+        // Self-overwrite rejection checks all mounted archives in both overlays
+        REQUIRE_THROWS_AS(BigDiff::create_patch(base_overlay, target_overlay, base_b), std::invalid_argument);
+        REQUIRE_THROWS_AS(BigDiff::create_patch(base_overlay, target_overlay, target_b), std::invalid_argument);
+    }
+
+    SECTION("Positive scenario: compare_exact, create_patch_exact, and create_patch_to_memory_exact across all pairs") {
+        std::vector<std::string> exact = { "D_SHRINK.TXT", "Z_ADDED.TXT" };
+
+        const auto r1 = BigDiff::compare_exact(base_arc, target_arc, exact);
+        REQUIRE(r1.modified.size() == 1);
+        const auto r2 = BigDiff::compare_exact(base_overlay, target_overlay, exact);
+        REQUIRE(r2.added.size() == 1);
+        REQUIRE(r2.modified.size() == 1);
+        const auto r3 = BigDiff::compare_exact(base_arc, target_overlay, exact);
+        REQUIRE(r3.added.size() == 1);
+        const auto r4 = BigDiff::compare_exact(base_overlay, target_arc, exact);
+        REQUIRE(r4.modified.size() == 1);
+
+        auto run_mem_exact = [&](auto&& fn) {
+            std::vector<uint8_t> out;
+            fn([&out](std::size_t sz) {
+                out.resize(sz);
+                return out.data();
+                });
+            REQUIRE_FALSE(out.empty());
+            };
+        run_mem_exact([&](const BufferAllocator& alloc) {
+            BigDiff::create_patch_to_memory_exact(base_arc, target_arc, alloc, exact);
+            });
+        run_mem_exact([&](const BufferAllocator& alloc) {
+            BigDiff::create_patch_to_memory_exact(base_overlay, target_overlay, alloc, exact);
+            });
+        run_mem_exact([&](const BufferAllocator& alloc) {
+            BigDiff::create_patch_to_memory_exact(base_arc, target_overlay, alloc, exact);
+            });
+        run_mem_exact([&](const BufferAllocator& alloc) {
+            BigDiff::create_patch_to_memory_exact(base_overlay, target_arc, alloc, exact);
+            });
+
+        BigDiff::create_patch_exact(base_arc, target_arc, env.root_dir / "ex1.big", exact);
+        BigDiff::create_patch_exact(base_overlay, target_overlay, env.root_dir / "ex2.big", exact);
+        BigDiff::create_patch_exact(base_arc, target_overlay, env.root_dir / "ex3.big", exact);
+        BigDiff::create_patch_exact(base_overlay, target_arc, env.root_dir / "ex4.big", exact);
+        REQUIRE(BigArchive(env.root_dir / "ex2.big").get_entries().size() == 2);
+    }
+
+    SECTION("Negative scenarios: Cancellation in compare and create_patch_to_memory, plus overlay Zip-Bomb") {
+        auto cancel_cb = [](const ProgressReport&) -> bool { return false; };
+        REQUIRE_THROWS_AS(BigDiff::compare(base_overlay, target_overlay, "", cancel_cb), BigCancelledError);
+        REQUIRE_THROWS_AS(BigDiff::compare(base_arc, target_arc, "f_bytes.txt", cancel_cb), BigCancelledError);
+        REQUIRE_THROWS_AS(BigDiff::create_patch_to_memory(base_arc, target_arc, "", cancel_cb), BigCancelledError);
+
+        // Zip-Bomb inside overlay
+        const auto bomb_path = env.root_dir / "ov_bomb.big";
+        {
+            std::ofstream out(bomb_path, std::ios::binary);
+            out.write("BIG4", 4);
+            constexpr uint32_t file_count = 30;
+            constexpr uint32_t payload_size = 1024;
+            uint32_t header_size = 16 + file_count * 15;
+            uint32_t total_size = header_size + payload_size;
+            uint32_t le_total = lotm::core::to_little_endian(total_size);
+            uint32_t be_count = lotm::core::to_big_endian(file_count);
+            uint32_t be_header = lotm::core::to_big_endian(header_size);
+            out.write(reinterpret_cast<const char*>(&le_total), 4);
+            out.write(reinterpret_cast<const char*>(&be_count), 4);
+            out.write(reinterpret_cast<const char*>(&be_header), 4);
+            uint32_t be_offset = lotm::core::to_big_endian(header_size);
+            uint32_t be_size = lotm::core::to_big_endian(payload_size);
+            for (uint32_t i = 0; i < file_count; ++i) {
+                out.write(reinterpret_cast<const char*>(&be_offset), 4);
+                out.write(reinterpret_cast<const char*>(&be_size), 4);
+                char name[7];
+                std::snprintf(name, sizeof(name), "f%02u.in", i);
+                out.write(name, 7);
+            }
+            std::vector<char> payload(payload_size, 'Z');
+            out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        }
+        auto bomb_overlay = BigOverlay::from_archives({ bomb_path });
+        REQUIRE_THROWS_AS(BigDiff::compare(bomb_overlay, target_overlay), BigSecurityError);
+
+        // Out-of-bounds added entry in target archive must throw BigFormatError before invoking BufferAllocator
+        const auto oob_target = env.root_dir / "oob_added.big";
+        env.write_archive(oob_target, { { "added_oob.txt", "12345678" } });
+        {
+            std::fstream patch_hdr(oob_target, std::ios::in | std::ios::out | std::ios::binary);
+            patch_hdr.seekp(16, std::ios::beg);
+            uint32_t bad_offset = lotm::core::to_big_endian(999999u);
+            patch_hdr.write(reinterpret_cast<const char*>(&bad_offset), 4);
+        }
+        bool allocator_invoked = false;
+        REQUIRE_THROWS_AS(
+            BigDiff::create_patch_to_memory(
+                base_a,
+                oob_target,
+                [&allocator_invoked](std::size_t) -> uint8_t* {
+                    allocator_invoked = true;
+                    return nullptr;
+                }
+            ),
+            BigFormatError
+        );
+        REQUIRE_FALSE(allocator_invoked);
     }
 }

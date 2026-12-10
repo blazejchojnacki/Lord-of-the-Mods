@@ -17,9 +17,8 @@
 #include <string>
 #include <string_view>
 
-#ifdef _WIN32
+// Windows specific. Change for POSIX
 #include <share.h>
-#endif
 
 namespace lotm::ini::testing {
 
@@ -63,14 +62,14 @@ namespace lotm::ini::testing {
         std::filesystem::path root_;
     };
 
-#ifdef _WIN32
     /**
-     * @brief RAII exclusive file lock using Windows _fsopen(_SH_DENYRW) to force deterministic I/O read failures.
+     * @brief RAII exclusive file lock using Windows _wfsopen(_SH_DENYRW) to force deterministic I/O read failures.
      */
     class ScopedExclusiveFileLock {
     public:
         explicit ScopedExclusiveFileLock(const std::filesystem::path& path)
-            : handle_(_fsopen(path.string().c_str(), "rb", _SH_DENYRW)) {
+            // Windows specific. Change for POSIX
+            : handle_(_wfsopen(path.c_str(), L"rb", _SH_DENYRW)) {
         }
 
         ~ScopedExclusiveFileLock() {
@@ -87,6 +86,5 @@ namespace lotm::ini::testing {
     private:
         std::FILE* handle_{ nullptr };
     };
-#endif
 
 } // namespace lotm::ini::testing

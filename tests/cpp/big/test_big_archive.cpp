@@ -539,7 +539,7 @@ TEST_CASE("BigArchive Progress Callback Integration", "[big_unpack][callback]") 
             return false;
             };
 
-        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.extract_all(env.out_dir, cancel_cb), BigCancelledError);
         REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "fileA.txt"));
         REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "fileB.txt"));
 
@@ -547,7 +547,7 @@ TEST_CASE("BigArchive Progress Callback Integration", "[big_unpack][callback]") 
         std::filesystem::remove(env.test_file);
         env.write_big_file("BIG4", { { "empty.txt", "" } });
         BigArchive empty_arc(env.test_file);
-        REQUIRE_THROWS_AS(empty_arc.extract_all(env.out_dir, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(empty_arc.extract_all(env.out_dir, cancel_cb), BigCancelledError);
         REQUIRE_FALSE(std::filesystem::exists(env.out_dir / "empty.txt"));
     }
 }
@@ -701,8 +701,13 @@ TEST_CASE("BigArchive In-Memory Single-File Extraction and Lifecycle", "[big_unp
 
         BigArchive archive(env.test_file);
         // Different length mismatch and identical length mismatch
-        REQUIRE_THROWS_AS(archive.read_entry("missing.txt"), BigArchiveError);
-        REQUIRE_THROWS_AS(archive.read_entry("fileB.txt"), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.read_entry("missing.txt"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(archive.read_entry("fileB.txt"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(archive.resolve("missing.txt"), BigEntryNotFoundError);
+        REQUIRE_THROWS_AS(
+            archive.stream_entry("missing.txt", [](std::span<const uint8_t>) { return true; }),
+            BigEntryNotFoundError
+        );
     }
 
     SECTION("Positive scenario: Stream entry reads payload safely without massive allocation") {
@@ -742,11 +747,11 @@ TEST_CASE("BigArchive In-Memory Single-File Extraction and Lifecycle", "[big_unp
         BigArchive archive(env.test_file);
         const auto entry = archive.get_entries().front();
 
-        // Exclusive lock (_SH_DENYRW = 0x10) allows file_size() metadata check but blocks ifstream::open()
-        std::FILE* locked_file = _fsopen(env.test_file.string().c_str(), "rb", 0x10);
-        if (locked_file) {
+        // Exclusive lock (_SH_DENYRW) allows file_size() metadata check but blocks ifstream::open()
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_file(env.test_file);
+            REQUIRE(locked_file.is_locked());
             REQUIRE_THROWS_AS(archive.read_entry(entry), BigArchiveError);
-            std::fclose(locked_file);
         }
 
         // Removing the file triggers the file_size(ec) error branch
@@ -841,8 +846,117 @@ TEST_CASE("BigArchive O(1) resolve metadata lookup", "[big_unpack][resolve]") {
     REQUIRE(resolved.size == 9);
     REQUIRE(resolved.name == std::string("data") + static_cast<char>(std::filesystem::path::preferred_separator) + "ini" + static_cast<char>(std::filesystem::path::preferred_separator) + "weapon.ini");
 
-    REQUIRE_THROWS_AS(archive.resolve("data/ini/missing.ini"), BigArchiveError);
+    REQUIRE_THROWS_AS(archive.resolve("data/ini/missing.ini"), BigEntryNotFoundError);
 
     archive.close();
     REQUIRE_THROWS_AS(archive.resolve("data/ini/weapon.ini"), BigArchiveError);
+}
+
+TEST_CASE("BigArchive Bounded Prefix Reads and Exact Entry Filters", "[big_unpack][bounded][exact]") {
+    ScopedTempEnv env;
+
+    env.write_big_file("BIG4", {
+        { "data\\ini\\weapon.ini", "Damage=50;Extra" },
+        { "data\\ini\\armor.ini", "Armor=25" },
+        { "readme.txt", "HelloWorld" },
+        { "empty.txt", "" }
+        });
+
+    BigArchive archive(env.test_file);
+
+    SECTION("Positive scenario: read_entry supports max_bytes prefix, oversized limit, and zero bytes") {
+        const auto prefix = archive.read_entry("DATA/INI/WEAPON.INI", 6);
+        REQUIRE(std::string(prefix.begin(), prefix.end()) == "Damage");
+
+        const auto full = archive.read_entry("readme.txt", 1024);
+        REQUIRE(std::string(full.begin(), full.end()) == "HelloWorld");
+
+        const auto zero = archive.read_entry("readme.txt", 0);
+        REQUIRE(zero.empty());
+
+        const auto& weapon_meta = archive.resolve("data/ini/weapon.ini");
+        const auto meta_prefix = archive.read_entry(weapon_meta, 9);
+        REQUIRE(std::string(meta_prefix.begin(), meta_prefix.end()) == "Damage=50");
+
+        const auto empty_zero = archive.read_entry("empty.txt", 0);
+        REQUIRE(empty_zero.empty());
+    }
+
+    SECTION("Negative scenario: Bounded reads still enforce payload bounds and bad_alloc") {
+        BigEntry oob{ 999999u, 10u, "oob.bin" };
+        REQUIRE_THROWS_AS(archive.read_entry(oob, 0), BigFormatError);
+        REQUIRE_THROWS_AS(archive.read_entry(oob, 4), BigFormatError);
+
+        const auto& weapon_meta = archive.resolve("data/ini/weapon.ini");
+        REQUIRE_THROWS_AS(
+            archive.read_entry_into(weapon_meta, [](std::size_t) -> uint8_t* { return nullptr; }, 4),
+            std::bad_alloc
+        );
+    }
+
+    SECTION("Positive and negative scenarios: Exact-entry filter overloads across get_entries, find_overwrites, extract_entries, and quota") {
+        std::vector<std::string> empty_list;
+        REQUIRE(archive.get_entries_exact(empty_list).empty());
+        REQUIRE(archive.find_overwrites_exact(env.out_dir, empty_list).empty());
+
+        std::vector<std::string> wanted = { "DATA/INI/WEAPON.INI", "README.TXT", "nonexistent.ini" };
+        const auto matched = archive.get_entries_exact(wanted);
+        REQUIRE(matched.size() == 2);
+
+        std::filesystem::create_directories(env.out_dir / "data" / "ini");
+        std::ofstream(env.out_dir / "data" / "ini" / "weapon.ini", std::ios::binary) << "Old";
+        std::ofstream(env.out_dir / "readme.txt", std::ios::binary) << "OldReadme";
+        std::ofstream(env.out_dir / "data" / "ini" / "armor.ini", std::ios::binary) << "OldArmor";
+
+        const auto overwrites = archive.find_overwrites_exact(env.out_dir, wanted);
+        REQUIRE(overwrites.size() == 2);
+
+        archive.extract_entries(env.out_dir, wanted, {}, true, true);
+        std::ifstream in_wpn(env.out_dir / "data" / "ini" / "weapon.ini", std::ios::binary);
+        std::string wpn_str((std::istreambuf_iterator<char>(in_wpn)), std::istreambuf_iterator<char>());
+        REQUIRE(wpn_str == "Damage=50;Extra");
+        std::ifstream in_arm(env.out_dir / "data" / "ini" / "armor.ini", std::ios::binary);
+        std::string arm_str((std::istreambuf_iterator<char>(in_arm)), std::istreambuf_iterator<char>());
+        REQUIRE(arm_str == "OldArmor");
+
+        REQUIRE_NOTHROW(archive.validate_extraction_quota_exact(wanted));
+
+        archive.close();
+        REQUIRE_THROWS_AS(archive.get_entries_exact(wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.find_overwrites_exact(env.out_dir, wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.extract_entries(env.out_dir, wanted), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.validate_extraction_quota_exact(wanted), BigArchiveError);
+    }
+
+    SECTION("Negative scenario: validate_extraction_quota_exact enforces Zip-Bomb threshold") {
+        std::ofstream out(env.test_file, std::ios::binary);
+        out.write("BIG4", 4);
+        constexpr uint32_t file_count = 30;
+        constexpr uint32_t payload_size = 1024;
+        uint32_t header_size = 16 + file_count * 15;
+        uint32_t total_size = header_size + payload_size;
+        uint32_t le_total = lotm::core::to_little_endian(total_size);
+        uint32_t be_count = lotm::core::to_big_endian(file_count);
+        uint32_t be_header = lotm::core::to_big_endian(header_size);
+        out.write(reinterpret_cast<const char*>(&le_total), 4);
+        out.write(reinterpret_cast<const char*>(&be_count), 4);
+        out.write(reinterpret_cast<const char*>(&be_header), 4);
+        uint32_t be_offset = lotm::core::to_big_endian(header_size);
+        uint32_t be_size = lotm::core::to_big_endian(payload_size);
+        std::vector<std::string> all_names;
+        for (uint32_t i = 0; i < file_count; ++i) {
+            out.write(reinterpret_cast<const char*>(&be_offset), 4);
+            out.write(reinterpret_cast<const char*>(&be_size), 4);
+            char name[7];
+            std::snprintf(name, sizeof(name), "f%02u.in", i);
+            out.write(name, 7);
+            all_names.emplace_back(name);
+        }
+        std::vector<char> payload(payload_size, 'Z');
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        out.close();
+
+        BigArchive bomb(env.test_file);
+        REQUIRE_THROWS_AS(bomb.validate_extraction_quota_exact(all_names), BigSecurityError);
+    }
 }
