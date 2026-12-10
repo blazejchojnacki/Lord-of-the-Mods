@@ -11,6 +11,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
 #include <nanobind/stl/filesystem.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/function.h>
@@ -29,6 +30,8 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -66,6 +69,56 @@ namespace lotm::python {
             }
         };
 
+        struct ParsedFilter {
+            std::string glob_pattern;
+            std::vector<std::string> exact_entries;
+            bool is_exact{ false };
+        };
+
+        ParsedFilter parse_filter_pattern(const nb::object& filter_obj) {
+            ParsedFilter parsed;
+            if (filter_obj.is_none()) {
+                return parsed;
+            }
+            if (nb::isinstance<nb::str>(filter_obj)) {
+                parsed.glob_pattern = nb::cast<std::string>(filter_obj);
+                return parsed;
+            }
+            if (nb::isinstance<nb::sequence>(filter_obj)) {
+                parsed.is_exact = true;
+                nb::sequence seq = nb::borrow<nb::sequence>(filter_obj);
+                parsed.exact_entries.reserve(nb::len(seq));
+                for (nb::handle item : seq) {
+                    if (!nb::isinstance<nb::str>(item)) {
+                        throw nb::type_error("filter_pattern sequence elements must be str instances.");
+                    }
+                    parsed.exact_entries.push_back(nb::cast<std::string>(item));
+                }
+                return parsed;
+            }
+            throw nb::type_error("filter_pattern must be str, Sequence[str], or None.");
+        }
+
+        std::optional<std::size_t> parse_max_bytes(std::optional<Py_ssize_t> max_bytes) {
+            if (!max_bytes.has_value()) {
+                return std::nullopt;
+            }
+            if (*max_bytes < 0) {
+                throw nb::value_error("max_bytes must be non-negative.");
+            }
+            return static_cast<std::size_t>(*max_bytes);
+        }
+
+        void warn_zero_max_bytes() {
+            if (PyErr_WarnEx(
+                PyExc_UserWarning,
+                "read_entry() called with max_bytes=0 returns b'' and cannot be distinguished from an empty entry.",
+                1
+            ) < 0) {
+                throw nb::python_error();
+            }
+        }
+
         // Wraps a Python callable by reference to avoid Py_DECREF while the GIL is released
         lotm::big::ProgressCallback make_safe_progress_cb(const nb::object& cb) {
             if (cb.is_none()) {
@@ -98,21 +151,60 @@ namespace lotm::python {
                 };
         }
 
-        // Allocates a Python bytes object and populates it via a GIL-released stream_entry call
-        template <typename SourceT, typename KeyT>
-        nb::bytes read_entry_to_py_bytes(const SourceT& source, const KeyT& key, std::size_t entry_size) {
-            PythonBytesAllocator allocator;
-            uint8_t* buffer = allocator.allocate(entry_size);
-            std::size_t write_pos = 0;
-            {
+        template <typename BaseT, typename TargetT>
+        void bind_diff_pair(nb::class_<lotm::big::BigDiff>& cls) {
+            cls.def_static("compare", [](const BaseT& base, const TargetT& target, const nb::object& filter_pattern, nb::object cb) {
+                const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+                auto safe_cb = make_safe_progress_cb(cb);
                 nb::gil_scoped_release release;
-                source.stream_entry(key, [&](std::span<const uint8_t> chunk) {
-                    std::memcpy(buffer + write_pos, chunk.data(), chunk.size());
-                    write_pos += chunk.size();
-                    return true;
-                    });
-            }
-            return allocator.steal();
+                if (filter.is_exact) {
+                    return lotm::big::BigDiff::compare_exact(base, target, filter.exact_entries, safe_cb);
+                }
+                return lotm::big::BigDiff::compare(base, target, filter.glob_pattern, safe_cb);
+                },
+                nb::arg("base"), nb::arg("target"), nb::arg("filter_pattern") = "", nb::arg("progress_callback") = nb::none(),
+                "Compares two open archive or overlay handles")
+                .def_static("create_patch_to_memory", [](const BaseT& base, const TargetT& target, const nb::object& filter_pattern, nb::object cb) {
+                const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+                auto safe_cb = make_safe_progress_cb(cb);
+
+                PythonBytesAllocator allocator;
+                {
+                    nb::gil_scoped_release release;
+                    if (filter.is_exact) {
+                        lotm::big::BigDiff::create_patch_to_memory_exact(
+                            base, target,
+                            [&](std::size_t s) { return allocator.allocate(s); },
+                            filter.exact_entries, safe_cb
+                        );
+                    }
+                    else {
+                        lotm::big::BigDiff::create_patch_to_memory(
+                            base, target,
+                            [&](std::size_t s) { return allocator.allocate(s); },
+                            filter.glob_pattern, safe_cb
+                        );
+                    }
+                }
+                return allocator.steal();
+                    },
+                    nb::arg("base"), nb::arg("target"), nb::arg("filter_pattern") = "", nb::arg("progress_callback") = nb::none(),
+                    "Packs only added and modified entries between two open archive or overlay handles into memory")
+                .def_static("create_patch", [](const BaseT& base, const TargetT& target, const std::filesystem::path& output_file, const nb::object& filter_pattern, nb::object cb) {
+                const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+                auto safe_cb = make_safe_progress_cb(cb);
+
+                // Release GIL for the duration of the C++ diff and disk I/O
+                nb::gil_scoped_release release;
+                if (filter.is_exact) {
+                    lotm::big::BigDiff::create_patch_exact(base, target, output_file, filter.exact_entries, safe_cb);
+                }
+                else {
+                    lotm::big::BigDiff::create_patch(base, target, output_file, filter.glob_pattern, safe_cb);
+                }
+                    },
+                    nb::arg("base"), nb::arg("target"), nb::arg("output_file"), nb::arg("filter_pattern") = "", nb::arg("progress_callback") = nb::none(),
+                    "Packs only added and modified entries between two open archive or overlay handles into a patch file");
         }
     } // namespace
 
@@ -120,9 +212,15 @@ namespace lotm::python {
         auto sub = m.def_submodule("big", "BIG archive handling");
 
         // Register custom exceptions
-        nb::exception<lotm::big::BigArchiveError> exc_archive(sub, "BigArchiveError");
+        nb::exception<lotm::big::BigArchiveError> exc_archive(sub, "BigArchiveError", PyExc_RuntimeError);
         nb::exception<lotm::big::BigFormatError>(sub, "BigFormatError", exc_archive);
         nb::exception<lotm::big::BigSecurityError>(sub, "BigSecurityError", exc_archive);
+        nb::exception<lotm::big::BigEntryNotFoundError>(
+            sub,
+            "BigEntryNotFoundError",
+            nb::make_tuple(exc_archive, nb::handle(PyExc_KeyError))
+        );
+        nb::exception<lotm::big::BigCancelledError>(sub, "BigCancelledError", exc_archive);
 
         nb::register_exception_translator(
             [](const std::exception_ptr& p, void* payload) {
@@ -204,31 +302,69 @@ namespace lotm::python {
                 nb::arg("exc_val") = nb::none(),
                 nb::arg("exc_tb") = nb::none(),
                 "Exits the runtime context and closes the archive")
-            .def("get_entries", &lotm::big::BigArchive::get_entries,
+            .def("get_entries", [](const lotm::big::BigArchive& self, const nb::object& filter_pattern) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+            nb::gil_scoped_release release;
+            if (filter.is_exact) {
+                return self.get_entries_exact(filter.exact_entries);
+            }
+            return self.get_entries(filter.glob_pattern);
+                },
                 nb::arg("filter_pattern") = "",
                 "Returns list of indexed file entries")
-            .def("find_overwrites", &lotm::big::BigArchive::find_overwrites,
+            .def("find_overwrites", [](const lotm::big::BigArchive& self, const std::filesystem::path& output_dir, const nb::object& filter_pattern) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+            nb::gil_scoped_release release;
+            if (filter.is_exact) {
+                return self.find_overwrites_exact(output_dir, filter.exact_entries);
+            }
+            return self.find_overwrites(output_dir, filter.glob_pattern);
+                },
                 nb::arg("output_dir"), nb::arg("filter_pattern") = "",
-                nb::call_guard<nb::gil_scoped_release>(),
                 "Scans output_dir for existing files or directories that would be overwritten by extraction")
             .def("resolve", &lotm::big::BigArchive::resolve,
                 nb::arg("entry_name"),
                 nb::call_guard<nb::gil_scoped_release>(),
                 "Resolves the BigEntry metadata record for a specific internal path")
-            .def("read_entry", [](const lotm::big::BigArchive& self, std::string_view entry_name) {
-            if (self.is_closed()) {
-                throw lotm::big::BigArchiveError("Cannot read from a closed archive.");
+            .def("read_entry", [](const lotm::big::BigArchive& self, std::string_view entry_name, std::optional<Py_ssize_t> max_bytes) {
+            const auto limit = parse_max_bytes(max_bytes);
+            PythonBytesAllocator allocator;
+            {
+                nb::gil_scoped_release release;
+                if (self.is_closed()) {
+                    throw lotm::big::BigArchiveError("Cannot read from a closed archive.");
+                }
+                const auto& entry = self.resolve(entry_name);
+                self.read_entry_into(
+                    entry,
+                    [&](std::size_t s) { return allocator.allocate(s); },
+                    limit
+                );
             }
-            // Retrieve metadata first to know the exact buffer size
-            const auto& entry = self.resolve(entry_name);
-            return read_entry_to_py_bytes(self, entry, entry.size);
+            if (limit.has_value() && *limit == 0) {
+                warn_zero_max_bytes();
+            }
+            return allocator.steal();
                 },
-                nb::arg("entry"),
+                nb::arg("entry"), nb::arg("max_bytes") = nb::none(),
                 "Reads a single entry by path directly into memory as a buffer-protocol bytes object")
-            .def("read_entry", [](const lotm::big::BigArchive& self, const lotm::big::BigEntry& entry) {
-            return read_entry_to_py_bytes(self, entry, entry.size);
+            .def("read_entry", [](const lotm::big::BigArchive& self, const lotm::big::BigEntry& entry, std::optional<Py_ssize_t> max_bytes) {
+            const auto limit = parse_max_bytes(max_bytes);
+            PythonBytesAllocator allocator;
+            {
+                nb::gil_scoped_release release;
+                self.read_entry_into(
+                    entry,
+                    [&](std::size_t s) { return allocator.allocate(s); },
+                    limit
+                );
+            }
+            if (limit.has_value() && *limit == 0) {
+                warn_zero_max_bytes();
+            }
+            return allocator.steal();
                 },
-                nb::arg("entry"),
+                nb::arg("entry"), nb::arg("max_bytes") = nb::none(),
                 "Reads a single BigEntry record directly into memory as a buffer-protocol bytes object")
             .def("stream_entry", [](const lotm::big::BigArchive& self, std::string_view entry_name, nb::object cb) {
             auto safe_cb = make_safe_chunk_cb(cb);
@@ -246,12 +382,18 @@ namespace lotm::python {
                 },
                 nb::arg("entry"), nb::arg("chunk_callback"),
                 "Streams a BigEntry payload in chunks to the provided callback.")
-            .def("extract_all", [](const lotm::big::BigArchive& self, const std::filesystem::path& out_dir, nb::object cb, std::string_view filter_pattern, bool create_directories, bool safe_mode) {
+            .def("extract_all", [](const lotm::big::BigArchive& self, const std::filesystem::path& out_dir, nb::object cb, const nb::object& filter_pattern, bool create_directories, bool safe_mode) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
             auto safe_cb = make_safe_progress_cb(cb);
 
             // Release GIL for the duration of the C++ disk I/O
             nb::gil_scoped_release release;
-            self.extract_all(out_dir, safe_cb, filter_pattern, create_directories, safe_mode);
+            if (filter.is_exact) {
+                self.extract_entries(out_dir, filter.exact_entries, safe_cb, create_directories, safe_mode);
+            }
+            else {
+                self.extract_all(out_dir, safe_cb, filter.glob_pattern, create_directories, safe_mode);
+            }
                 },
                 nb::arg("output_dir"), nb::arg("progress_callback") = nb::none(), nb::arg("filter_pattern") = "", nb::arg("create_directories") = true, nb::arg("safe_mode") = false,
                 "Extracts all contained files into the specified directory");
@@ -266,6 +408,62 @@ namespace lotm::python {
                 },
                 nb::arg("source_dir"), nb::arg("output_file"), nb::arg("progress_callback") = nb::none(),
                 "Packs a directory tree into a compliant BIG4 archive")
+            .def_static("pack_from_sources", [](const nb::sequence& sources, const std::filesystem::path& output_file, nb::object cb) {
+            auto safe_cb = make_safe_progress_cb(cb);
+
+            const std::size_t count = nb::len(sources);
+            std::vector<ScopedPyBuffer> pinned_buffers;
+            pinned_buffers.reserve(count);
+            std::vector<lotm::big::PackSourceItem> items;
+            items.reserve(count);
+
+            for (nb::handle raw_item : sources) {
+                if (!nb::isinstance<nb::sequence>(raw_item) || nb::isinstance<nb::str>(raw_item)) {
+                    throw nb::type_error("Each source descriptor must be a 2-tuple (name, buffer) or 4-tuple (name, archive_path, offset, size).");
+                }
+                nb::sequence tup = nb::borrow<nb::sequence>(raw_item);
+                const std::size_t arity = nb::len(tup);
+                if (arity == 2) {
+                    std::string entry_name = nb::cast<std::string>(tup[0]);
+                    pinned_buffers.emplace_back(tup[1]);
+                    items.push_back(lotm::big::PackSourceItem::from_memory(
+                        std::move(entry_name),
+                        pinned_buffers.back().as_span()
+                    ));
+                }
+                else if (arity == 4) {
+                    std::string entry_name = nb::cast<std::string>(tup[0]);
+                    std::filesystem::path archive_path = nb::cast<std::filesystem::path>(tup[1]);
+                    const int64_t raw_offset = nb::cast<int64_t>(tup[2]);
+                    const int64_t raw_size = nb::cast<int64_t>(tup[3]);
+                    if (raw_offset < 0 || raw_offset > std::numeric_limits<uint32_t>::max() ||
+                        raw_size < 0 || raw_size > std::numeric_limits<uint32_t>::max()) {
+                        throw nb::value_error("Archive slice offset and size must be within 32-bit unsigned bounds.");
+                    }
+                    items.push_back(lotm::big::PackSourceItem::from_archive_slice(
+                        std::move(entry_name),
+                        std::move(archive_path),
+                        static_cast<uint32_t>(raw_offset),
+                        static_cast<uint32_t>(raw_size)
+                    ));
+                }
+                else {
+                    throw nb::value_error("Source descriptor must have length 2 (name, buffer) or 4 (name, archive_path, offset, size).");
+                }
+            }
+
+            {
+                // Release GIL for the duration of the C++ streaming repack and disk I/O
+                nb::gil_scoped_release release;
+                lotm::big::BigPacker::pack_from_sources(
+                    std::span<const lotm::big::PackSourceItem>(items),
+                    output_file,
+                    safe_cb
+                );
+            }
+                },
+                nb::arg("sources"), nb::arg("output_file"), nb::arg("progress_callback") = nb::none(),
+                "Streams a mix of in-memory buffers and on-disk BIG4 archive byte ranges into a compliant BIG4 archive")
             .def_static("pack_to_memory", [](const std::filesystem::path& source_dir, nb::object cb) {
             auto safe_cb = make_safe_progress_cb(cb);
 
@@ -310,6 +508,24 @@ namespace lotm::python {
                 nb::arg("source"), nb::arg("progress_callback") = nb::none(),
                 "Packs a sequence of (path, buffer) pairs directly into an in-memory BIG4 archive bytes object");
 
+        nb::class_<lotm::big::BigDiffModifiedEntry>(sub, "BigDiffModifiedEntry", "Paired baseline and target entry metadata for a modified archive file")
+            .def_ro("base_entry", &lotm::big::BigDiffModifiedEntry::base_entry, "Baseline BigEntry metadata record")
+            .def_ro("target_entry", &lotm::big::BigDiffModifiedEntry::target_entry, "Target BigEntry metadata record")
+            .def_ro("size_delta", &lotm::big::BigDiffModifiedEntry::size_delta, "Signed byte size difference (target.size - base.size)")
+            .def_prop_ro("name", [](const lotm::big::BigDiffModifiedEntry& self) { return self.target_entry.name; }, "Internal path of the target entry")
+            .def_prop_ro("size", [](const lotm::big::BigDiffModifiedEntry& self) { return self.target_entry.size; }, "Size of the target entry in bytes")
+            .def_prop_ro("offset", [](const lotm::big::BigDiffModifiedEntry& self) { return self.target_entry.offset; }, "Byte offset of the target entry within its archive")
+            .def("__eq__", [](const lotm::big::BigDiffModifiedEntry& self, const lotm::big::BigDiffModifiedEntry& other) { return self == other; })
+            .def("__lt__", [](const lotm::big::BigDiffModifiedEntry& self, const lotm::big::BigDiffModifiedEntry& other) { return self < other; })
+            .def("__hash__", [](const lotm::big::BigDiffModifiedEntry& self) { return std::hash<lotm::big::BigDiffModifiedEntry>{}(self); })
+            .def("__repr__", [](const lotm::big::BigDiffModifiedEntry& self) {
+            const std::string delta_prefix = self.size_delta >= 0 ? "+" : "";
+            return "<BigDiffModifiedEntry name='" + self.target_entry.name +
+                "' base_size=" + std::to_string(self.base_entry.size) +
+                " target_size=" + std::to_string(self.target_entry.size) +
+                " size_delta=" + delta_prefix + std::to_string(self.size_delta) + ">";
+                });
+
         nb::class_<lotm::big::BigDiffResult>(sub, "BigDiffResult", "Comparison result categorizing entries between two BIG4 archives")
             .def_ro("added", &lotm::big::BigDiffResult::added, "Entries present only in the target archive")
             .def_ro("removed", &lotm::big::BigDiffResult::removed, "Entries present only in the base archive")
@@ -323,64 +539,68 @@ namespace lotm::python {
                 " unchanged=" + std::to_string(res.unchanged.size()) + ">";
                 });
 
-        nb::class_<lotm::big::BigDiff>(sub, "BigDiff", "Comparison and delta patch engine for BIG4 archives")
-            .def_static("compare",
-                nb::overload_cast<const lotm::big::BigArchive&, const lotm::big::BigArchive&, std::string_view>(&lotm::big::BigDiff::compare),
-                nb::arg("base"), nb::arg("target"), nb::arg("filter_pattern") = "",
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Compares two open BigArchive instances")
-            .def_static("compare",
-                nb::overload_cast<const std::filesystem::path&, const std::filesystem::path&, std::string_view>(&lotm::big::BigDiff::compare),
-                nb::arg("base"), nb::arg("target"), nb::arg("filter_pattern") = "",
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Compares two BIG4 archive files on disk")
-            .def_static("create_patch_to_memory", [](const lotm::big::BigArchive& base, const lotm::big::BigArchive& target, std::string_view filter_pattern, nb::object cb) {
-            auto safe_cb = make_safe_progress_cb(cb);
+        auto diff_cls = nb::class_<lotm::big::BigDiff>(sub, "BigDiff", "Comparison and delta patch engine for BIG4 archives");
+        bind_diff_pair<lotm::big::BigArchive, lotm::big::BigArchive>(diff_cls);
+        bind_diff_pair<lotm::big::BigOverlay, lotm::big::BigOverlay>(diff_cls);
+        bind_diff_pair<lotm::big::BigArchive, lotm::big::BigOverlay>(diff_cls);
+        bind_diff_pair<lotm::big::BigOverlay, lotm::big::BigArchive>(diff_cls);
 
-            PythonBytesAllocator allocator;
-            {
-                nb::gil_scoped_release release;
-                lotm::big::BigDiff::create_patch_to_memory(
-                    base, target,
-                    [&](std::size_t s) { return allocator.allocate(s); },
-                    filter_pattern, safe_cb
-                );
+        diff_cls
+            .def_static("compare", [](const std::filesystem::path& base, const std::filesystem::path& target, const nb::object& filter_pattern, nb::object cb) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+            auto safe_cb = make_safe_progress_cb(cb);
+            nb::gil_scoped_release release;
+            const lotm::big::BigArchive base_arc(base);
+            const lotm::big::BigArchive target_arc(target);
+            if (filter.is_exact) {
+                return lotm::big::BigDiff::compare_exact(base_arc, target_arc, filter.exact_entries, safe_cb);
             }
-            return allocator.steal();
+            return lotm::big::BigDiff::compare(base_arc, target_arc, filter.glob_pattern, safe_cb);
                 },
                 nb::arg("base"), nb::arg("target"), nb::arg("filter_pattern") = "", nb::arg("progress_callback") = nb::none(),
-                "Packs only added and modified entries between two open BigArchive instances into memory")
-            .def_static("create_patch_to_memory", [](const std::filesystem::path& base, const std::filesystem::path& target, std::string_view filter_pattern, nb::object cb) {
+                "Compares two BIG4 archive files on disk")
+            .def_static("create_patch_to_memory", [](const std::filesystem::path& base, const std::filesystem::path& target, const nb::object& filter_pattern, nb::object cb) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
             auto safe_cb = make_safe_progress_cb(cb);
 
             PythonBytesAllocator allocator;
             {
                 nb::gil_scoped_release release;
-                lotm::big::BigDiff::create_patch_to_memory(
-                    base, target,
-                    [&](std::size_t s) { return allocator.allocate(s); },
-                    filter_pattern, safe_cb
-                );
+                const lotm::big::BigArchive base_arc(base);
+                const lotm::big::BigArchive target_arc(target);
+                if (filter.is_exact) {
+                    lotm::big::BigDiff::create_patch_to_memory_exact(
+                        base_arc, target_arc,
+                        [&](std::size_t s) { return allocator.allocate(s); },
+                        filter.exact_entries, safe_cb
+                    );
+                }
+                else {
+                    lotm::big::BigDiff::create_patch_to_memory(
+                        base_arc, target_arc,
+                        [&](std::size_t s) { return allocator.allocate(s); },
+                        filter.glob_pattern, safe_cb
+                    );
+                }
             }
             return allocator.steal();
                 },
                 nb::arg("base"), nb::arg("target"), nb::arg("filter_pattern") = "", nb::arg("progress_callback") = nb::none(),
                 "Packs only added and modified entries between two BIG4 files on disk into memory")
-            .def_static("create_patch", [](const lotm::big::BigArchive& base, const lotm::big::BigArchive& target, const std::filesystem::path& output_file, std::string_view filter_pattern, nb::object cb) {
+            .def_static("create_patch", [](const std::filesystem::path& base, const std::filesystem::path& target, const std::filesystem::path& output_file, const nb::object& filter_pattern, nb::object cb) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
             auto safe_cb = make_safe_progress_cb(cb);
 
             // Release GIL for the duration of the C++ diff and disk I/O
             nb::gil_scoped_release release;
-            lotm::big::BigDiff::create_patch(base, target, output_file, filter_pattern, safe_cb);
-                },
-                nb::arg("base"), nb::arg("target"), nb::arg("output_file"), nb::arg("filter_pattern") = "", nb::arg("progress_callback") = nb::none(),
-                "Packs only added and modified entries between two open BigArchive instances into a patch file")
-            .def_static("create_patch", [](const std::filesystem::path& base, const std::filesystem::path& target, const std::filesystem::path& output_file, std::string_view filter_pattern, nb::object cb) {
-            auto safe_cb = make_safe_progress_cb(cb);
-
-            // Release GIL for the duration of the C++ diff and disk I/O
-            nb::gil_scoped_release release;
-            lotm::big::BigDiff::create_patch(base, target, output_file, filter_pattern, safe_cb);
+            const lotm::big::BigArchive base_arc(base);
+            const lotm::big::BigArchive target_arc(target);
+            if (filter.is_exact) {
+                lotm::big::BigDiff::create_patch_exact(base_arc, target_arc, output_file, filter.exact_entries, safe_cb);
+            }
+            else {
+                lotm::big::BigDiff::create_patch(base_arc, target_arc, output_file, filter.glob_pattern, safe_cb);
+            }
                 },
                 nb::arg("base"), nb::arg("target"), nb::arg("output_file"), nb::arg("filter_pattern") = "", nb::arg("progress_callback") = nb::none(),
                 "Packs only added and modified entries between two BIG4 files on disk into a patch file");
@@ -428,19 +648,65 @@ namespace lotm::python {
                 "Mounts a single .big archive on top of the current overlay")
             .def_prop_ro("mounted_archives", &lotm::big::BigOverlay::get_mounted_archives,
                 "List of mounted archive paths in load order")
-            .def("get_entries", &lotm::big::BigOverlay::get_entries,
+            .def("get_entries", [](const lotm::big::BigOverlay& self, const nb::object& filter_pattern) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+            nb::gil_scoped_release release;
+            if (filter.is_exact) {
+                return self.get_entries_exact(filter.exact_entries);
+            }
+            return self.get_entries(filter.glob_pattern);
+                },
                 nb::arg("filter_pattern") = "",
-                nb::call_guard<nb::gil_scoped_release>(),
                 "Returns all effective entries in the overlay sorted alphabetically")
             .def("resolve", &lotm::big::BigOverlay::resolve,
                 nb::arg("entry_name"),
                 nb::call_guard<nb::gil_scoped_release>(),
                 "Resolves the winning BigOverlayEntry for a specific internal path")
-            .def("read_entry", [](const lotm::big::BigOverlay& self, std::string_view entry_name) {
-            const auto overlay_entry = self.resolve(entry_name);
-            return read_entry_to_py_bytes(self, entry_name, overlay_entry.entry.size);
-                },
+            .def("resolve_all", &lotm::big::BigOverlay::resolve_all,
                 nb::arg("entry_name"),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Resolves the full load-order override chain (oldest first, winning entry last)")
+            .def("find_overwrites", [](const lotm::big::BigOverlay& self, const std::filesystem::path& output_dir, const nb::object& filter_pattern) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+            nb::gil_scoped_release release;
+            if (filter.is_exact) {
+                return self.find_overwrites_exact(output_dir, filter.exact_entries);
+            }
+            return self.find_overwrites(output_dir, filter.glob_pattern);
+                },
+                nb::arg("output_dir"), nb::arg("filter_pattern") = "",
+                "Scans output_dir for existing files or directories that would be overwritten by overlay extraction")
+            .def("extract_all", [](const lotm::big::BigOverlay& self, const std::filesystem::path& out_dir, nb::object cb, const nb::object& filter_pattern, bool create_directories, bool safe_mode) {
+            const ParsedFilter filter = parse_filter_pattern(filter_pattern);
+            auto safe_cb = make_safe_progress_cb(cb);
+
+            nb::gil_scoped_release release;
+            if (filter.is_exact) {
+                self.extract_entries(out_dir, filter.exact_entries, safe_cb, create_directories, safe_mode);
+            }
+            else {
+                self.extract_all(out_dir, safe_cb, filter.glob_pattern, create_directories, safe_mode);
+            }
+                },
+                nb::arg("output_dir"), nb::arg("progress_callback") = nb::none(), nb::arg("filter_pattern") = "", nb::arg("create_directories") = true, nb::arg("safe_mode") = false,
+                "Extracts all effective winning overlay entries into the specified directory")
+            .def("read_entry", [](const lotm::big::BigOverlay& self, std::string_view entry_name, std::optional<Py_ssize_t> max_bytes) {
+            const auto limit = parse_max_bytes(max_bytes);
+            PythonBytesAllocator allocator;
+            {
+                nb::gil_scoped_release release;
+                self.read_entry_into(
+                    entry_name,
+                    [&](std::size_t s) { return allocator.allocate(s); },
+                    limit
+                );
+            }
+            if (limit.has_value() && *limit == 0) {
+                warn_zero_max_bytes();
+            }
+            return allocator.steal();
+                },
+                nb::arg("entry_name"), nb::arg("max_bytes") = nb::none(),
                 "Reads the effective winning entry payload directly into memory as bytes")
             .def("stream_entry", [](const lotm::big::BigOverlay& self, std::string_view entry_name, nb::object cb) {
             auto safe_cb = make_safe_chunk_cb(cb);

@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
+#include <span>
 #include <string>
 #include <compare>
 #include <string_view>
@@ -51,11 +53,57 @@ namespace lotm::big {
         // Returns all effective entries in the overlay (optionally filtered by a glob pattern)
         [[nodiscard]] std::vector<BigOverlayEntry> get_entries(std::string_view filter_pattern = {}) const;
 
+        // Returns effective entries matching an explicit case-insensitive list of paths
+        [[nodiscard]] std::vector<BigOverlayEntry> get_entries_exact(std::span<const std::string> exact_entries) const;
+
         // Resolves the winning entry and source archive for a specific internal file path
         [[nodiscard]] BigOverlayEntry resolve(std::string_view entry_name) const;
 
+        // Resolves the full load-order override chain (oldest/base first, newest/winner last)
+        [[nodiscard]] std::vector<BigOverlayEntry> resolve_all(std::string_view entry_name) const;
+
+        // Scans output_dir for existing files or directories that would be overwritten by extraction
+        [[nodiscard]] std::vector<BigOverwriteEntry> find_overwrites(
+            const std::filesystem::path& output_dir,
+            std::string_view filter_pattern = {}
+        ) const;
+
+        // Scans output_dir for collisions across an explicit case-insensitive list of paths
+        [[nodiscard]] std::vector<BigOverwriteEntry> find_overwrites_exact(
+            const std::filesystem::path& output_dir,
+            std::span<const std::string> exact_entries
+        ) const;
+
+        // Extracts all effective winning entries to the output directory
+        void extract_all(
+            const std::filesystem::path& output_dir,
+            ProgressCallback progress_callback = {},
+            std::string_view filter_pattern = {},
+            bool create_directories = true,
+            bool safe_mode = false
+        ) const;
+
+        // Extracts an explicit case-insensitive list of effective winning entries to the output directory
+        void extract_entries(
+            const std::filesystem::path& output_dir,
+            std::span<const std::string> exact_entries,
+            ProgressCallback progress_callback = {},
+            bool create_directories = true,
+            bool safe_mode = false
+        ) const;
+
         // Reads the effective winning entry payload directly into memory
-        [[nodiscard]] std::vector<uint8_t> read_entry(std::string_view entry_name) const;
+        [[nodiscard]] std::vector<uint8_t> read_entry(
+            std::string_view entry_name,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        ) const;
+
+        // Reads the effective winning entry payload into a caller-allocated buffer
+        void read_entry_into(
+            std::string_view entry_name,
+            const BufferAllocator& allocator,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        ) const;
 
         // Streams the effective winning entry payload in chunks to the provided callback
         void stream_entry(std::string_view entry_name, ChunkCallback chunk_cb) const;
@@ -68,10 +116,21 @@ namespace lotm::big {
     private:
         bool is_closed_{ false };
 
-        struct OverlayRecord {
+        struct OverlayCandidate {
             BigEntry entry;
             std::size_t archive_index{ 0 };
-            uint32_t override_count{ 0 };
+        };
+
+        struct OverlayRecord {
+            std::vector<OverlayCandidate> history;
+
+            [[nodiscard]] const OverlayCandidate& winner() const noexcept {
+                return history.back();
+            }
+
+            [[nodiscard]] uint32_t override_count() const noexcept {
+                return static_cast<uint32_t>(history.size() - 1);
+            }
         };
 
         [[nodiscard]] const OverlayRecord& find_record(

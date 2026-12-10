@@ -129,8 +129,8 @@ TEST_CASE("BigDiff Comparison Scenarios", "[big_diff][compare]") {
         REQUIRE(res.removed[1].name == "z_removed.txt");
 
         REQUIRE(res.modified.size() == 2);
-        REQUIRE(res.modified[0].name == "d_mod_size.txt");
-        REQUIRE(res.modified[1].name == "e_mod_bytes.txt");
+        REQUIRE(res.modified[0].target_entry.name == "d_mod_size.txt");
+        REQUIRE(res.modified[1].target_entry.name == "e_mod_bytes.txt");
 
         REQUIRE(res.unchanged.size() == 1);
         REQUIRE(res.unchanged[0].name == "c_same.txt");

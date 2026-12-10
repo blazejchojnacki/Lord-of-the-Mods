@@ -7,11 +7,16 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 from lotm._core.big import BigArchive as BigArchive
 from lotm._core.big import BigArchiveError as BigArchiveError
+from lotm._core.big import BigCancelledError as BigCancelledError
 from lotm._core.big import BigDiff as BigDiff
+from lotm._core.big import BigDiffModifiedEntry as BigDiffModifiedEntry
 from lotm._core.big import BigDiffResult as BigDiffResult
 from lotm._core.big import BigEntry as BigEntry
+from lotm._core.big import BigEntryNotFoundError as BigEntryNotFoundError
 from lotm._core.big import BigFormatError as BigFormatError
 from lotm._core.big import BigOverlay as BigOverlay
 from lotm._core.big import BigOverlayEntry as BigOverlayEntry
@@ -32,9 +37,12 @@ from .unpacker import unpack as unpack
 __all__ = [
     "BigArchive",
     "BigArchiveError",
+    "BigCancelledError",
     "BigDiff",
+    "BigDiffModifiedEntry",
     "BigDiffResult",
     "BigEntry",
+    "BigEntryNotFoundError",
     "BigFormatError",
     "BigOverlay",
     "BigOverlayEntry",

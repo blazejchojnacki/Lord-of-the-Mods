@@ -50,8 +50,10 @@ def main() -> None:
         print(f"  - {entry.name} ({entry.size} bytes)")
 
     print(f"\nModified ({len(result.modified)}):")
-    for entry in result.modified:
-        print(f"  ~ {entry.name} ({entry.size} bytes)")
+    for mod in result.modified:
+        print(
+            f"  ~ {mod.name} ({mod.base_entry.size} -> {mod.size} bytes, {mod.size_delta:+d})"
+        )
 
     print(f"\nUnchanged ({len(result.unchanged)}):")
     for entry in result.unchanged:
@@ -71,10 +73,10 @@ def main() -> None:
             base_arc, mod_arc, filter_pattern="data/ini/weapon.ini"
         )
 
-        for entry in direct_diff.modified:
-            base_payload = base_arc.read_entry(entry.name)
-            target_payload = mod_arc.read_entry(entry.name)
-            print(f"Diff for '{entry.name}':")
+        for mod in direct_diff.modified:
+            base_payload = base_arc.read_entry(mod.name)
+            target_payload = mod_arc.read_entry(mod.name)
+            print(f"Diff for '{mod.name}' (delta={mod.size_delta:+d} bytes):")
             print(f"  Base content:\n    {base_payload.decode('utf-8')}")
             print(f"  Target content:\n    {target_payload.decode('utf-8')}")
 

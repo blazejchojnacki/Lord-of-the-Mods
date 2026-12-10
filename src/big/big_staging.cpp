@@ -232,7 +232,7 @@ namespace lotm::big::detail {
                         out_file.close();
                         std::error_code rm_ec;
                         std::filesystem::remove(target_path, rm_ec);
-                        throw BigArchiveError("Operation cancelled by progress callback.");
+                        throw BigCancelledError("Operation cancelled by progress callback.");
                     }
                 }
             }
@@ -255,7 +255,7 @@ namespace lotm::big::detail {
                 out_file.close();
                 std::error_code rm_ec;
                 std::filesystem::remove(target_path, rm_ec);
-                throw BigArchiveError("Operation cancelled by progress callback.");
+                throw BigCancelledError("Operation cancelled by progress callback.");
             }
         }
     }
