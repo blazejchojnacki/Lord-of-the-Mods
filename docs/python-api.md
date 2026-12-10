@@ -27,7 +27,7 @@ print(lotm.__all__)  # ['__version__', 'big', 'ini', 'pipeline', 'strings', 'wor
 | Submodule | Reference | Scope |
 |---|---|---|
 | `lotm.big` | [BIG4 Archive API](api/big.md) | Packing, unpacking, in-memory reading/streaming, overwrite scanning, transactional `safe_mode`, archive diffing, delta patching, and SAGE load-order overlays. |
-| `lotm.ini` | [INI / INC Configuration API](api/ini.md) | Lossless `.ini` and `.inc` AST parsing, `DelimiterGroup` schemas, `IniFormatOptions` formatting, encoding preservation, diagnostics, `#include` sandboxing, and fluent queries/mutations. |
+| `lotm.ini` | [INI / INC Configuration API](api/ini.md) | Lossless `.ini` and `.inc` AST parsing, `DelimiterGroup` schemas, `IniFormatOptions` formatting, encoding preservation, validation/repair, `#include` sandboxing, fluent queries/mutations, and `lotm ini check/fix/inspect` CLI. |
 | `lotm.strings` | [STR Localization API](api/strings.md) | Flexible `<Category>:<Identifier>` `.str` AST parsing, wildcard queries, pointer-identity removal, `StrFormatOptions` formatting, encoding preservation, diff checking, and diagnostics. |
 | `lotm.pipeline` | [Archive-to-AST Pipeline API](api/pipeline.md) | Zero-copy `ArchiveEditor` sessions with interactive dirty tracking and encoding preservation, pluggable `EntryStage` transformations, and one-shot `transform_archive()` repacking or delta patching. |
 | `lotm.workspace` | [Workspace Indexing & Diagnostics API](api/workspace.md) | Cross-file disk and `BigOverlay` indexing, `#include`/`#define` graphs, construct and `.str` usage tracing, and patch-aware workspace diagnostics. |
@@ -53,6 +53,8 @@ print(lotm.__all__)  # ['__version__', 'big', 'ini', 'pipeline', 'strings', 'wor
 * **`lotm.big.BigArchiveError`** (`RuntimeError` subclass): Base exception for archive I/O failures, missing entries, closed handles, and cooperative cancellation.
   * **`lotm.big.BigFormatError`**: Malformed BIG4 headers, truncated indices, out-of-bounds offsets, or 4 GiB (32-bit) size overflows.
   * **`lotm.big.BigSecurityError`**: Zip-Slip traversals, directory symlinks, reserved Windows DOS device names, NTFS Alternate Data Streams (`:`), extended Win32 prefixes, drive-relative paths, reserved `.lotm_stg_` prefixes, or Zip-Bomb amplification limits.
+  * **`lotm.big.BigEntryNotFoundError`** (`BigArchiveError` and `KeyError` subclass): Requested virtual entry path does not exist in a `BigArchive` or `BigOverlay`.
+  * **`lotm.big.BigCancelledError`** (`BigArchiveError` subclass): Cooperative cancellation triggered when `progress_callback` returns `False` during packing, extraction, comparison, or patch generation.
 * **`lotm.ini.IniError`** (`ValueError` subclass): Base exception for `.ini`/`.inc` configuration operations.
   * **`lotm.ini.IniParseError`**: Invalid `.ini`/`.inc` extension, strict delimiter/nesting/EOF mismatches, invalid `start_level`/`active_group`, or missing `#include` targets.
   * **`lotm.ini.IniIoError`**: Missing, unreadable, or locked `.ini`/`.inc` files on disk.

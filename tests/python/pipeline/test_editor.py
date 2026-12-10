@@ -176,6 +176,7 @@ def test_archive_editor_format_entries_and_overlay_source(
             {
                 "data/ini/weapon.ini": b"Weapon Sword\n    Damage=50\nEND\n",
                 "lang/mod.str": b'OBJECT:Sword\n    "Mod Sword"\nend\n',
+                "art/untouched.dds": b"UNTOUCHED_DDS",
             }
         )
     )
@@ -200,6 +201,20 @@ def test_archive_editor_format_entries_and_overlay_source(
             assert "data\\ini\\armor.ini" not in applied
             assert "data\\ini\\weapon.ini" in applied
             merged_bytes = editor.to_memory()
+            overlay_saved = tmp_path / "overlay_saved.big"
+            editor.put_bytes("data/ini/added.ini", b"Weapon Added\nEnd\n")
+            save_res = editor.save(overlay_saved)
+            assert save_res.output_path == overlay_saved
+            assert "data\\ini\\added.ini" in save_res.added_entries
+            assert "data\\ini\\armor.ini" in save_res.removed_entries
+
+            # Self-overwrite against ANY mounted overlay archive (even overridden/removed arc1) must be rejected
+            with pytest.raises(ValueError, match="cannot overwrite an input archive"):
+                editor.save(arc1)
+            with pytest.raises(ValueError, match="cannot overwrite an input archive"):
+                editor.save(arc2)
+            with pytest.raises(ValueError, match="cannot overwrite an input archive"):
+                editor.save_patch(arc1)
 
         assert not overlay.closed
 
@@ -208,6 +223,18 @@ def test_archive_editor_format_entries_and_overlay_source(
         assert "Damage = 50" in weapon_txt
         assert weapon_txt.endswith("End\n\n")
         assert not any(e.name.endswith("armor.ini") for e in out_arc.get_entries())
+
+    with big.BigArchive(overlay_saved) as saved_arc:
+        saved_names = [e.name for e in saved_arc.get_entries()]
+        assert saved_names == [
+            "art\\untouched.dds",
+            "data\\ini\\added.ini",
+            "data\\ini\\weapon.ini",
+            "lang\\mod.str",
+        ]
+        assert saved_arc.read_entry("art/untouched.dds") == b"UNTOUCHED_DDS"
+        assert b"Damage = 50" in saved_arc.read_entry("data/ini/weapon.ini")
+        assert b'"Mod Sword"' in saved_arc.read_entry("lang/mod.str")
 
 
 def test_archive_editor_stages_and_format_entries_include_added_entries(
@@ -282,17 +309,34 @@ def test_pipeline_error_handling_and_atomic_cleanup(
 
     # Cooperative cancellation during packing
     editor.put_bytes("added.txt", b"hello")
-    with pytest.raises(big.BigArchiveError, match="cancelled"):
+    with pytest.raises(big.BigCancelledError, match="cancelled"):
         editor.to_patch_memory(progress_callback=lambda _: False)
 
-    # Invalid save destinations (existing directory, missing parent dir)
+    # Invalid save destinations (existing directory, missing parent dir, self-overwrite)
     existing_dir = tmp_path / "dir_target"
     existing_dir.mkdir()
     with pytest.raises(ValueError, match="cannot be a directory"):
         editor.save_patch(existing_dir)
+    with pytest.raises(ValueError, match="cannot be a directory"):
+        editor.save(existing_dir)
 
     with pytest.raises(FileNotFoundError, match="does not exist"):
         editor.save(tmp_path / "missing_parent" / "out.big")
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        editor.save_patch(tmp_path / "missing_parent" / "patch.big")
+
+    with pytest.raises(ValueError, match="cannot overwrite an input archive"):
+        editor.save(sample_archive)
+    with pytest.raises(ValueError, match="cannot overwrite an input archive"):
+        editor.save_patch(sample_archive)
+
+    # Even when every base entry is removed/overridden (0 archive slices), self-overwrite is still blocked
+    all_edited_arc = tmp_path / "all_edited.big"
+    all_edited_arc.write_bytes(big.pack_to_memory({"only.txt": b"v1"}))
+    with pipeline.ArchiveEditor(all_edited_arc) as all_ed:
+        all_ed.put_bytes("only.txt", b"v2")
+        with pytest.raises(ValueError, match="cannot overwrite an input archive"):
+            all_ed.save(all_edited_arc)
 
     # Atomic replace failure cleans up .lotm_tmp sibling file
     atomic_target = tmp_path / "atomic_target.big"

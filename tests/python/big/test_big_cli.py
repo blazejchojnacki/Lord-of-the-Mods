@@ -7,6 +7,8 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 
@@ -102,7 +104,7 @@ def test_cli_diff_successful_and_verbose_execution(
     patch_arc = tmp_path / "patch.big"
 
     base_arc.write_bytes(big.pack_to_memory({"a.txt": b"1", "b.txt": b"2"}))
-    target_arc.write_bytes(big.pack_to_memory({"b.txt": b"3", "c.txt": b"4"}))
+    target_arc.write_bytes(big.pack_to_memory({"b.txt": b"333", "c.txt": b"4"}))
 
     # Non-verbose diff without patch output
     assert cli.main(["diff", str(base_arc), str(target_arc)]) == cli.EXIT_SUCCESS
@@ -116,7 +118,7 @@ def test_cli_diff_successful_and_verbose_execution(
     stdout_verbose, _ = capsys.readouterr()
     assert "+ c.txt" in stdout_verbose
     assert "- a.txt" in stdout_verbose
-    assert "~ b.txt" in stdout_verbose
+    assert "~ b.txt (1 B -> 3 B, +2 B)" in stdout_verbose
     assert "Generated delta patch:" in stdout_verbose
 
 

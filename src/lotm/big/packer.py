@@ -7,6 +7,8 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 import logging
 import os
 from collections.abc import Buffer, Callable, Iterable, Mapping
@@ -62,8 +64,10 @@ def pack(
         duplicate case-insensitive entry paths.
     lotm.big.BigFormatError
         If an individual file or total archive size exceeds the 4 GiB (32-bit) format limit.
+    lotm.big.BigCancelledError
+        If the operation is cancelled by `progress_callback` returning `False`.
     lotm.big.BigArchiveError
-        If an I/O error occurs or the operation is cancelled by `progress_callback`.
+        If an I/O error occurs.
 
     Examples
     --------
@@ -119,8 +123,10 @@ def pack_to_memory(
         If an entry path is empty, unsafe, or duplicates another entry case-insensitively.
     lotm.big.BigFormatError
         If an individual file or total archive size exceeds the 4 GiB (32-bit) format limit.
+    lotm.big.BigCancelledError
+        If the operation is cancelled by `progress_callback` returning `False`.
     lotm.big.BigArchiveError
-        If an I/O error occurs or the operation is cancelled by `progress_callback`.
+        If an I/O error occurs.
 
     Examples
     --------

@@ -21,6 +21,9 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <new>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,6 +41,34 @@ namespace lotm::big {
         using lotm::core::to_utf8;
         using lotm::core::matches_glob;
         using lotm::core::normalize_virtual_path;
+
+        // Internal filter supporting either wildcard glob patterns or exact normalized path sets
+        struct EntryFilter {
+            std::string_view glob_pattern{};
+            std::unordered_set<std::string> exact_keys{};
+            bool use_exact{ false };
+
+            static EntryFilter from_glob(std::string_view pattern) noexcept {
+                return EntryFilter{ pattern, {}, false };
+            }
+
+            static EntryFilter from_exact(std::span<const std::string> entries) {
+                EntryFilter filter;
+                filter.use_exact = true;
+                filter.exact_keys.reserve(entries.size());
+                for (const auto& name : entries) {
+                    filter.exact_keys.insert(normalize_virtual_path(name));
+                }
+                return filter;
+            }
+
+            [[nodiscard]] bool matches(std::string_view entry_name) const {
+                if (use_exact) {
+                    return exact_keys.contains(normalize_virtual_path(entry_name));
+                }
+                return glob_pattern.empty() || matches_glob(entry_name, glob_pattern);
+            }
+        };
 
         // Internal helper for reading strings until null-terminator within a byte budget
         static std::string read_null_terminated_string(std::ifstream& stream, std::size_t max_bytes) {
@@ -175,9 +206,28 @@ namespace lotm::big {
             return entries_;
         }
 
+        const auto filter = EntryFilter::from_glob(filter_pattern);
         std::vector<BigEntry> filtered;
         for (const auto& entry : entries_) {
-            if (matches_glob(entry.name, filter_pattern)) {
+            if (filter.matches(entry.name)) {
+                filtered.push_back(entry);
+            }
+        }
+        return filtered;
+    }
+
+    std::vector<BigEntry> BigArchive::get_entries_exact(std::span<const std::string> exact_entries) const {
+        if (is_closed_) {
+            throw BigArchiveError("Cannot access entries of a closed archive.");
+        }
+        if (exact_entries.empty()) {
+            return {};
+        }
+
+        const auto filter = EntryFilter::from_exact(exact_entries);
+        std::vector<BigEntry> filtered;
+        for (const auto& entry : entries_) {
+            if (filter.matches(entry.name)) {
                 filtered.push_back(entry);
             }
         }
@@ -193,21 +243,44 @@ namespace lotm::big {
         const std::string key = normalize_virtual_path(entry_name);
         auto it = index_map_.find(key);
         if (it == index_map_.end()) {
-            throw BigArchiveError("Entry not found in archive: " + std::string(entry_name));
+            throw BigEntryNotFoundError("Entry not found in archive: " + std::string(entry_name));
         }
 
         return entries_[it->second];
     }
 
-    std::vector<uint8_t> BigArchive::read_entry(std::string_view entry_name) const {
+    std::vector<uint8_t> BigArchive::read_entry(
+        std::string_view entry_name,
+        std::optional<std::size_t> max_bytes
+    ) const {
         if (is_closed_) {
             throw BigArchiveError("Cannot read from a closed archive.");
         }
 
-        return read_entry(resolve(entry_name));
+        return read_entry(resolve(entry_name), max_bytes);
     }
 
-    std::vector<uint8_t> BigArchive::read_entry(const BigEntry& entry) const {
+    std::vector<uint8_t> BigArchive::read_entry(
+        const BigEntry& entry,
+        std::optional<std::size_t> max_bytes
+    ) const {
+        std::vector<uint8_t> buffer;
+        read_entry_into(
+            entry,
+            [&buffer](std::size_t size) -> uint8_t* {
+                buffer.resize(size);
+                return buffer.data();
+            },
+            max_bytes
+        );
+        return buffer;
+    }
+
+    void BigArchive::read_entry_into(
+        const BigEntry& entry,
+        const BufferAllocator& allocator,
+        std::optional<std::size_t> max_bytes
+    ) const {
         if (is_closed_) {
             throw BigArchiveError("Cannot read from a closed archive.");
         }
@@ -228,20 +301,25 @@ namespace lotm::big {
             throw BigArchiveError("Cannot open file for reading: " + to_utf8(file_path_));
         }
 
-        std::vector<uint8_t> buffer(entry.size);
-        if (entry.size > 0) {
+        const std::size_t bytes_to_read = max_bytes.has_value()
+            ? static_cast<std::size_t>(std::min<uintmax_t>(entry.size, *max_bytes))
+            : static_cast<std::size_t>(entry.size);
+
+        uint8_t* buffer = allocator(bytes_to_read);
+        if (bytes_to_read > 0) {
+            if (!buffer) {
+                throw std::bad_alloc();
+            }
             file.seekg(entry.offset, std::ios::beg);
             if (!file) {
                 throw BigArchiveError("Failed to seek to offset for file: " + entry.name);
             }
 
-            file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(entry.size));
-            if (!file || file.gcount() != static_cast<std::streamsize>(entry.size)) {
+            file.read(reinterpret_cast<char*>(buffer), static_cast<std::streamsize>(bytes_to_read));
+            if (!file || file.gcount() != static_cast<std::streamsize>(bytes_to_read)) {
                 throw BigArchiveError("Failed to read payload for file: " + entry.name);
             }
         }
-
-        return buffer;
     }
 
     void BigArchive::stream_entry(std::string_view entry_name, ChunkCallback chunk_cb) const {
@@ -300,12 +378,13 @@ namespace lotm::big {
         if (is_closed_) {
             throw BigArchiveError("Cannot access closed archive.");
         }
+        const auto filter = EntryFilter::from_glob(filter_pattern);
         const uintmax_t max_extraction_quota = physical_size_ * MAX_AMPLIFICATION_RATIO;
 
         // Upfront quota evaluation across all entries to prevent amplification / zip-bomb attacks
         uintmax_t total_extracted_bytes = 0;
         for (const auto& entry : entries_) {
-            if (!matches_glob(entry.name, filter_pattern)) {
+            if (!filter.matches(entry.name)) {
                 continue;
             }
             if (max_extraction_quota - total_extracted_bytes < entry.size) {
@@ -317,6 +396,185 @@ namespace lotm::big {
         return physical_size_;
     }
 
+    uintmax_t BigArchive::validate_extraction_quota_exact(std::span<const std::string> exact_entries) const {
+        if (is_closed_) {
+            throw BigArchiveError("Cannot access closed archive.");
+        }
+        const auto filter = EntryFilter::from_exact(exact_entries);
+        const uintmax_t max_extraction_quota = physical_size_ * MAX_AMPLIFICATION_RATIO;
+
+        uintmax_t total_extracted_bytes = 0;
+        for (const auto& entry : entries_) {
+            if (!filter.matches(entry.name)) {
+                continue;
+            }
+            if (max_extraction_quota - total_extracted_bytes < entry.size) {
+                throw BigSecurityError("Archive amplification (Zip Bomb) threshold exceeded.");
+            }
+            total_extracted_bytes += entry.size;
+        }
+
+        return physical_size_;
+    }
+
+    namespace {
+        std::vector<BigOverwriteEntry> find_overwrites_impl(
+            const std::vector<BigEntry>& entries,
+            const std::filesystem::path& output_dir,
+            const EntryFilter& filter
+        ) {
+            std::error_code out_ec;
+            const auto out_status = std::filesystem::status(output_dir, out_ec);
+            const bool out_exists = !out_ec && std::filesystem::exists(out_status);
+            if (out_exists && !std::filesystem::is_directory(out_status)) {
+                throw std::invalid_argument(
+                    "Target output path exists and is not a directory: " + to_utf8(output_dir)
+                );
+            }
+
+            const std::filesystem::path canonical_output_dir = std::filesystem::weakly_canonical(output_dir);
+            std::vector<BigOverwriteEntry> overwrites;
+
+            for (const auto& entry : entries) {
+                if (!filter.matches(entry.name)) {
+                    continue;
+                }
+
+                const std::filesystem::path entry_rel_path = detail::validate_and_resolve_entry_path(
+                    entry, canonical_output_dir, false
+                );
+
+                if (!out_exists) {
+                    continue;
+                }
+
+                if (auto collision = detail::probe_overwrite_collision(entry, canonical_output_dir, entry_rel_path)) {
+                    overwrites.push_back(std::move(*collision));
+                }
+            }
+
+            return overwrites;
+        }
+
+        void extract_all_impl(
+            const std::filesystem::path& file_path,
+            const std::vector<BigEntry>& entries,
+            uintmax_t physical_size,
+            const std::filesystem::path& output_dir,
+            const EntryFilter& filter,
+            ProgressCallback progress_callback,
+            bool create_directories,
+            bool safe_mode
+        ) {
+            const bool output_dir_exists = std::filesystem::exists(output_dir);
+            if (output_dir_exists && !std::filesystem::is_directory(output_dir)) {
+                throw std::invalid_argument(
+                    "Target output path exists and is not a directory: " + to_utf8(output_dir)
+                );
+            }
+
+            if (!output_dir_exists && !create_directories) {
+                throw std::invalid_argument("Target output directory does not exist: " + to_utf8(output_dir));
+            }
+
+            if (!safe_mode && !output_dir_exists) {
+                std::filesystem::create_directories(output_dir);
+            }
+
+            const std::filesystem::path canonical_output_dir = std::filesystem::weakly_canonical(output_dir);
+            uint64_t total_archive_size = 0;
+
+            struct ResolvedEntry {
+                const BigEntry* entry{ nullptr };
+                std::filesystem::path rel_path{};
+            };
+            std::vector<ResolvedEntry> planned_entries;
+            planned_entries.reserve(entries.size());
+
+            // Pre-flight security and bounds validation pass
+            // PRE-FLIGHT VALIDATION LOOP
+            for (const auto& entry : entries) {
+                if (!filter.matches(entry.name)) {
+                    continue;
+                }
+
+                // Check for malicious or corrupted bounds
+                if (static_cast<uintmax_t>(entry.offset) + entry.size > physical_size) {
+                    throw BigFormatError("Extraction bounds exceeded for file: " + entry.name);
+                }
+
+                std::filesystem::path entry_rel_path = detail::validate_and_resolve_entry_path(
+                    entry, canonical_output_dir, safe_mode
+                );
+
+                total_archive_size += entry.size;
+                planned_entries.push_back(ResolvedEntry{ &entry, std::move(entry_rel_path) });
+            }
+
+            std::ifstream file(file_path, std::ios::binary);
+            if (!file.is_open()) {
+                throw BigArchiveError("Cannot open file for extraction.");
+            }
+
+            std::vector<char> buffer(detail::EXTRACT_CHUNK_SIZE);
+            uint64_t total_bytes_transferred = 0;
+
+            if (!safe_mode) {
+                // SAFE EXTRACTION LOOP
+                for (const auto& item : planned_entries) {
+                    const std::filesystem::path target_path = canonical_output_dir / item.rel_path;
+                    detail::extract_entry_to_path(
+                        file,
+                        *item.entry,
+                        target_path,
+                        buffer,
+                        total_bytes_transferred,
+                        total_archive_size,
+                        progress_callback
+                    );
+                }
+                return;
+            }
+
+            std::vector<std::filesystem::path> created_output_ancestors;
+            if (!output_dir_exists) {
+                created_output_ancestors = detail::create_output_dir_tracked(output_dir);
+            }
+
+            if (planned_entries.empty()) {
+                return;
+            }
+
+            const std::filesystem::path committed_output_dir = std::filesystem::weakly_canonical(output_dir);
+            detail::StagingScope staging(committed_output_dir, std::move(created_output_ancestors));
+
+            // Phase 1: Stage all matching entries into the hidden same-volume directory
+            std::vector<std::filesystem::path> unique_rel_paths;
+            unique_rel_paths.reserve(planned_entries.size());
+            std::unordered_set<std::string> seen_rel_keys;
+            seen_rel_keys.reserve(planned_entries.size());
+
+            for (const auto& item : planned_entries) {
+                const std::filesystem::path staged_path = staging.payload_dir() / item.rel_path;
+                detail::extract_entry_to_path(
+                    file,
+                    *item.entry,
+                    staged_path,
+                    buffer,
+                    total_bytes_transferred,
+                    total_archive_size,
+                    progress_callback
+                );
+                if (seen_rel_keys.insert(normalize_virtual_path(item.entry->name)).second) {
+                    unique_rel_paths.push_back(item.rel_path);
+                }
+            }
+            file.close();
+
+            staging.commit_staged_entries(committed_output_dir, unique_rel_paths);
+        }
+    } // namespace
+
     std::vector<BigOverwriteEntry> BigArchive::find_overwrites(
         const std::filesystem::path& output_dir,
         std::string_view filter_pattern
@@ -324,38 +582,17 @@ namespace lotm::big {
         if (is_closed_) {
             throw BigArchiveError("Cannot scan overwrites on a closed archive.");
         }
+        return find_overwrites_impl(entries_, output_dir, EntryFilter::from_glob(filter_pattern));
+    }
 
-        std::error_code out_ec;
-        const auto out_status = std::filesystem::status(output_dir, out_ec);
-        const bool out_exists = !out_ec && std::filesystem::exists(out_status);
-        if (out_exists && !std::filesystem::is_directory(out_status)) {
-            throw std::invalid_argument(
-                "Target output path exists and is not a directory: " + to_utf8(output_dir)
-            );
+    std::vector<BigOverwriteEntry> BigArchive::find_overwrites_exact(
+        const std::filesystem::path& output_dir,
+        std::span<const std::string> exact_entries
+    ) const {
+        if (is_closed_) {
+            throw BigArchiveError("Cannot scan overwrites on a closed archive.");
         }
-
-        const std::filesystem::path canonical_output_dir = std::filesystem::weakly_canonical(output_dir);
-        std::vector<BigOverwriteEntry> overwrites;
-
-        for (const auto& entry : entries_) {
-            if (!matches_glob(entry.name, filter_pattern)) {
-                continue;
-            }
-
-            const std::filesystem::path entry_rel_path = detail::validate_and_resolve_entry_path(
-                entry, canonical_output_dir, false
-            );
-
-            if (!out_exists) {
-                continue;
-            }
-
-            if (auto collision = detail::probe_overwrite_collision(entry, canonical_output_dir, entry_rel_path)) {
-                overwrites.push_back(std::move(*collision));
-            }
-        }
-
-        return overwrites;
+        return find_overwrites_impl(entries_, output_dir, EntryFilter::from_exact(exact_entries));
     }
 
     void BigArchive::extract_all(
@@ -368,114 +605,40 @@ namespace lotm::big {
         if (is_closed_) {
             throw BigArchiveError("Cannot extract from a closed archive.");
         }
-
-        const bool output_dir_exists = std::filesystem::exists(output_dir);
-        if (output_dir_exists && !std::filesystem::is_directory(output_dir)) {
-            throw std::invalid_argument(
-                "Target output path exists and is not a directory: " + to_utf8(output_dir)
-            );
-        }
-
-        if (!output_dir_exists && !create_directories) {
-            throw std::invalid_argument("Target output directory does not exist: " + to_utf8(output_dir));
-        }
-
-        if (!safe_mode && !output_dir_exists) {
-            std::filesystem::create_directories(output_dir);
-        }
-
         const uintmax_t physical_size = validate_extraction_quota(filter_pattern);
-        const std::filesystem::path canonical_output_dir = std::filesystem::weakly_canonical(output_dir);
-        uint64_t total_archive_size = 0;
+        extract_all_impl(
+            file_path_,
+            entries_,
+            physical_size,
+            output_dir,
+            EntryFilter::from_glob(filter_pattern),
+            std::move(progress_callback),
+            create_directories,
+            safe_mode
+        );
+    }
 
-        struct ResolvedEntry {
-            const BigEntry* entry{ nullptr };
-            std::filesystem::path rel_path{};
-        };
-        std::vector<ResolvedEntry> planned_entries;
-        planned_entries.reserve(entries_.size());
-
-        // Pre-flight security and bounds validation pass
-        // PRE-FLIGHT VALIDATION LOOP
-        for (const auto& entry : entries_) {
-            if (!matches_glob(entry.name, filter_pattern)) {
-                continue;
-            }
-
-            // Check for malicious or corrupted bounds
-            if (static_cast<uintmax_t>(entry.offset) + entry.size > physical_size) {
-                throw BigFormatError("Extraction bounds exceeded for file: " + entry.name);
-            }
-
-            std::filesystem::path entry_rel_path = detail::validate_and_resolve_entry_path(
-                entry, canonical_output_dir, safe_mode
-            );
-
-            total_archive_size += entry.size;
-            planned_entries.push_back(ResolvedEntry{ &entry, std::move(entry_rel_path) });
+    void BigArchive::extract_entries(
+        const std::filesystem::path& output_dir,
+        std::span<const std::string> exact_entries,
+        ProgressCallback progress_callback,
+        bool create_directories,
+        bool safe_mode
+    ) const {
+        if (is_closed_) {
+            throw BigArchiveError("Cannot extract from a closed archive.");
         }
-
-        std::ifstream file(file_path_, std::ios::binary);
-        if (!file.is_open()) {
-            throw BigArchiveError("Cannot open file for extraction.");
-        }
-
-        std::vector<char> buffer(detail::EXTRACT_CHUNK_SIZE);
-        uint64_t total_bytes_transferred = 0;
-
-        if (!safe_mode) {
-            // SAFE EXTRACTION LOOP
-            for (const auto& item : planned_entries) {
-                const std::filesystem::path target_path = canonical_output_dir / item.rel_path;
-                detail::extract_entry_to_path(
-                    file,
-                    *item.entry,
-                    target_path,
-                    buffer,
-                    total_bytes_transferred,
-                    total_archive_size,
-                    progress_callback
-                );
-            }
-            return;
-        }
-
-        std::vector<std::filesystem::path> created_output_ancestors;
-        if (!output_dir_exists) {
-            created_output_ancestors = detail::create_output_dir_tracked(output_dir);
-        }
-
-        if (planned_entries.empty()) {
-            return;
-        }
-
-        const std::filesystem::path committed_output_dir = std::filesystem::weakly_canonical(output_dir);
-        detail::StagingScope staging(committed_output_dir, std::move(created_output_ancestors));
-
-        // Phase 1: Stage all matching entries into the hidden same-volume directory
-        std::vector<std::filesystem::path> unique_rel_paths;
-        unique_rel_paths.reserve(planned_entries.size());
-        std::unordered_set<std::string> seen_rel_keys;
-        seen_rel_keys.reserve(planned_entries.size());
-
-        for (const auto& item : planned_entries) {
-            const std::filesystem::path staged_path = staging.payload_dir() / item.rel_path;
-            detail::extract_entry_to_path(
-                file,
-                *item.entry,
-                staged_path,
-                buffer,
-                total_bytes_transferred,
-                total_archive_size,
-                progress_callback
-            );
-            if (seen_rel_keys.insert(normalize_virtual_path(item.entry->name)).second) {
-                unique_rel_paths.push_back(item.rel_path);
-            }
-        }
-        file.close();
-
-        staging.commit_staged_entries(committed_output_dir, unique_rel_paths);
+        const uintmax_t physical_size = validate_extraction_quota_exact(exact_entries);
+        extract_all_impl(
+            file_path_,
+            entries_,
+            physical_size,
+            output_dir,
+            EntryFilter::from_exact(exact_entries),
+            std::move(progress_callback),
+            create_directories,
+            safe_mode
+        );
     }
 
 } // namespace lotm::big

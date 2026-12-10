@@ -268,8 +268,10 @@ def _handle_diff(args: argparse.Namespace) -> int:
             print(f"+ {entry.name} ({entry.size} B)")
         for entry in result.removed:
             print(f"- {entry.name} ({entry.size} B)")
-        for entry in result.modified:
-            print(f"~ {entry.name} ({entry.size} B)")
+        for mod in result.modified:
+            print(
+                f"~ {mod.name} ({mod.base_entry.size} B -> {mod.size} B, {mod.size_delta:+d} B)"
+            )
 
     if args.output is not None:
         create_patch(

@@ -9,6 +9,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_utils.hpp"
+
+#include <big/big_archive.hpp>
 #include <big/big_packer.hpp>
 #include <big/exceptions.hpp>
 #include <core/endian.hpp>
@@ -294,12 +297,12 @@ TEST_CASE("BigPacker Progress Callback Integration", "[big_pack][callback]") {
             return false;
             };
 
-        REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file, cancel_cb), BigCancelledError);
         REQUIRE_FALSE(std::filesystem::exists(env.out_file));
 
         std::filesystem::remove(env.src_dir / "fileA.txt");
         env.create_dummy_file("empty.txt", "");
-        REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file, cancel_cb), BigCancelledError);
         REQUIRE_FALSE(std::filesystem::exists(env.out_file));
     }
 }
@@ -384,15 +387,15 @@ TEST_CASE("BigPacker File I/O Error Handling", "[big_pack][io]") {
             pre << "lock placeholder";
         }
 
-        // Lock output file exclusively (_SH_DENYRW = 0x10)
+        // Lock output file exclusively (_SH_DENYRW)
         // Passes is_directory() but causes std::ofstream to fail opening with BigArchiveError
-        std::FILE* locked_out = _fsopen(env.out_file.string().c_str(), "rb", 0x10);
-        if (locked_out) {
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_out(env.out_file);
+            REQUIRE(locked_out.is_locked());
             REQUIRE_THROWS_AS(
                 BigPacker::pack_from_directory(env.src_dir, env.out_file),
                 BigArchiveError
             );
-            std::fclose(locked_out);
         }
         REQUIRE(std::filesystem::exists(env.out_file));
     }
@@ -400,17 +403,15 @@ TEST_CASE("BigPacker File I/O Error Handling", "[big_pack][io]") {
     SECTION("Negative scenario: Source file cannot be read during packing") {
         env.create_dummy_file("locked.txt", "data");
 
-        // Lock the file exclusively using Windows _fsopen (_SH_DENYRW = 0x10).
+        // Lock the file exclusively using Windows _wfsopen(_SH_DENYRW).
         // This guarantees std::ifstream inside BigPacker will fail to open it.
-        std::string path_str = (env.src_dir / "locked.txt").string();
-        std::FILE* locked_file = _fsopen(path_str.c_str(), "rb", 0x10);
-
-        if (locked_file) {
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_file(env.src_dir / "locked.txt");
+            REQUIRE(locked_file.is_locked());
             REQUIRE_THROWS_AS(
                 BigPacker::pack_from_directory(env.src_dir, env.out_file),
                 BigArchiveError
             );
-            std::fclose(locked_file);
         }
     }
 }
@@ -506,7 +507,7 @@ TEST_CASE("BigPacker In-Memory Serialization", "[big_pack][memory]") {
         auto cancel_cb = [](const ProgressReport&) -> bool {
             return false;
             };
-        REQUIRE_THROWS_AS(BigPacker::pack_to_memory(env.src_dir, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(BigPacker::pack_to_memory(env.src_dir, cancel_cb), BigCancelledError);
     }
 
     SECTION("Positive scenario: pack_to_memory from directory handles nested paths and zero-byte files") {
@@ -534,7 +535,7 @@ TEST_CASE("BigPacker In-Memory Serialization", "[big_pack][memory]") {
         auto cancel_cb = [](const ProgressReport&) -> bool {
             return false;
             };
-        REQUIRE_THROWS_AS(BigPacker::pack_to_memory(files, cancel_cb), BigArchiveError);
+        REQUIRE_THROWS_AS(BigPacker::pack_to_memory(files, cancel_cb), BigCancelledError);
     }
 
     SECTION("Positive scenario: pack_to_memory from memory buffers normalizes slashes and handles empty payloads") {
@@ -596,26 +597,25 @@ TEST_CASE("BigPacker In-Memory Serialization", "[big_pack][memory]") {
 
         // Locked file check
         env.create_dummy_file("locked.txt", "data");
-        std::string locked_path = (env.src_dir / "locked.txt").string();
-        std::FILE* locked_file = _fsopen(locked_path.c_str(), "rb", 0x10);
-        if (locked_file) {
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_file(env.src_dir / "locked.txt");
+            REQUIRE(locked_file.is_locked());
             REQUIRE_THROWS_AS(BigPacker::pack_to_memory(env.src_dir), BigArchiveError);
-            std::fclose(locked_file);
         }
         std::filesystem::remove(env.src_dir / "locked.txt");
 
         // Single-file 4GB overflow check
         std::filesystem::path huge_file = env.src_dir / "huge.dat";
         create_sparse_file(huge_file, 4402341478ULL);
-        REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file), BigFormatError);
+        REQUIRE_THROWS_AS(BigPacker::pack_to_memory(env.src_dir), BigFormatError);
         std::filesystem::remove(huge_file);
 
-        // Cumulative 4GB overflow check inside allocate_and_write_header
+        // Cumulative 4GB overflow check inside finalize_archive_layout
         std::filesystem::path huge1 = env.src_dir / "huge1.dat";
         std::filesystem::path huge2 = env.src_dir / "huge2.dat";
         create_sparse_file(huge1, 2200000000ULL);
         create_sparse_file(huge2, 2200000000ULL);
-        REQUIRE_THROWS_AS(BigPacker::pack_from_directory(env.src_dir, env.out_file), BigFormatError);
+        REQUIRE_THROWS_AS(BigPacker::pack_to_memory(env.src_dir), BigFormatError);
     }
 
     SECTION("Negative scenario: BufferAllocator failure throws std::bad_alloc") {
@@ -656,5 +656,193 @@ TEST_CASE("BigPacker Atomic Overwrite Commit", "[big_pack][atomic]") {
             }
         }
         REQUIRE(temp_count == 0);
+    }
+}
+
+TEST_CASE("BigPacker Multi-Source Streaming Repack (pack_from_sources)", "[big_pack][sources]") {
+    ScopedPackEnv env;
+
+    auto make_archive = [&](const std::string& filename, const std::vector<std::pair<std::string, std::string>>& entries) {
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> mem;
+        mem.reserve(entries.size());
+        for (const auto& [name, body] : entries) {
+            mem.emplace_back(name, std::vector<uint8_t>(body.begin(), body.end()));
+        }
+        auto raw = BigPacker::pack_to_memory(mem);
+        const auto dest = env.root_dir / filename;
+        std::ofstream out(dest, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+        return dest;
+        };
+
+    const std::string large_slice_payload(1200000, 'S');
+    const std::string large_mem_payload(1200000, 'M');
+
+    const auto src1 = make_archive("src1.big", {
+        { "data/keep_large.bin", large_slice_payload },
+        { "data/empty_slice.txt", "" }
+        });
+    const auto src2 = make_archive("src2.big", {
+        { "art/icon.dds", "DDS_FROM_SRC2" }
+        });
+
+    BigArchive arc1(src1);
+    BigArchive arc2(src2);
+    const auto& large_entry = arc1.resolve("data/keep_large.bin");
+    const auto& empty_entry = arc1.resolve("data/empty_slice.txt");
+    const auto& icon_entry = arc2.resolve("art/icon.dds");
+
+    SECTION("Positive scenario: Streams mixed archive slices and memory spans with ASCII sorting and L219 padding") {
+        std::vector<uint8_t> mem_large(large_mem_payload.begin(), large_mem_payload.end());
+        std::vector<uint8_t> mem_empty;
+
+        std::vector<PackSourceItem> items = {
+            PackSourceItem::from_memory("z/mem_large.bin", mem_large),
+            PackSourceItem::from_memory("z/mem_empty.txt", mem_empty),
+            PackSourceItem::from_archive_slice("data/keep_large.bin", src1, large_entry.offset, large_entry.size),
+            PackSourceItem::from_archive_slice("data/empty_slice.txt", src1, empty_entry.offset, empty_entry.size),
+            PackSourceItem::from_archive_slice("art/icon.dds", src2, icon_entry.offset, icon_entry.size)
+        };
+
+        std::vector<std::string> reported;
+        REQUIRE_NOTHROW(BigPacker::pack_from_sources(items, env.out_file, [&](const ProgressReport& report) -> bool {
+            reported.push_back(report.entry_name);
+            return true;
+            }));
+
+        REQUIRE(reported.size() >= 7);
+        REQUIRE(reported.front() == "art\\icon.dds");
+
+        BigArchive repacked(env.out_file);
+        const auto entries = repacked.get_entries();
+        REQUIRE(entries.size() == 5);
+        REQUIRE(entries[0].name == "art\\icon.dds");
+        REQUIRE(entries[1].name == "data\\empty_slice.txt");
+        REQUIRE(entries[2].name == "data\\keep_large.bin");
+        REQUIRE(entries[3].name == "z\\mem_empty.txt");
+        REQUIRE(entries[4].name == "z\\mem_large.bin");
+
+        auto got_icon = repacked.read_entry("art/icon.dds");
+        REQUIRE(std::string(got_icon.begin(), got_icon.end()) == "DDS_FROM_SRC2");
+        auto got_slice = repacked.read_entry("data/keep_large.bin");
+        REQUIRE(std::string(got_slice.begin(), got_slice.end()) == large_slice_payload);
+        auto got_mem = repacked.read_entry("z/mem_large.bin");
+        REQUIRE(std::string(got_mem.begin(), got_mem.end()) == large_mem_payload);
+        REQUIRE(repacked.read_entry("data/empty_slice.txt").empty());
+        REQUIRE(repacked.read_entry("z/mem_empty.txt").empty());
+    }
+
+    SECTION("Negative scenarios: Validation, self-overwrite, bounds, missing/locked source, and cancellation") {
+        std::vector<uint8_t> one_byte = { 'X' };
+
+        // Empty entry name
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources({ PackSourceItem::from_memory("", one_byte) }, env.out_file),
+            std::invalid_argument
+        );
+
+        // Empty archive path
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources({ PackSourceItem::from_archive_slice("a.txt", {}, 0, 1) }, env.out_file),
+            std::invalid_argument
+        );
+
+        // Self-overwrite rejection
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_archive_slice("art/icon.dds", src2, icon_entry.offset, icon_entry.size) },
+                src2
+            ),
+            std::invalid_argument
+        );
+
+        // Missing source archive
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_archive_slice("a.txt", env.root_dir / "missing.big", 0, 1) },
+                env.out_file
+            ),
+            BigArchiveError
+        );
+
+        // Out-of-bounds archive slice and 32-bit offset+size wrap-around
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_archive_slice("art/icon.dds", src2, 999999u, 10u) },
+                env.out_file
+            ),
+            BigFormatError
+        );
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_archive_slice("art/icon.dds", src2, 0xFFFFFFF0u, 0x20u) },
+                env.out_file
+            ),
+            BigFormatError
+        );
+
+        // Cumulative >4 GiB overflow across slices from a sparse archive file
+        const std::filesystem::path sparse_src = env.root_dir / "sparse_src.big";
+        create_sparse_file(sparse_src, 2200000000ULL);
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                {
+                    PackSourceItem::from_archive_slice("a.bin", sparse_src, 0u, 2200000000u),
+                    PackSourceItem::from_archive_slice("b.bin", sparse_src, 0u, 2200000000u)
+                },
+                env.out_file
+            ),
+            BigFormatError
+        );
+
+        // Locked source archive
+        {
+            lotm::big::testing::ScopedExclusiveFileLock locked_src(src2);
+            REQUIRE(locked_src.is_locked());
+            REQUIRE_THROWS_AS(
+                BigPacker::pack_from_sources(
+                    { PackSourceItem::from_archive_slice("art/icon.dds", src2, icon_entry.offset, icon_entry.size) },
+                    env.out_file
+                ),
+                BigArchiveError
+            );
+        }
+
+        // Cancellation across slice, zero-byte slice, memory, and zero-byte memory items
+        auto cancel_cb = [](const ProgressReport&) -> bool { return false; };
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_archive_slice("art/icon.dds", src2, icon_entry.offset, icon_entry.size) },
+                env.out_file,
+                cancel_cb
+            ),
+            BigCancelledError
+        );
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_archive_slice("data/empty_slice.txt", src1, empty_entry.offset, 0) },
+                env.out_file,
+                cancel_cb
+            ),
+            BigCancelledError
+        );
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_memory("m.txt", one_byte) },
+                env.out_file,
+                cancel_cb
+            ),
+            BigCancelledError
+        );
+        std::vector<uint8_t> empty_vec;
+        REQUIRE_THROWS_AS(
+            BigPacker::pack_from_sources(
+                { PackSourceItem::from_memory("empty.txt", empty_vec) },
+                env.out_file,
+                cancel_cb
+            ),
+            BigCancelledError
+        );
+        REQUIRE_FALSE(std::filesystem::exists(env.out_file));
     }
 }

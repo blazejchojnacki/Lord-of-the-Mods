@@ -13,7 +13,7 @@ The `lotm.pipeline` package bridges `lotm.big`, `lotm.ini`, and `lotm.strings` s
   * `ArchiveHandle`: `BigArchive | BigOverlay`
   * `ArchiveInput`: `str | os.PathLike[str] | BigArchive | BigOverlay`
 
-> **Memory Note:** `ArchiveEditor.to_memory()`, `ArchiveEditor.save()`, and `transform_archive()` materialize the merged archive payload in memory before serializing it via `lotm.big.pack_to_memory()`. Use `to_patch_memory()` / `save_patch()` or `patch_only=True` when emitting minimal delta patches over large base archives.
+> **Memory Note:** `ArchiveEditor.save()` (and `transform_archive(..., output_file=...)` with `patch_only=False`) streams untouched source entries directly from their on-disk `.big` byte offsets in 1 MiB chunks via `BigPacker.pack_from_sources()`, keeping memory overhead proportional only to staged edits rather than the full archive size. `ArchiveEditor.to_memory()` and `transform_archive(..., output_file=None)` still materialize the full merged archive in RAM; use `to_patch_memory()` / `save_patch()` or `patch_only=True` when emitting minimal in-memory delta patches.
 
 ---
 
@@ -73,9 +73,9 @@ class ArchiveEditor:
 
 ### Serialization & Atomic Writes
 * **`to_memory(progress_callback=None) -> bytes`**: Serializes the full merged archive (unchanged base entries + staged edits/additions, excluding removed entries) into an in-memory BIG4 `bytes` buffer.
-* **`save(output_file, progress_callback=None) -> TransformResult`**: Writes the full merged BIG4 archive atomically to `output_file` via a sibling temporary file (`.lotm_tmp`), `os.fsync`, and `os.replace`. Raises `ValueError` if `output_file` is an existing directory and `FileNotFoundError` if its parent directory does not exist.
+* **`save(output_file, progress_callback=None) -> TransformResult`**: Streams untouched entries directly from source `.big` archive byte ranges alongside staged edits/additions atomically into `output_file` via `BigPacker.pack_from_sources()` and `AtomicArchiveWriter`. Raises `ValueError` if `output_file` is an existing directory or aliases an open source/mounted archive, `FileNotFoundError` if its parent directory does not exist, and `BigCancelledError` if cancelled by `progress_callback`.
 * **`to_patch_memory(progress_callback=None) -> bytes`**: Serializes only modified and added entries into a standalone BIG4 delta patch `bytes` buffer.
-* **`save_patch(output_file, progress_callback=None) -> TransformResult`**: Writes a standalone BIG4 delta patch atomically to `output_file`.
+* **`save_patch(output_file, progress_callback=None) -> TransformResult`**: Writes a standalone BIG4 delta patch atomically to `output_file` (rejecting directory targets or aliasing an open source/mounted archive with `ValueError`).
 
 ```python
 from lotm.ini import IniFormatOptions

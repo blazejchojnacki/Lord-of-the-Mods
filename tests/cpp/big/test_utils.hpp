@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +21,9 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+
+// Windows specific. Change for POSIX
+#include <share.h>
 
 namespace lotm::big::testing {
 
@@ -94,6 +98,29 @@ namespace lotm::big::testing {
             uint32_t le_total_size = lotm::core::to_little_endian(total_size);
             out.write(reinterpret_cast<const char*>(&le_total_size), 4);
         }
+    };
+
+    // RAII exclusive file lock using Windows _wfsopen(_SH_DENYRW) to force deterministic I/O failures
+    class ScopedExclusiveFileLock {
+    public:
+        explicit ScopedExclusiveFileLock(const std::filesystem::path& path)
+            // Windows specific. Change for POSIX
+            : handle_(_wfsopen(path.c_str(), L"rb", _SH_DENYRW)) {
+        }
+
+        ~ScopedExclusiveFileLock() noexcept {
+            if (handle_ != nullptr) {
+                std::fclose(handle_);
+            }
+        }
+
+        ScopedExclusiveFileLock(const ScopedExclusiveFileLock&) = delete;
+        ScopedExclusiveFileLock& operator=(const ScopedExclusiveFileLock&) = delete;
+
+        [[nodiscard]] bool is_locked() const noexcept { return handle_ != nullptr; }
+
+    private:
+        std::FILE* handle_{ nullptr };
     };
 
 } // namespace lotm::big::testing

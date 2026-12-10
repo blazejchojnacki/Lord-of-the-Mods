@@ -737,6 +737,19 @@ class ArchiveEditor:
         staged_pairs, _, _, _ = self._collect_staged_payloads()
         return pack_to_memory(staged_pairs, progress_callback=progress_callback)
 
+    def _validate_output_not_source(self, dest: Path) -> None:
+        """Raise ValueError if `dest` resolves to an open source or mounted overlay archive."""
+        resolved_dest = dest.resolve()
+        if isinstance(self._source_handle, _big.BigOverlay):
+            source_paths = self._source_handle.mounted_archives
+        else:
+            source_paths = [self._source_handle.file_path]
+        for src_path in source_paths:
+            if resolved_dest == src_path.resolve():
+                raise ValueError(
+                    f"Target output path cannot overwrite an input archive: {dest}"
+                )
+
     def save_patch(
         self,
         output_file: str | os.PathLike[str],
@@ -744,8 +757,10 @@ class ArchiveEditor:
     ) -> TransformResult:
         """Write a standalone BIG4 patch containing modified and added entries atomically to disk."""
         staged_pairs, modified, added, removed = self._collect_staged_payloads()
+        dest_candidate = Path(output_file)
+        self._validate_output_not_source(dest_candidate)
         patch_bytes = pack_to_memory(staged_pairs, progress_callback=progress_callback)
-        dest = write_atomic_bytes(output_file, patch_bytes)
+        dest = write_atomic_bytes(dest_candidate, patch_bytes)
         logger.info(
             "Wrote pipeline delta patch to %s (%d bytes)",
             dest.resolve(),
@@ -774,16 +789,64 @@ class ArchiveEditor:
         output_file: str | os.PathLike[str],
         progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
     ) -> TransformResult:
-        """Write the full merged BIG4 archive atomically to `output_file`."""
+        """Stream untouched source ranges and staged edits atomically into `output_file`."""
         staged_pairs, modified, added, removed = self._collect_staged_payloads()
-        archive_bytes = self._pack_merged_memory(
-            staged_pairs, progress_callback=progress_callback
+        dest = Path(output_file)
+        if dest.exists() and dest.is_dir():
+            raise ValueError(f"Target output path cannot be a directory: {dest}")
+        if not dest.parent.is_dir():
+            raise FileNotFoundError(
+                f"Target output directory '{dest.parent}' does not exist."
+            )
+        self._validate_output_not_source(dest)
+
+        staged_map = {
+            _normalize_entry_path(name): (name, buf) for name, buf in staged_pairs
+        }
+        sources: list[tuple[str, bytes] | tuple[str, Path, int, int]] = []
+
+        if isinstance(self._source_handle, _big.BigOverlay):
+            for overlay_entry in self._source_handle.get_entries():
+                key = _normalize_entry_path(overlay_entry.name)
+                if key in self._removed_keys:
+                    continue
+                if key in staged_map:
+                    sources.append(staged_map.pop(key))
+                else:
+                    sources.append(
+                        (
+                            _to_big_path(overlay_entry.name),
+                            overlay_entry.source_archive,
+                            int(overlay_entry.offset),
+                            int(overlay_entry.size),
+                        )
+                    )
+        else:
+            source_path = self._source_handle.file_path
+            for entry in self._source_handle.get_entries():
+                key = _normalize_entry_path(entry.name)
+                if key in self._removed_keys:
+                    continue
+                if key in staged_map:
+                    sources.append(staged_map.pop(key))
+                else:
+                    sources.append(
+                        (
+                            _to_big_path(entry.name),
+                            source_path,
+                            int(entry.offset),
+                            int(entry.size),
+                        )
+                    )
+
+        sources.extend(staged_map.values())
+        _big.BigPacker.pack_from_sources(
+            sources, dest, progress_callback=progress_callback
         )
-        dest = write_atomic_bytes(output_file, archive_bytes)
         logger.info(
-            "Wrote transformed archive to %s (%d bytes)",
+            "Wrote transformed archive to %s (%d entries)",
             dest.resolve(),
-            len(archive_bytes),
+            len(sources),
         )
         return TransformResult(
             modified_entries=modified,
