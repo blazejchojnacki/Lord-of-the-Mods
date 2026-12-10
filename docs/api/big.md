@@ -8,8 +8,8 @@ The `lotm.big` package provides native C++20 packing, extraction, in-memory asse
 ## Public Exports & Exceptions
 
 * **Functions:** `pack`, `pack_to_memory`, `unpack`, `find_overwrites`, `diff`, `create_patch`, `create_patch_to_memory`, `load_overlay`
-* **Native Classes:** `BigArchive`, `BigEntry`, `BigOverwriteEntry`, `BigPacker`, `BigDiff`, `BigDiffResult`, `BigOverlay`, `BigOverlayEntry`, `ProgressReport`
-* **Exceptions:** `BigArchiveError` (`RuntimeError`), `BigFormatError(BigArchiveError)`, `BigSecurityError(BigArchiveError)`
+* **Native Classes:** `BigArchive`, `BigEntry`, `BigOverwriteEntry`, `BigPacker`, `BigDiff`, `BigDiffModifiedEntry`, `BigDiffResult`, `BigOverlay`, `BigOverlayEntry`, `ProgressReport`
+* **Exceptions:** `BigArchiveError` (`RuntimeError`), `BigFormatError(BigArchiveError)`, `BigSecurityError(BigArchiveError)`, `BigEntryNotFoundError(BigArchiveError, KeyError)`, `BigCancelledError(BigArchiveError)`
 
 ---
 
@@ -23,7 +23,7 @@ Immutable telemetry object delivered to `progress_callback` during packing, extr
 * **`total_bytes_transferred: int`** — Cumulative payload bytes processed across the operation.
 * **`total_archive_size: int`** — Total payload bytes scheduled for the operation.
 
-Returning `False` from `progress_callback` cooperatively cancels the operation, raises `BigArchiveError`, and triggers RAII cleanup of partial or temporary files. Returning `True` or `None` continues execution.
+Returning `False` from `progress_callback` cooperatively cancels the operation, raises `BigCancelledError` (a `BigArchiveError` subclass), and triggers RAII cleanup of partial or temporary files. Returning `True` or `None` continues execution. *(Note: `stream_entry()` continues stopping early without raising when `chunk_callback` returns `False`.)*
 
 ---
 
@@ -91,7 +91,7 @@ archive_bytes = pack_to_memory(virtual_mod)
 def unpack(
     big_path: str | os.PathLike[str],
     output_dir: str | os.PathLike[str],
-    filter_pattern: str | None = None,
+    filter_pattern: str | Sequence[str] | None = None,
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
     create_directories: bool = True,
     safe_mode: bool = False,
@@ -101,12 +101,12 @@ Extracts entries from a BIG4 archive into `output_dir` after pre-flight bounds, 
 
 * **`big_path`**: Source `.big` archive file path.
 * **`output_dir`**: Target extraction directory.
-* **`filter_pattern`**: Optional case-insensitive glob pattern (e.g., `"data/ini/*.ini"`) supporting `*` and `?`.
+* **`filter_pattern`**: Optional case-insensitive glob pattern (e.g., `"data/ini/*.ini"`) supporting `*` and `?`, or an explicit `Sequence[str]` of virtual entry paths (matched case-insensitively with normalized slashes; missing entries emit a `UserWarning` and are skipped, and `[]` matches nothing cleanly).
 * **`progress_callback`**: Optional telemetry/cancellation callback.
 * **`create_directories`**: Automatically creates `output_dir` when `True`; raises `FileNotFoundError` when `False` and `output_dir` is missing.
 * **`safe_mode`**: When `True`, stages all extracted files into a hidden same-volume temporary directory (`.lotm_stg_*`) and commits them transactionally with backup-and-rollback on cancellation or mid-commit I/O errors. Leaves `output_dir` untouched on failure (requires temporary free disk space on the target volume equal to the extracted batch size).
 * **Returns**: `list[BigEntry]` metadata records for the extracted entries.
-* **Raises**: `FileNotFoundError`, `ValueError`, `BigFormatError`, `BigSecurityError`, `BigArchiveError`.
+* **Raises**: `FileNotFoundError`, `ValueError`, `BigFormatError`, `BigSecurityError`, `BigCancelledError`, `BigArchiveError`.
 
 ```python
 from pathlib import Path
@@ -124,12 +124,12 @@ except BigFormatError as err:
 ### `find_overwrites(big_archive, output_dir, filter_pattern=None) -> list[BigOverwriteEntry]`
 ```python
 def find_overwrites(
-    big_archive: str | os.PathLike[str] | BigArchive,
+    big_archive: str | os.PathLike[str] | BigArchive | BigOverlay,
     output_dir: str | os.PathLike[str],
-    filter_pattern: str | None = None,
+    filter_pattern: str | Sequence[str] | None = None,
 ) -> list[BigOverwriteEntry]
 ```
-Scans `output_dir` for existing files or directories that would collide with incoming archive entries, running the same glob filtering and path-security validation as `unpack()`. Returns `[]` if `output_dir` does not yet exist.
+Scans `output_dir` for existing files or directories that would collide with incoming archive or overlay entries, running the same glob or exact-sequence filtering and path-security validation as `unpack()`. Returns `[]` if `output_dir` does not yet exist.
 
 ```python
 from lotm.big import find_overwrites, unpack
@@ -160,10 +160,10 @@ Object-oriented reader and extractor supporting the context manager protocol (`w
   * `.closed -> bool`: `True` once closed.
   * `.close() -> None`: Releases the in-memory index and marks the handle closed.
 * **Methods**:
-  * `get_entries(filter_pattern: str = "") -> list[BigEntry]`: Returns indexed entries, optionally filtered by glob pattern.
-  * `resolve(entry_name: str) -> BigEntry`: $O(1)$ case-insensitive metadata lookup with slash normalization.
-  * `read_entry(entry: str | BigEntry) -> bytes`: Reads a single entry directly into memory as `bytes` (Buffer Protocol compatible) while releasing the GIL.
-  * `stream_entry(entry: str | BigEntry, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams an entry payload in up to 1 MiB zero-copy `memoryview` chunks without materializing the entire asset in RAM; returning `False` stops streaming.
+  * `get_entries(filter_pattern: str | Sequence[str] | None = "") -> list[BigEntry]`: Returns indexed entries, optionally filtered by glob pattern or exact path sequence.
+  * `resolve(entry_name: str) -> BigEntry`: $O(1)$ case-insensitive metadata lookup with slash normalization (raises `BigEntryNotFoundError` if absent).
+  * `read_entry(entry: str | BigEntry, max_bytes: int | None = None) -> bytes`: Reads a single entry directly into memory as `bytes` (Buffer Protocol compatible) while releasing the GIL. When `max_bytes` is set, reads at most `min(entry.size, max_bytes)` bytes while still validating full entry payload bounds (`BigFormatError`); raises `ValueError` if `max_bytes < 0` and emits a `UserWarning` returning `b""` when `max_bytes == 0`.
+  * `stream_entry(entry: str | BigEntry, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams an entry payload in up to 1 MiB zero-copy `memoryview` chunks (released automatically after each callback return) without materializing the entire asset in RAM; returning `False` stops streaming early without throwing.
   * `find_overwrites(output_dir, filter_pattern="") -> list[BigOverwriteEntry]`: Scans `output_dir` for existing file or directory collisions while releasing the GIL.
   * `extract_all(output_dir, progress_callback=None, filter_pattern="", create_directories=True, safe_mode=False) -> None`: Low-level native extraction routine used by `unpack()`.
 
@@ -184,7 +184,10 @@ except BigArchiveError as err:
 ```
 
 ### `BigPacker`
-Low-level native packing class exposing static methods `BigPacker.pack_from_directory(source_dir, output_file, progress_callback=None)` and `BigPacker.pack_to_memory(source, progress_callback=None)` (accepting a directory path or `Sequence[tuple[str, Buffer]]`).
+Low-level native packing class exposing static methods:
+* `BigPacker.pack_from_directory(source_dir, output_file, progress_callback=None)`
+* `BigPacker.pack_from_sources(sources, output_file, progress_callback=None)`: Constant-memory 1 MiB chunk-streaming repacker accepting a sequence of `(entry_name, buffer)` in-memory zero-copy tuples and `(entry_name, archive_path, offset, size)` on-disk `.big` byte-range tuples, writing atomically via `AtomicArchiveWriter` while rejecting self-overwrite of any referenced source archive.
+* `BigPacker.pack_to_memory(source, progress_callback=None)` (accepting a directory path or `Sequence[tuple[str, Buffer]]`).
 
 ### `BigOverwriteEntry`
 Immutable value-semantic collision record (`__eq__`, `__lt__`, `__hash__`) returned by `find_overwrites()`:
@@ -198,41 +201,49 @@ Immutable value-semantic collision record (`__eq__`, `__lt__`, `__hash__`) retur
 
 ## Archive Comparison & Delta Patching
 
-### `diff(base_archive, target_archive, filter_pattern=None) -> BigDiffResult`
+### `BigDiffModifiedEntry`
+Immutable value-semantic record (`__eq__`, `__lt__`, `__hash__`) stored in `BigDiffResult.modified`:
+* **`base_entry: BigEntry`** — Baseline entry metadata record.
+* **`target_entry: BigEntry`** — Target entry metadata record.
+* **`size_delta: int`** — Signed byte delta (`target_entry.size - base_entry.size`).
+* **Convenience Properties**: `.name`, `.size`, `.offset` (forwarded from `.target_entry`).
+
+### `diff(base_archive, target_archive, filter_pattern=None, progress_callback=None) -> BigDiffResult`
 ```python
 def diff(
-    base_archive: str | os.PathLike[str] | BigArchive,
-    target_archive: str | os.PathLike[str] | BigArchive,
-    filter_pattern: str | None = None,
+    base_archive: str | os.PathLike[str] | BigArchive | BigOverlay,
+    target_archive: str | os.PathLike[str] | BigArchive | BigOverlay,
+    filter_pattern: str | Sequence[str] | None = None,
+    progress_callback: Callable[[ProgressReport], bool | None] | None = None,
 ) -> BigDiffResult
 ```
-Compares two archives structurally and byte-by-byte (accepting file paths or open `BigArchive` instances). Returns a `BigDiffResult` exposing `.added`, `.removed`, `.modified`, `.unchanged` (`list[BigEntry]`), and `.has_differences` (`bool`).
+Compares two archives or overlays structurally and byte-by-byte (supporting any mix of file paths, `BigArchive`, and `BigOverlay` handles). Returns a `BigDiffResult` exposing `.added`, `.removed`, `.unchanged` (`list[BigEntry]`), `.modified` (`list[BigDiffModifiedEntry]`), and `.has_differences` (`bool`). Returning `False` from `progress_callback` raises `BigCancelledError`.
 
 ### `create_patch(base_archive, target_archive, output_file, filter_pattern=None, progress_callback=None) -> None`
 ```python
 def create_patch(
-    base_archive: str | os.PathLike[str] | BigArchive,
-    target_archive: str | os.PathLike[str] | BigArchive,
+    base_archive: str | os.PathLike[str] | BigArchive | BigOverlay,
+    target_archive: str | os.PathLike[str] | BigArchive | BigOverlay,
     output_file: str | os.PathLike[str],
-    filter_pattern: str | None = None,
+    filter_pattern: str | Sequence[str] | None = None,
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
 ) -> None
 ```
-Writes a minimal standalone delta patch `.big` archive containing only entries that were added or modified in `target_archive`. Rejects overwriting either input archive (`ValueError`).
+Writes a minimal standalone delta patch `.big` archive containing only entries that were added or modified in `target_archive`. Rejects overwriting any input or mounted overlay archive (`ValueError`).
 
 ### `create_patch_to_memory(base_archive, target_archive, filter_pattern=None, progress_callback=None) -> bytes`
 ```python
 def create_patch_to_memory(
-    base_archive: str | os.PathLike[str] | BigArchive,
-    target_archive: str | os.PathLike[str] | BigArchive,
-    filter_pattern: str | None = None,
+    base_archive: str | os.PathLike[str] | BigArchive | BigOverlay,
+    target_archive: str | os.PathLike[str] | BigArchive | BigOverlay,
+    filter_pattern: str | Sequence[str] | None = None,
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
 ) -> bytes
 ```
 In-memory counterpart to `create_patch()`, returning the serialized delta patch as `bytes`.
 
 ### `BigDiff`
-Low-level native comparison class exposing static overloads `BigDiff.compare(...)`, `BigDiff.create_patch(...)`, and `BigDiff.create_patch_to_memory(...)` for both `BigArchive` pairs and filesystem path pairs.
+Low-level native comparison class exposing static overloads `BigDiff.compare(...)`, `BigDiff.create_patch(...)`, and `BigDiff.create_patch_to_memory(...)` for filesystem path pairs and all `BigArchive` / `BigOverlay` combinations.
 
 ---
 
@@ -250,10 +261,13 @@ Constructs a SAGE engine "last-wins" virtual file tree from either a directory (
 `BigOverlay` supports context management (`with load_overlay(...) as overlay:`), incremental mounting, and asset reading:
 * **Factories & Mounting**: `BigOverlay()`, `BigOverlay.from_directory(dir_path)`, `BigOverlay.from_archives(archive_paths)`, `.mount(archive_path)`.
 * **Properties & Lifecycle**: `.mounted_archives -> list[Path]`, `.closed -> bool`, `.close() -> None`.
-* **Lookup & I/O**:
-  * `get_entries(filter_pattern: str = "") -> list[BigOverlayEntry]`: Returns deduplicated effective entries sorted alphabetically.
-  * `resolve(entry_name: str) -> BigOverlayEntry`: Resolves the winning entry record.
-  * `read_entry(entry_name: str) -> bytes`: Reads the winning payload into memory.
+* **Lookup, Extraction & I/O**:
+  * `get_entries(filter_pattern: str | Sequence[str] | None = "") -> list[BigOverlayEntry]`: Returns deduplicated effective entries sorted alphabetically.
+  * `resolve(entry_name: str) -> BigOverlayEntry`: Resolves the winning entry record (raises `BigEntryNotFoundError` if absent).
+  * `resolve_all(entry_name: str) -> list[BigOverlayEntry]`: Returns the full load-order override chain (oldest/base archive first, newest/winning archive last; raises `BigEntryNotFoundError` if absent).
+  * `find_overwrites(output_dir, filter_pattern="") -> list[BigOverwriteEntry]`: Scans `output_dir` for existing file or directory collisions across winning overlay entries.
+  * `extract_all(output_dir, progress_callback=None, filter_pattern="", create_directories=True, safe_mode=False) -> None`: Extracts winning overlay entries across mounted archives with optional transactional `safe_mode` rollback and `BigCancelledError` cancellation.
+  * `read_entry(entry_name: str, max_bytes: int | None = None) -> bytes`: Reads the winning payload (or bounded prefix) into memory.
   * `stream_entry(entry_name: str, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams the winning payload in chunks.
 
 Each `BigOverlayEntry` supports value semantics (`__eq__`, `__lt__`, `__hash__`) and exposes `.entry` (`BigEntry`), `.source_archive` (`Path`), `.override_count` (`int`), `.name`, `.size`, and `.offset`.
