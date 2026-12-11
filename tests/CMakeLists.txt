@@ -92,8 +92,32 @@ target_compile_options(lotm_strings_tests PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
 )
 
+# Lua
+add_executable(lotm_lua_tests
+    cpp/main.cpp
+    cpp/lua/test_lua_lexer.cpp
+    cpp/lua/test_lua_parser.cpp
+    cpp/lua/test_lua_linter.cpp
+    cpp/lua/test_lua_formatter.cpp
+    cpp/lua/test_lua_refactor.cpp
+)
+
+target_link_libraries(lotm_lua_tests PRIVATE
+    lotm_core
+    lotm_lua
+    Catch2::Catch2
+)
+
+target_compile_features(lotm_lua_tests PRIVATE cxx_std_20)
+
+target_compile_options(lotm_lua_tests PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive->
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
+)
+
 include(CTest)
 include(Catch)
 catch_discover_tests(lotm_big_tests)
 catch_discover_tests(lotm_ini_tests)
 catch_discover_tests(lotm_strings_tests)
+catch_discover_tests(lotm_lua_tests)
