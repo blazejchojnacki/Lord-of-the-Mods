@@ -1158,3 +1158,227 @@ TEST_CASE("INI Repair: ConstructFile::repair(true) unsafe mode, 0-arg '=' rule, 
         CHECK(nested_stmt_ptr->comment == "; nested stray");
     }
 }
+
+TEST_CASE("INI Diagnostics: ConstructFile::validate() embedded BeginScript Lua validation and opt-out", "[ini][diagnostics][lua]") {
+    SECTION("Valid Lua 4.0 and SAGE INI comments inside BeginScript produce zero diagnostics") {
+        const std::string valid_ini =
+            "Object GondorHero\n"
+            "    Draw = W3DScriptedModelDraw ModuleTag_Draw\n"
+            "        AnimationState = MOVING\n"
+            "            BeginScript\n"
+            "                ; INI semicolon comment\n"
+            "                // INI slash comment\n"
+            "                -- Lua comment\n"
+            "                local x = 1\n"
+            "                if Prev == \"A\" then\n"
+            "                    CurDrawableShowSubObject(\"AXE\")\n"
+            "                end\n"
+            "            EndScript\n"
+            "            BeginScript Empty\n"
+            "            EndScript\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+
+        ConstructFile cf{ "valid_scripts.ini", true, valid_ini };
+        CHECK(cf.errors.empty());
+        CHECK(cf.validate().empty());
+        CHECK(cf.validate(true, lotm::lua::LuaDialectId::Lua40).empty());
+    }
+
+    SECTION("Broken Lua syntax and Lua 4.0 incompatible syntax emit lua-* Error diagnostics with adjusted file lines") {
+        const std::string broken_ini =
+            "Object BrokenHero\n"                  // 1
+            "    BeginScript Unclosed\n"           // 2
+            "        if x then\n"                  // 3 (BeginScript line 1)
+            "            y()\n"                    // 4
+            "    EndScript\n"                      // 5
+            "    BeginScript LocalFn\n"            // 6
+            "        local function f() end\n"     // 7 (BeginScript line 1)
+            "    EndScript\n"                      // 8
+            "    BeginScript Modulo\n"             // 9
+            "        local x = 5\n"                // 10 (BeginScript line 1)
+            "        local a = x % 2\n"            // 11 (BeginScript line 2, col 13)
+            "    EndScript\n"                      // 12
+            "    BeginScript BlockCmt\n"           // 13
+            "        --[[ block ]]\n"              // 14 (BeginScript line 1, col 1)
+            "    EndScript\n"                      // 15
+            "End\n";                               // 16
+
+        ConstructFile cf{ "script_errors.ini", true, broken_ini };
+        CHECK(cf.errors.empty());
+
+        const auto diags = cf.validate();
+        REQUIRE(diags.size() == 4);
+
+        for (const auto& d : diags) {
+            CHECK(d.severity == DiagnosticSeverity::Error);
+            CHECK(d.code.starts_with(DIAG_LUA_PREFIX));
+        }
+
+        const auto* d_unclosed = find_by_code(diags, "lua-unclosed-block");
+        REQUIRE(d_unclosed != nullptr);
+        CHECK(d_unclosed->line == 3);
+        CHECK(d_unclosed->column == 1);
+        CHECK(d_unclosed->message.starts_with("script_errors.ini (BeginScript line 1): "));
+
+        const auto* d_local_fn = find_by_code(diags, "lua-compat-local-function");
+        REQUIRE(d_local_fn != nullptr);
+        CHECK(d_local_fn->line == 7);
+        CHECK(d_local_fn->column == 7);
+        CHECK(d_local_fn->message.starts_with("script_errors.ini (BeginScript line 1): "));
+
+        const auto* d_modulo = find_by_code(diags, "lua-compat-modulo-operator");
+        REQUIRE(d_modulo != nullptr);
+        CHECK(d_modulo->line == 11);
+        CHECK(d_modulo->column == 13);
+        CHECK(d_modulo->message.starts_with("script_errors.ini (BeginScript line 2): "));
+
+        const auto* d_block_cmt = find_by_code(diags, "lua-compat-block-comment");
+        REQUIRE(d_block_cmt != nullptr);
+        CHECK(d_block_cmt->line == 14);
+        CHECK(d_block_cmt->column == 1);
+        CHECK(d_block_cmt->message.starts_with("script_errors.ini (BeginScript line 1): "));
+
+        // Explicit Lua40 dialect call produces identical diagnostics
+        CHECK(cf.validate(true, lotm::lua::LuaDialectId::Lua40) == diags);
+    }
+
+    SECTION("Synthetic ScriptNode with source_line 0 and empty filename validates cleanly without leading space") {
+        ConstructFile cf;
+        cf.append(ScriptNode{
+            "BeginScript",
+            "",
+            "",
+            "",
+            "EndScript",
+            "",
+            { "local x = 1", "local a = x % 2" },
+            0,
+            0
+        });
+
+        const auto diags = cf.validate();
+        REQUIRE(diags.size() == 1);
+        CHECK(diags[0].severity == DiagnosticSeverity::Error);
+        CHECK(diags[0].code == "lua-compat-modulo-operator");
+        CHECK(diags[0].line == 2);
+        CHECK(diags[0].column == 13);
+        CHECK(diags[0].message.starts_with("(BeginScript line 2): "));
+    }
+
+    SECTION("Opt-out validate(false) skips Lua validation while preserving INI structural errors") {
+        ConstructFile cf;
+        cf.name = "opt_out.ini";
+
+        // Unclosed BeginScript with broken Lua
+        cf.append(ScriptNode{
+            "BeginScript",
+            "UnclosedScr",
+            "",
+            "",
+            "",
+            "",
+            { "if x then" },
+            2,
+            0
+        });
+
+        // Depth-exceeded ScriptNode with Lua 5.x syntax
+        {
+            ConstructLevel chain = make_nested_chain(MAX_INI_DEPTH, 16);
+            ConstructLevel* cursor = &chain;
+            while (!cursor->items.empty()) {
+                cursor = &std::get<ConstructLevel>(cursor->items[0]);
+            }
+            cursor->append(ScriptNode{
+                "BeginScript",
+                "DeepScr",
+                "",
+                "",
+                "EndScript",
+                "",
+                { "local function f() end" },
+                20,
+                22
+            });
+            cf.append(std::move(chain));
+        }
+
+        // Bounds-exceeded ScriptNode with Lua 5.x syntax
+        ScriptNode over_id{
+            "BeginScript",
+            "Ok",
+            "",
+            "",
+            "EndScript",
+            "",
+            { "local a = x % 2" },
+            30,
+            32
+        };
+        over_id.identifier = std::string(SAGE_MAX_IDENTIFIER_LEN + 1, 'Z');
+        cf.append(std::move(over_id));
+
+        const auto full_diags = cf.validate();
+        CHECK(count_by_code(full_diags, DIAG_UNCLOSED_BLOCK) == 1);
+        CHECK(count_by_code(full_diags, DIAG_DEPTH_EXCEEDED) == 1);
+        CHECK(count_by_code(full_diags, DIAG_BOUNDS_EXCEEDED) == 1);
+        CHECK(count_by_code(full_diags, "lua-unclosed-block") == 1);
+        CHECK(count_by_code(full_diags, "lua-compat-local-function") == 1);
+        CHECK(count_by_code(full_diags, "lua-compat-modulo-operator") == 1);
+        CHECK(full_diags.size() == 6);
+
+        const auto ini_only_diags = cf.validate(false);
+        CHECK(ini_only_diags.size() == 3);
+        CHECK(count_by_code(ini_only_diags, DIAG_UNCLOSED_BLOCK) == 1);
+        CHECK(count_by_code(ini_only_diags, DIAG_DEPTH_EXCEEDED) == 1);
+        CHECK(count_by_code(ini_only_diags, DIAG_BOUNDS_EXCEEDED) == 1);
+        CHECK_FALSE(std::ranges::any_of(ini_only_diags, [](const IniDiagnostic& d) {
+            return d.code.starts_with(DIAG_LUA_PREFIX);
+        }));
+    }
+
+    SECTION("Oversized BeginScript exceeding MAX_LUA_SCRIPT_SIZE emits lua-size-exceeded without copying script") {
+        const std::string half(lotm::lua::MAX_LUA_SCRIPT_SIZE / 2 + 1, 'a');
+
+        // Overflow triggered by line.size() > remaining bytes (with named file and source_line > 0)
+        ConstructFile cf_named;
+        cf_named.name = "oversized.ini";
+        cf_named.append(ScriptNode{
+            "BeginScript", "OverLine", "", "", "EndScript", "",
+            { half, half },
+            10,
+            13
+        });
+
+        const auto named_diags = cf_named.validate();
+        REQUIRE(named_diags.size() == 1);
+        CHECK(named_diags[0].severity == DiagnosticSeverity::Error);
+        CHECK(named_diags[0].code == "lua-size-exceeded");
+        CHECK(named_diags[0].line == 11);
+        CHECK(named_diags[0].column == 1);
+        CHECK(named_diags[0].message.starts_with("oversized.ini (BeginScript line 1): Security abort: Lua script size exceeds maximum limit ("));
+
+        // Overflow triggered by trailing newline byte (with empty file name and source_line == 0)
+        ConstructFile cf_unnamed;
+        std::string exact_rest(lotm::lua::MAX_LUA_SCRIPT_SIZE - half.size() - 1, 'b');
+        cf_unnamed.append(ScriptNode{
+            "BeginScript", "OverNl", "", "", "EndScript", "",
+            { half, std::move(exact_rest) },
+            0,
+            0
+        });
+
+        const auto unnamed_diags = cf_unnamed.validate();
+        REQUIRE(unnamed_diags.size() == 1);
+        CHECK(unnamed_diags[0].severity == DiagnosticSeverity::Error);
+        CHECK(unnamed_diags[0].code == "lua-size-exceeded");
+        CHECK(unnamed_diags[0].line == 1);
+        CHECK(unnamed_diags[0].column == 1);
+        CHECK(unnamed_diags[0].message.starts_with("(BeginScript line 1): Security abort: Lua script size exceeds maximum limit ("));
+
+        // Opt-out validate(false) skips the Lua size check cleanly
+        CHECK(cf_named.validate(false).empty());
+    }
+}
