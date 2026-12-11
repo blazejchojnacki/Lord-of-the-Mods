@@ -10,9 +10,15 @@
 #include "parser_utils.hpp"
 #include "ini/parser.hpp"
 #include <core/text_utils.hpp>
+#include <lua/formatter.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <span>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace lotm::ini {
@@ -160,16 +166,113 @@ namespace lotm::ini {
             return header;
         }
 
+        [[nodiscard]] lotm::lua::LuaFormatOptions resolve_lua_options(const IniFormatOptions& options) {
+            if (options.lua_options.has_value()) {
+                return *options.lua_options;
+            }
+            lotm::lua::LuaFormatOptions lua_opts;
+            lua_opts.indent = options.indent;
+            lua_opts.normalize_comments = options.normalize_comments;
+            lua_opts.coalesce_blank_lines = options.coalesce_blank_lines;
+            lua_opts.allow_ini_comments = true;
+            return lua_opts;
+        }
+
+        [[nodiscard]] std::string join_script_lines(const std::vector<std::string>& lines) {
+            if (lines.empty()) {
+                return {};
+            }
+            std::size_t total = lines.size();
+            for (const std::string& line : lines) {
+                total += line.size();
+            }
+            std::string joined;
+            joined.reserve(total);
+            for (const std::string& line : lines) {
+                joined.append(line);
+                joined.push_back('\n');
+            }
+            return joined;
+        }
+
+        [[nodiscard]] std::string format_script_warning(
+            std::string_view source_name,
+            std::size_t script_source_line,
+            const lotm::lua::LuaDiagnostic& diag
+        ) {
+            std::string msg;
+            if (!source_name.empty()) {
+                msg.append(source_name);
+                msg.push_back(' ');
+            }
+            msg.append("(BeginScript line ");
+            msg.append(std::to_string(diag.line));
+            if (script_source_line > 0) {
+                msg.append(", file line ");
+                msg.append(std::to_string(script_source_line + diag.line));
+            }
+            msg.append("): [");
+            msg.append(diag.code);
+            msg.append("] ");
+            msg.append(diag.message);
+            return msg;
+        }
+
+        [[nodiscard]] std::string collapse_triple_newlines_preserving(
+            const std::string& text,
+            std::span<const std::pair<std::size_t, std::size_t>> protected_spans
+        ) {
+            if (protected_spans.empty()) {
+                return collapse_triple_newlines(text);
+            }
+
+            std::string out;
+            out.reserve(text.size());
+            std::size_t span_idx = 0;
+            std::size_t nl_run = 0;
+
+            for (std::size_t i = 0; i < text.size(); ++i) {
+                while (span_idx < protected_spans.size() && i >= protected_spans[span_idx].second) {
+                    ++span_idx;
+                }
+                const bool in_protected =
+                    (span_idx < protected_spans.size() && i >= protected_spans[span_idx].first);
+                const char c = text[i];
+                if (in_protected) {
+                    out.push_back(c);
+                    nl_run = (c == '\n') ? (nl_run + 1) : 0;
+                }
+                else if (c == '\n') {
+                    ++nl_run;
+                    if (nl_run <= 2) {
+                        out.push_back(c);
+                    }
+                }
+                else {
+                    nl_run = 0;
+                    out.push_back(c);
+                }
+            }
+            return out;
+        }
+
     } // namespace
 
     std::string serialize_iterative(
         std::span<const SerializableNodeRef> items,
         int start_level,
         [[maybe_unused]] std::string_view file_type,
-        const IniFormatOptions& options
+        const IniFormatOptions& options,
+        std::string_view source_name,
+        std::vector<std::string>* warnings_out
     ) {
         std::string output;
         const std::string_view indent_unit = options.indent;
+        const bool preserve_script_blanks = options.coalesce_blank_lines &&
+            options.format_scripts &&
+            options.lua_options.has_value() &&
+            !options.lua_options->coalesce_blank_lines;
+        std::vector<std::pair<std::size_t, std::size_t>> protected_spans;
 
         std::vector<SerializationFrame> stack;
         stack.reserve(items.size() * 2 + 8);
@@ -258,14 +361,43 @@ namespace lotm::ini {
                     );
                     append_indented_text(output, detail::lstrip_view(header_line), frame.level, indent_unit);
 
-                    const int inner_level = frame.level + 1;
-                    for (const auto& line : node_ptr->content) {
-                        if (!line.empty()) {
-                            append_indented_text(output, line, inner_level, indent_unit);
+                    const int inner_level = std::max(0, frame.level + 1);
+                    const std::size_t body_start = output.size();
+
+                    if (options.format_scripts) {
+                        if (!node_ptr->content.empty()) {
+                            const std::string script_src = join_script_lines(node_ptr->content);
+                            const lotm::lua::LuaFormatOptions lua_opts = resolve_lua_options(options);
+                            const lotm::lua::LuaFormatResult formatted = lotm::lua::format_lua(
+                                script_src,
+                                lua_opts,
+                                static_cast<std::size_t>(inner_level)
+                            );
+                            if (formatted.had_errors && warnings_out != nullptr) {
+                                for (const auto& diag : formatted.diagnostics) {
+                                    if (diag.severity == lotm::lua::DiagnosticSeverity::Error) {
+                                        warnings_out->push_back(format_script_warning(
+                                            source_name, node_ptr->source_line, diag
+                                        ));
+                                    }
+                                }
+                            }
+                            output.append(formatted.formatted_text);
                         }
-                        else {
+                    }
+                    else {
+                        // Emit each line directly to preserve relative inner Lua indentation
+                        for (const auto& line : node_ptr->content) {
+                            if (!line.empty()) {
+                                append_indent(output, inner_level, indent_unit);
+                                output.append(line);
+                            }
                             output.push_back('\n');
                         }
+                    }
+
+                    if (preserve_script_blanks && output.size() > body_start) {
+                        protected_spans.emplace_back(body_start, output.size());
                     }
 
                     if (!node_ptr->end_token.empty()) {
@@ -332,7 +464,7 @@ namespace lotm::ini {
         }
 
         if (options.coalesce_blank_lines) {
-            return collapse_triple_newlines(output);
+            return collapse_triple_newlines_preserving(output, protected_spans);
         }
         return output;
     }
@@ -340,22 +472,43 @@ namespace lotm::ini {
     std::string ScriptNode::print(
         int level,
         std::string_view file_type,
-        const IniFormatOptions& options
+        const IniFormatOptions& options,
+        std::string_view source_name,
+        std::vector<std::string>* warnings_out
     ) const {
         const SerializableNodeRef ref{ this };
-        return serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, level, file_type, options);
+        return serialize_iterative(
+            std::span<const SerializableNodeRef>{&ref, 1},
+            level,
+            file_type,
+            options,
+            source_name,
+            warnings_out
+        );
     }
 
     std::string ConstructLevel::print(
         int level,
         std::string_view file_type,
-        const IniFormatOptions& options
+        const IniFormatOptions& options,
+        std::string_view source_name,
+        std::vector<std::string>* warnings_out
     ) const {
         const SerializableNodeRef ref{ this };
-        return serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, level, file_type, options);
+        return serialize_iterative(
+            std::span<const SerializableNodeRef>{&ref, 1},
+            level,
+            file_type,
+            options,
+            source_name,
+            warnings_out
+        );
     }
 
-    std::string ConstructFile::print(const IniFormatOptions& options) const {
+    std::string ConstructFile::print(
+        const IniFormatOptions& options,
+        std::vector<std::string>* warnings_out
+    ) const {
         std::string output;
 
         const std::string_view file_type = name.size() >= 4
@@ -365,16 +518,22 @@ namespace lotm::ini {
         for (const auto& item : items) {
             const SerializableNodeRef ref = to_serializable_ref(item);
             output.append(
-                serialize_iterative(std::span<const SerializableNodeRef>{&ref, 1}, start_level, file_type, options)
+                serialize_iterative(
+                    std::span<const SerializableNodeRef>{&ref, 1},
+                    start_level,
+                    file_type,
+                    options,
+                    name,
+                    warnings_out
+                )
             );
             if (!std::holds_alternative<const DefineNode*>(ref)) {
-                output.push_back('\n');
+                if (!options.coalesce_blank_lines || !output.ends_with("\n\n")) {
+                    output.push_back('\n');
+                }
             }
         }
 
-        if (options.coalesce_blank_lines) {
-            return collapse_triple_newlines(output);
-        }
         return output;
     }
 

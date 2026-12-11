@@ -10,6 +10,7 @@
 #include "ini/parser.hpp"
 #include <core/path_utils.hpp>
 #include <core/string_utils.hpp>
+#include <lua/dialect.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -39,7 +40,8 @@ namespace {
 
     void print_usage() {
         std::cerr << "Usage: lotm_ini_validator <path-to-ini-folder-or-file> "
-            "[--strict] [--check-roundtrip] [--canonical] [--iterations <N>] [-o <output-file>]\n";
+            "[--strict] [--check-roundtrip] [--canonical] [--format-scripts] "
+            "[--skip-scripts] [--lua-version <ver>] [--iterations <N>] [-o <output-file>]\n";
     }
 
     bool parse_positive_size(std::string_view text, std::size_t& out_value) noexcept {
@@ -69,6 +71,9 @@ int main(int argc, char* argv[]) {
     bool strict = false;
     bool check_roundtrip = false;
     bool canonical = false;
+    bool format_scripts = false;
+    bool skip_scripts = false;
+    lotm::lua::LuaDialectId lua_dialect = lotm::lua::DEFAULT_LUA_DIALECT;
     std::size_t iterations = 1;
     fs::path output_path;
 
@@ -82,6 +87,26 @@ int main(int argc, char* argv[]) {
         }
         else if (arg == "--canonical") {
             canonical = true;
+        }
+        else if (arg == "--format-scripts") {
+            format_scripts = true;
+        }
+        else if (arg == "--skip-scripts") {
+            skip_scripts = true;
+        }
+        else if (arg == "--lua-version") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --lua-version requires a Lua dialect/version argument.\n";
+                print_usage();
+                return EXIT_FAILURE;
+            }
+            const std::string_view ver_arg{ argv[++i] };
+            const auto parsed_dialect = lotm::lua::parse_dialect_id(ver_arg);
+            if (!parsed_dialect.has_value()) {
+                std::cerr << "Error: Unsupported Lua version/dialect '" << ver_arg << "'.\n";
+                return EXIT_FAILURE;
+            }
+            lua_dialect = *parsed_dialect;
         }
         else if (arg == "--iterations") {
             if (i + 1 >= argc) {
@@ -146,18 +171,34 @@ int main(int argc, char* argv[]) {
             << files.size() << " files); ignoring output path.\n";
     }
 
-    const lotm::ini::IniFormatOptions format_opts = canonical
+    lotm::ini::IniFormatOptions format_opts = canonical
         ? lotm::ini::IniFormatOptions::canonical()
         : lotm::ini::IniFormatOptions{};
+    if (format_scripts) {
+        format_opts.format_scripts = true;
+    }
+    if (format_opts.format_scripts && lua_dialect != lotm::lua::DEFAULT_LUA_DIALECT) {
+        lotm::lua::LuaFormatOptions lua_opts;
+        lua_opts.indent = format_opts.indent;
+        lua_opts.normalize_comments = format_opts.normalize_comments;
+        lua_opts.coalesce_blank_lines = format_opts.coalesce_blank_lines;
+        lua_opts.allow_ini_comments = true;
+        lua_opts.dialect = lua_dialect;
+        format_opts.lua_options = lua_opts;
+    }
 
     std::cout << "Testing lotm::ini against " << files.size() << " files"
         << (iterations > 1 ? " (" + std::to_string(iterations) + " iterations)" : "")
         << (canonical ? " [canonical]" : "")
+        << (format_opts.format_scripts && !canonical ? " [format-scripts]" : "")
+        << (skip_scripts ? " [skip-scripts]" : "")
         << "...\n";
 
     std::size_t clean_passes = 0;
     std::size_t failed = 0;
     std::size_t roundtrip_mismatches = 0;
+    std::size_t script_error_files = 0;
+    std::size_t script_warning_count = 0;
     std::vector<std::pair<std::string, std::vector<std::string>>> files_with_errors;
 
     std::chrono::nanoseconds total_parse_ns{ 0 };
@@ -199,11 +240,46 @@ int main(int argc, char* argv[]) {
                     }
                 }
 
+                bool has_script_errors = false;
+                if (record_diagnostics && !skip_scripts) {
+                    const auto diags = parsed.validate(true, lua_dialect);
+                    std::vector<std::string> lua_errs;
+                    for (const auto& d : diags) {
+                        if (d.severity == lotm::ini::DiagnosticSeverity::Error &&
+                            d.code.starts_with(lotm::ini::DIAG_LUA_PREFIX)) {
+                            lua_errs.push_back("[" + d.code + "] line " + std::to_string(d.line) + ": " + d.message);
+                        }
+                    }
+                    if (!lua_errs.empty()) {
+                        has_script_errors = true;
+                        ++script_error_files;
+                        std::cerr << "[LUA SCRIPT ERROR] " << path_str << ":\n";
+                        for (const auto& le : lua_errs) {
+                            std::cerr << "  - " << le << '\n';
+                        }
+                        if (strict) {
+                            ++failed;
+                        }
+                    }
+                }
+
+                std::vector<std::string> script_warnings;
                 const auto ser_begin = std::chrono::steady_clock::now();
-                const std::string serialized = parsed.print(format_opts);
+                const std::string serialized = parsed.print(
+                    format_opts,
+                    record_diagnostics ? &script_warnings : nullptr
+                );
                 const auto ser_end = std::chrono::steady_clock::now();
                 total_serialize_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(ser_end - ser_begin);
                 total_serialized_bytes += serialized.size();
+
+                if (record_diagnostics && !script_warnings.empty()) {
+                    script_warning_count += script_warnings.size();
+                    std::cerr << "[LUA FORMAT WARNING] " << path_str << ":\n";
+                    for (const auto& w : script_warnings) {
+                        std::cerr << "  - " << w << '\n';
+                    }
+                }
 
                 if (record_diagnostics && !output_path.empty() && files.size() == 1) {
                     std::ofstream out_file(output_path, std::ios::binary);
@@ -231,7 +307,7 @@ int main(int argc, char* argv[]) {
                     }
                 }
 
-                if (record_diagnostics && !has_errors) {
+                if (record_diagnostics && !has_errors && !has_script_errors) {
                     ++clean_passes;
                 }
             }
@@ -263,6 +339,8 @@ int main(int argc, char* argv[]) {
         << "Iterations:           " << iterations << '\n'
         << "Passed (Clean):       " << clean_passes << '\n'
         << "Files with Errors:    " << files_with_errors.size() << '\n'
+        << "Script Error Files:   " << script_error_files << '\n'
+        << "Script Warnings:      " << script_warning_count << '\n'
         << "Failed:               " << failed << '\n'
         << "Roundtrip Mismatches: " << roundtrip_mismatches << '\n'
         << "Total Data (MiB):     " << parsed_mib << '\n'

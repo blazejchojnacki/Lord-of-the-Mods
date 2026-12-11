@@ -9,6 +9,7 @@
 
 #include "validation_rules.hpp"
 #include "ini/parser.hpp"
+#include <lua/ast.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -31,7 +32,10 @@ namespace lotm::ini {
 
     } // namespace
 
-    std::vector<IniDiagnostic> ConstructFile::validate() const {
+    std::vector<IniDiagnostic> ConstructFile::validate(
+        bool validate_scripts,
+        lotm::lua::LuaDialectId lua_dialect
+    ) const {
         std::vector<IniDiagnostic> diagnostics;
         const int base_depth = std::clamp(start_level, 0, static_cast<int>(MAX_INI_DEPTH));
 
@@ -94,6 +98,44 @@ namespace lotm::ini {
                             1,
                             std::string{ DIAG_BOUNDS_EXCEEDED }
                         });
+                    }
+                    if (validate_scripts && !node.content.empty()) {
+                        std::string script_source;
+                        std::size_t total_bytes = node.content.size();
+                        for (const std::string& line : node.content) {
+                            total_bytes += line.size();
+                        }
+                        script_source.reserve(total_bytes);
+                        for (const std::string& line : node.content) {
+                            script_source.append(line);
+                            script_source.push_back('\n');
+                        }
+                        const auto lua_diags = lotm::lua::validate_lua(script_source, true, lua_dialect);
+                        for (const auto& ld : lua_diags) {
+                            const DiagnosticSeverity mapped_sev =
+                                (ld.severity == lotm::lua::DiagnosticSeverity::Error)
+                                ? DiagnosticSeverity::Error
+                                : DiagnosticSeverity::Warning;
+                            const std::size_t file_line = (node.source_line > 0)
+                                ? (node.source_line + ld.line)
+                                : ld.line;
+                            std::string msg;
+                            if (!name.empty()) {
+                                msg.append(name);
+                                msg.push_back(' ');
+                            }
+                            msg.append("(BeginScript line ");
+                            msg.append(std::to_string(ld.line));
+                            msg.append("): ");
+                            msg.append(ld.message);
+                            diagnostics.push_back(IniDiagnostic{
+                                std::move(msg),
+                                mapped_sev,
+                                file_line,
+                                ld.column,
+                                std::string{ DIAG_LUA_PREFIX } + ld.code
+                            });
+                        }
                     }
                 }
                 else if constexpr (std::is_same_v<NodeT, ConstructLevel>) {
