@@ -1,185 +1,184 @@
 # Lord-of-the-Mods
-# Lua Support Architecture & Implementation Plan
+# SAGE Engine Lua Support Guide
 
-This document captures the architectural analysis, design decisions, and phased implementation plan for introducing first-class SAGE Lua formatting, validation, static linting, refactoring, and minification into Lord of the Mods (`lotm`), covering both embedded `BeginScript ... EndScript` blocks inside `.ini`/`.inc` files and standalone `.lua` script files.
+Lord of the Mods (`lotm.lua`) provides a zero-dependency C++20 engine and Python API for parsing, validating, linting, formatting, refactoring, and minifying SAGE engine Lua scripts—covering both embedded `BeginScript ... EndScript` blocks inside `.ini`/`.inc` files and standalone `.lua` script libraries (`data/scripts/*.lua`).
 
 ---
 
-## 1. Context & Design Decisions
+## 1. SAGE Engine Lua Dialect & Version Support
 
-### 1.1 SAGE Engine Lua Dialect
-BFME / SAGE games embed **Lua 4.0** in two contexts:
-1. **Inline INI scripts (`BeginScript ... EndScript`):** Primarily inside `W3DScriptedModelDraw` (`AnimationState`, `DefaultModelConditionState`, `TransitionState`) blocks, invoking engine hooks such as `CurDrawablePrevAnimationState`, `CurDrawableSetTransitionAnimState`, `CurDrawableShowSubObject`, and `CurDrawableHideSubObject`.
-2. **Standalone `.lua` files:** Packed inside `.big` archives (e.g., `data/scripts/scripts.lua`, `lib.lua`, and mod script libraries).
+### 1.1 Default Target: EA BFME2 / RotWK (Lua 4.0 / 4.0.1)
+Electronic Arts' SAGE engine across *The Battle for Middle-earth*, *The Battle for Middle-earth II* (*BFME2*), and *The Rise of the Witch-king* (*RotWK*) embeds **Lua 4.0 (4.0.1)** in two contexts:
 
-Key dialect quirks that preclude using an off-the-shelf Lua 5.x parser or external runtime dependency:
-* **Hybrid INI/Lua comments inside `BeginScript`:** Because the SAGE engine's INI reader strips INI comments before handing the script body to Lua, retail BFME `.ini` files routinely mix Lua comments (`--`, `--[[...]]`) with SAGE INI comments (`;` and `//`, e.g., `; CurDrawableShowSubObject("AXE02")` or `;; Define "Prev"`). Stock Lua parsers treat `;` as an empty statement separator and reject trailing comment text or `//` as syntax errors.
-* **Lua 4.0 syntax divergence from Lua 5.x:** Modern Lua 5.x syntax (`#t`, `%`, `...`, `for k, v in pairs(t)`, `goto`) and C-style operators (`!=`, `&&`, `||`) are rejected by BFME's Lua 4.0 VM.
-* **Zero-dependency C++20 / `abi3` packaging:** `lotm` ships as a self-contained Windows x64 `abi3` wheel with zero Python runtime dependencies and standalone C++20 static libraries (`lotm_core`, `lotm_big`, `lotm_strings`, `lotm_lua`, `lotm_ini`) consumed by Catch2 and `tools/ini_validator.cpp`.
+1. **Inline INI scripts (`BeginScript ... EndScript`):** Embedded primarily inside `W3DScriptedModelDraw` (`AnimationState`, `DefaultModelConditionState`, `TransitionState`) blocks, invoking engine hooks such as `CurDrawablePrevAnimationState`, `CurDrawableSetTransitionAnimState`, `CurDrawableShowSubObject`, and `CurDrawableHideSubObject`.
+2. **Standalone `.lua` files:** Packed inside `.big` archives (such as `data/scripts/scripts.lua`, `lib.lua`, and mod script libraries).
 
-### 1.2 Locked-In Design Decisions
+Because the SAGE runtime differs sharply from modern Lua 5.x, `lotm.lua` defaults strictly to the **Lua 4.0 (`"4.0"`)** dialect profile and treats SAGE's embedded scripting quirks natively:
 
-| Topic | Decision |
+* **Hybrid INI/Lua Comments inside `BeginScript`:** Because SAGE's INI reader strips INI comments before handing a `BeginScript` body to the Lua VM, retail `.ini` scripts routinely mix Lua `--` comments with SAGE INI comments (`;` and `//`, e.g., `; CurDrawableShowSubObject("AXE02")`). When `allow_ini_comments=True` (the default for embedded INI scripts), `lotm.lua` recognises `;` and `//` outside string literals while preserving URLs such as `http://`.
+* **`EndScript` Line-Level Precedence:** SAGE's INI parser terminates `BeginScript` blocks on any line whose first token is `EndScript` (case-insensitively) before Lua parses the body, so `EndScript` always closes the enclosing `ScriptNode`.
+
+### 1.2 Strict Dialect Compatibility Rules (Lua 4.0)
+Any syntax or construct unsupported by the active Lua version raises a **compatibility error** (`severity="error"`), preventing scripts that would fail to load in the game engine from silently passing validation.
+
+| Construct | Lua 4.0 (`"4.0"`, default) Behaviour |
 |---|---|
-| **Domain Architecture** | Separate first-class domain: `lotm_lua` (C++20 static library) and `lotm.lua` (Python package), with `lotm_ini` delegating `ScriptNode` formatting to `lotm_lua`. |
-| **Exceptions & Diagnostics** | Mirror `lotm.ini` and `lotm.strings`: `LuaError(ValueError)` -> `LuaParseError`, `LuaIoError`, `LuaSecurityError`; `LuaDiagnostic` exposes `message`, `severity` (`"error"` \| `"warning"`), 1-based `line`, `column`, and `code`. |
-| **Warning Semantics** | `LuaScriptWarning` is a **non-breaking** Python warning (`UserWarning` subclass) emitted via `PyErr_WarnEx` (CPython `abi3` Limited API). On any lexical or structural error, formatting falls back non-destructively to raw lines. Callers can still promote it to an exception via `warnings.simplefilter("error", LuaScriptWarning)`. |
-| **Single-Line Blocks** | Personalisable via `LuaFormatOptions.expand_single_line_blocks`, defaulting to **`True`** (split single-line `if ... then ... end` into multi-line indented blocks). |
-| **INI Opt-In & CLI** | Formatting scripts during INI serialization is **opt-in** (`IniFormatOptions.format_scripts = False` by default to keep lossless roundtrips intact). `lotm ini fix` adds `--format-scripts`, and **`--canonical` includes `--format-scripts`**. `lotm lua` follows action-first symmetry (`check`, help-by-default `fix`, `inspect`). |
-| **Warning Ergonomics** | `LuaScriptWarning` is defined in `lotm._core.lua` / `lotm.lua` and re-exported in `lotm.ini` so INI users do not have to import `lotm.lua` just to filter warnings. |
+| `%ident` upvalues inside nested functions (`return %x`) | **Valid** Lua 4.0 upvalue syntax |
+| Vararg parameter lists (`function f(a, ...)`) | **Valid** Lua 4.0 syntax (binds implicit local `arg` table) |
+| Table traversal loop (`for k, v in tbl do ... end`) | **Valid** Lua 4.0 two-variable table `for` loop |
+| Nested long strings (`[[ outer [[ inner ]] outer ]]`) | **Valid** Lua 4.0 nested long-bracket string literal |
+| `true` / `false` identifiers | **Valid** (treated as standard identifiers/constants, not reserved keywords, matching Lua 4.0 where only `nil` is falsy) |
+| Block comments (`--[[...]]`) | **Compatibility Error** (introduced in Lua 5.0) |
+| Equal-sign long brackets (`[=[...]=]`) | **Compatibility Error** (introduced in Lua 5.1) |
+| Length operator (`#t`) | **Compatibility Error** (introduced in Lua 5.1) |
+| Binary modulo operator (`a % b`) | **Compatibility Error** (introduced in Lua 5.1; distinct from Lua 4.0 unary `%ident` upvalues) |
+| Vararg expression in function body (`return ...`, `g(...)`) | **Compatibility Error** (introduced in Lua 5.1) |
+| Generic iterator `for` (`for k, v in pairs(t)`, `ipairs(t)`, or 3+ loop vars) | **Compatibility Error** (introduced in Lua 5.0) |
+| `goto` / `::label::` statements | **Compatibility Error** (introduced in Lua 5.2) |
+| Non-Lua C-style operators (`!=`, `&&`, `||`) | **Compatibility Error** (use `~=`, `and`, `or`) |
+
+### 1.3 Selecting & Extending Lua Dialect Versions
+While `lotm.lua` pins its default to **`"4.0"`** for EA BFME2 / RotWK, dialect rules are decoupled behind an extensible version profile system so future engine targets or total-conversion forks (for example, an older Lua 3.x engine or a custom Lua 5.x runtime) can be supported cleanly:
+
+* **CLI Selection:** Pass `--lua-version <version>` (default: `4.0`) to `lotm lua check`, `lotm lua fix`, `lotm lua inspect`, `lotm ini check`, or `lotm ini fix`.
+* **Python API Selection:** Pass `dialect` (or `LuaDialect`) to `parse_lua()`, `validate_lua()`, `lint_lua()`, `format_lua()`, `ConstructFile.validate()`, or `LuaFormatOptions`.
+* **Developer Extensibility:** Each Lua dialect is defined as a self-contained, compile-time `.rodata` feature profile under `include/lua/dialects/` (declaring keyword tables, comment syntax, long-bracket rules, operator support, `for`-loop forms, and upvalue/vararg rules) and registered in `include/lua/dialect.hpp`. Adding support for another Lua version requires adding a new dialect profile file and registering its identifier—without rewriting the lexer, parser, or formatter core.
 
 ---
 
-## 2. Dependency Graph & Repository Layout
+## 2. Embedded `BeginScript` Integration in `.ini` / `.inc`
 
-### 2.1 Acyclic C++ Target Layering
-Separating `lotm_lua` mirrors the existing `lotm_big` / `lotm_strings` / `lotm_ini` architecture and keeps dependencies strictly acyclic, reusing `lotm_core`'s `MMapFile`, `prepare_utf8_view`, `TextEncoding`, and `text_utils` directly:
+### 2.1 Automatic Script Validation (Opt-Out via `--skip-scripts`)
+Because broken Lua inside `BeginScript` blocks silently breaks unit animations and scripted behaviours in-game, `lotm.ini` validates embedded Lua scripts **together with INI structure by default**:
 
-```text
-lotm_core (STATIC: endian, path_utils, string_utils, text_utils, exceptions, stable_vector, sage_limits, encoding, mmap_file)
-    ├── lotm_big      (STATIC)
-    ├── lotm_strings  (STATIC)
-    └── lotm_lua      (STATIC)
-            └── lotm_ini  (STATIC, links lotm_core + lotm_lua)
-                    └── _core  (nanobind STABLE_ABI .pyd, links lotm_big + lotm_strings + lotm_lua + lotm_ini)
+* `ConstructFile.validate()` and `validate_ini()` validate every `ScriptNode` using the active Lua dialect (`4.0` by default) and report Lua lexical, structural, and compatibility diagnostics with adjusted `.ini` line numbers.
+* To skip Lua validation during pure INI structural checks, pass `validate_scripts=False` in Python or `--skip-scripts` on the CLI:
+
+```powershell
+lotm ini check "mod_workspace/data/ini"
+lotm ini check "mod_workspace/data/ini" --skip-scripts
+lotm ini check "mod_workspace/data/ini" --lua-version 4.0
 ```
 
-### 2.2 C++20 Component Breakdown (`lotm_lua`)
-Putting lexing, structural AST extraction, linting, formatting, minification, and refactoring into a single file would create a hard-to-test monolith. `lotm_lua` is split into focused responsibilities:
+### 2.2 Relative Indentation Preservation & Opt-In Script Formatting
+* **Lossless Default (`format_scripts=False`):** Parsing `BeginScript ... EndScript` preserves relative inner Lua indentation by stripping only the shared leading whitespace prefix across non-empty lines. Default `.print()` re-bases the script cleanly at the enclosing block's indentation level without modifying Lua tokens.
+* **Opt-In Formatting (`format_scripts=True`):** Set `IniFormatOptions(format_scripts=True)` (or use `IniFormatOptions.canonical()`, `lotm ini fix --format-scripts`, `lotm ini check --format-scripts`, or `--canonical` / `--tidy`) to re-lex, validate, and format embedded Lua scripts deterministically.
+* **`lua_options` Inheritance:** When `IniFormatOptions.lua_options` is `None` (default), embedded script formatting automatically inherits `indent`, `normalize_comments`, and `coalesce_blank_lines` from `IniFormatOptions` with `allow_ini_comments=True`. Supplying an explicit `LuaFormatOptions` overrides those settings directly.
 
-| Component | Files | Responsibility |
-|---|---|---|
-| **Exceptions, Options & Diagnostics** | `include/lua/exceptions.hpp`, `include/lua/options.hpp` | `LuaError` (`LuaParseError`, `LuaIoError`, `LuaSecurityError`), `LuaFormatOptions` (+ `.canonical()`), `LuaDiagnostic` (`message`, `severity`, 1-based `line`, `column`, `code`), `LuaFormatResult` (`formatted_text`, `diagnostics`, `had_errors`), and security limits (`MAX_LUA_DEPTH`, `MAX_LUA_SCRIPT_SIZE`). |
-| **Zero-Copy Lexer** | `include/lua/lexer.hpp`, `src/lua/lexer.cpp` | Tokenizes source text into non-owning `std::string_view` tokens with 1-based line/column and exact byte-offset tracking. Handles Lua 4.0 keywords, identifiers (including `#define` macro symbols), numeric literals, operators, strings (`"..."`, `'...'`, `[[...]]` with escape handling), Lua comments (`--`, `--[[...]]`), and optional SAGE INI comments (`;`, `//` outside quotes, preserving `http://`-style `:` prefixes). Emits lexical diagnostics for unterminated strings, unterminated block comments, and illegal characters. |
-| **Iterative Structural AST & Validator** | `include/lua/ast.hpp`, `src/lua/parser.cpp` | Iterative stack-based parser (no call-stack recursion) enforcing `MAX_LUA_DEPTH`. Validates balanced block constructs (`if/then/elseif/else/end`, `while/for/do/end`, `repeat/until`, `function/end`), balanced grouping tokens (`()`, `{}`, `[]`), missing `then`/`do`, stray `else`/`elseif`/`end`/`until`, unclosed blocks at EOF, and empty conditions (`if then`). Extracts a lightweight `LuaDocument` (`source_encoding`, `functions`, `calls`, `locals`, `globals`, `diagnostics`) and line-level formatting annotations from a single pass. |
-| **Lua 4.0 & SAGE API Linter** | `include/lua/sage_api.hpp`, `include/lua/linter.hpp`, `src/lua/linter.cpp` | Compile-time `.rodata` SAGE Lua API registry (expected arity bounds and parameter kinds: `AnimState`, `TransitionState`, `SubObject`, `Upgrade`, `AudioEvent`, `ModelCondition`). Flags Lua 5.x incompatibilities (`#t`, `%`, `...`, `for k, v in pairs(t)`, `goto`) and non-Lua operators (`!=`, `&&`, `||`), unused/shadowed locals, unreachable code, and SAGE API call arity mismatches, with extensible custom global allowlists (e.g., functions from `data/scripts/*.lua`). |
-| **Formatter, Minifier & Refactoring** | `include/lua/formatter.hpp`, `src/lua/formatter.cpp`, `src/lua/refactor.cpp` | Pure, deterministic, idempotent formatter consuming tokens, structural annotations, and `LuaFormatOptions`. Emits `LuaFormatResult`, falling back non-destructively to raw lines indented at the requested base level on lexical or structural errors. Also provides `minify_lua()` (comment/whitespace stripping for release `.big` packing) and byte-offset-accurate `rename_string_argument()` / `rename_symbol()`. |
+### 2.3 Non-Destructive Fallback & `LuaScriptWarning`
+When `format_scripts=True` encounters a lexical, structural, or dialect-compatibility error inside a `BeginScript` block:
 
-### 2.3 Planned Repository Additions & Touchpoints
-* **C++ library:**
-  * `include/lua/{exceptions,options,lexer,ast,sage_api,linter,formatter}.hpp`
-  * `src/lua/{CMakeLists.txt,lexer.cpp,parser.cpp,linter.cpp,formatter.cpp,refactor.cpp}`
-  * Root `CMakeLists.txt`: register `add_subdirectory(src/lua)` before `src/ini` and `src/bindings`.
-* **INI integration:**
-  * `include/ini/ast.hpp`: add `bool format_scripts{ false }` and `lotm::lua::LuaFormatOptions lua_options{}` to `ini::IniFormatOptions` (enabled in `IniFormatOptions::canonical()`).
-  * `src/ini/ini_parser.cpp`: preserve relative inner indentation in `ScriptNode::content` (see Section 3.4).
-  * `src/ini/serializer.cpp` & `include/ini/parser.hpp`: thread optional `std::vector<std::string>* warnings_out = nullptr` sink through `serialize_iterative` and `.print()` overloads; delegate `ScriptNode` body formatting to `lotm::lua` when `options.format_scripts` is `true`.
-  * `src/ini/CMakeLists.txt`: link `lotm_ini` against `lotm_lua`.
-* **Python bindings & stubs:**
-  * `src/bindings/bind_lua.cpp`: register `lotm._core.lua` submodule (`LuaError` hierarchy, `LuaScriptWarning`, `LuaFormatOptions`, `LuaDiagnostic`, `LuaDocument`, `LuaCallSite`, `LuaFunctionInfo`, `parse_lua*`, `format_lua`, `validate_lua`, `lint_lua`, `minify_lua`, `rename_string_argument`, `rename_symbol`, `sage_api_functions`) and helper `emit_lua_warnings(...)` using `PyErr_WarnEx`.
-  * `src/bindings/bind_ini.cpp`: bind `format_scripts` and `lua_options` on `ini.IniFormatOptions`, re-export `LuaScriptWarning` on `_core.ini`, collect `warnings_out` while GIL is released in `.print()`, and emit warnings once the GIL is reacquired.
-  * `src/bindings/CMakeLists.txt`: add `bind_lua.cpp` and link `lotm_lua`.
-  * `src/lotm/_core/`: add `lua.pyi`, export `lua` in `__init__.pyi`, and update `ini.pyi` with `IniFormatOptions` / `LuaScriptWarning` declarations.
-* **Python packages, Pipeline, Workspace & CLI:**
-  * `src/lotm/lua/`: `__init__.py`, `parser.py`, `formatter.py`, `diagnostics.py`, `refactor.py`, `cli.py`.
-  * `src/lotm/__init__.py`: export `lua` in `__all__`.
-  * `src/lotm/cli.py`: register `lua_cli.register_subparser(subparsers)` alongside `big`, `ini`, and `strings`.
-  * `src/lotm/ini/`: expose `LuaScriptWarning`, `format_scripts`, `lua_options`, `--format-scripts`, and include `--format-scripts` in `--canonical`.
-  * `src/lotm/pipeline/`: add `ArchiveEditor.open_lua()` / `edit_lua()`, `LuaFormatStage`, and `LuaValidateStage` (INI `FormatConfigStage` automatically inherits `format_scripts` via `IniFormatOptions`).
-  * `src/lotm/workspace/`: discover `.lua` files in `WorkspaceSource`, index `.lua` and `BeginScript` call sites in `WorkspaceIndex`, and add cross-reference script diagnostics in `diagnostics.py`.
-* **Tests, tools & CI:**
-  * `tests/cpp/lua/`: `test_lua_lexer.cpp`, `test_lua_parser.cpp`, `test_lua_linter.cpp`, `test_lua_formatter.cpp`, `test_lua_refactor.cpp` built into `lotm_lua_tests` in `tests/CMakeLists.txt`.
-  * `tests/python/lua/`, plus expanded `tests/python/{ini,pipeline,workspace}/` tests covering `BeginScript` formatting, `pytest.warns(LuaScriptWarning)`, `warnings.simplefilter("error", LuaScriptWarning)`, pipeline stages, and workspace cross-checks.
-  * `.github/workflows/ci.yml`: add `lotm_lua_tests.exe` to the OpenCppCoverage merge chain and smoke-test `lotm lua check/fix/inspect --help` and `import lotm.lua`.
-  * `tools/ini_validator.cpp`: add `--format-scripts` and `--validate-scripts` flags to batch-validate formatting and diagnostics against real BFME/BFME2/RotWK `.ini` corpora.
+1. Formatting **never corrupts or discards code**—it falls back non-destructively to the original dedented script lines re-indented at the block's base level.
+2. Python emits a non-breaking **`LuaScriptWarning`** (`UserWarning` subclass) carrying file and line context (for example, `weapon.ini (BeginScript line 4): unclosed 'if' block before EndScript`).
+3. `LuaScriptWarning` is exported from both `lotm.lua` and `lotm.ini` so INI callers can filter or escalate it directly without importing `lotm.lua`:
+
+```python
+import warnings
+from lotm.ini import IniFormatOptions, LuaScriptWarning, format_ini
+
+with warnings.catch_warnings():
+    warnings.simplefilter("error", LuaScriptWarning)
+    formatted = format_ini("weapon.ini", options=IniFormatOptions.canonical())
+```
 
 ---
 
-## 3. Technical Specification
+## 3. Formatting Rules & `LuaFormatOptions`
 
-### 3.1 `LuaFormatOptions` Contract
-All options are pure data fields with equality semantics (`operator==` / `__eq__`):
+`LuaFormatOptions` is a pure value type supporting equality comparisons and a `.canonical()` preset:
 
-| Field | Type | Default | Description |
+| Field | Type | Default | Behaviour |
 |---|---|---|---|
-| `indent` | `std::string` / `str` | `"    "` | Indentation unit per nesting level. |
-| `expand_single_line_blocks` | `bool` | `true` | Split single-line control blocks (e.g., `if x then y() end`) into multi-line indented blocks. When `false`, preserve valid single-line blocks on one line. |
-| `normalize_operator_spacing` | `bool` | `true` | Normalize spacing around binary operators (`==`, `~=`, `<=`, `>=`, `<`, `>`, `=`, `+`, `-`, `*`, `/`, `..`), after commas, and inside parentheses/calls while leaving string literals untouched. |
-| `normalize_comments` | `bool` | `false` | When `true`, normalize spacing after comment markers (`--`, `;`, `//`); preserves Lua `--` prefix rather than converting Lua comments to `;`. |
-| `coalesce_blank_lines` | `bool` | `false` | Collapse runs of multiple consecutive blank lines inside a script to a single blank line. |
-| `allow_ini_comments` | `bool` | `true` (in INI) / `false` (standalone `.lua`) | Treat `;` and `//` outside strings as SAGE INI line comments. |
+| `indent` | `str` | `"    "` | Indentation unit per nesting level. |
+| `expand_single_line_blocks` | `bool` | `True` | Split single-line control blocks (e.g. `if x then y() end`) into multi-line indented blocks. When `False`, preserve valid single-line blocks on one line. |
+| `normalize_operator_spacing` | `bool` | `True` | Normalise spacing around binary operators (`==`, `~=`, `<=`, `>=`, `<`, `>`, `=`, `+`, `-`, `*`, `/`, `..`), after commas, and inside parentheses/calls while leaving string literals untouched. |
+| `normalize_comments` | `bool` | `False` | Normalise spacing after comment markers (`--`, `;`, `//`); preserves `--` Lua comment prefixes rather than converting them to `;`. |
+| `coalesce_blank_lines` | `bool` | `False` | Collapse runs of multiple consecutive blank lines inside a script to a single blank line. |
+| `allow_ini_comments` | `bool` | `True` (in INI) / `False` (standalone `.lua`) | Treat `;` and `//` outside strings as SAGE INI line comments. |
+| `dialect` | `LuaDialect` / `str` | `"4.0"` | Target Lua version profile governing syntax and compatibility checks. |
 
-*Note on `IniFormatOptions` interaction:* When `ConstructFile.print(opts)` invokes `lotm::lua::format_script` for a `ScriptNode`, `opts.lua_options` is passed through with `indent` defaulting to `opts.indent`, `coalesce_blank_lines` inheriting `opts.coalesce_blank_lines` if not explicitly set, and `allow_ini_comments = true`.
+**Indentation & Idempotency Rules:**
+* **Increase indent after line:** `if ... then`, `elseif ... then`, `else`, `for ... do`, `while ... do`, `repeat`, `function(...)`.
+* **Dedent current line:** `elseif`, `else`, `end`, `until`.
+* **Continuation indent (+1 temporary level):** Multi-line boolean/expression headers (e.g. `if Prev == "STATE_A" or\n    Prev == "STATE_B" then`) and multi-line parenthesised or braced expressions.
+* **Idempotency & Encoding Preservation:** Formatting is deterministic and idempotent (`format(format(x)) == format(x)`), and file-level helpers (`format_lua`, `lotm lua fix`) preserve each file's detected `source_encoding` (`utf-8`, `utf-8-sig`, `cp1252`, `utf-16-le`, `utf-16-be`) unless `--to-utf8` / an explicit `encoding` is requested.
 
-### 3.2 Lexer, Validator & Lua 4.0 Linter Rules
-* **Keywords (Lua 4.0):** `and`, `break`, `do`, `else`, `elseif`, `end`, `for`, `function`, `if`, `local`, `nil`, `not`, `or`, `repeat`, `return`, `then`, `until`, `while` (plus `true`/`false` boolean identifiers commonly used in scripts).
-* **Block Transitions:**
-  * Increase indent after line: `if ... then`, `elseif ... then`, `else`, `for ... do`, `while ... do`, `repeat`, `function(...)`.
-  * Dedent current line: `elseif`, `else`, `end`, `until`.
-  * Continuation indent (+1 temporary indent): multi-line boolean/expression headers (e.g., `if Prev == "STATE_A" or\n    Prev == "STATE_B" then`) and multi-line parenthesized/braced expressions.
-* **Diagnostics Reported (non-exhaustive):**
-  * **Lexical & Structural (`"error"`):** Unterminated `"..."`, `'...'`, or `[[...]]` string literal; unterminated `--[[...]]` multi-line comment; unclosed block at EOF (`if`, `for`, `while`, `function`, `repeat`); unexpected closing keyword (`end`, `until`, `else`, `elseif`); missing `then` after `if`/`elseif` or missing `do` after `for`/`while`; mismatched or unclosed grouping delimiters (`()`, `{}`, `[]`); empty condition (`if then`, `elseif then`, `while do`); nesting depth exceeding `MAX_LUA_DEPTH` (default `32`).
-  * **Lua 4.0 Compatibility (`"error"`):** Lua 5.x syntax incompatible with SAGE's Lua 4.0 VM (`#t`, `%`, `...`, `for k, v in pairs(t)`, `goto` / `::label::`) and common non-Lua typos (`!=`, `&&`, `||`) outside strings/comments.
-  * **Static Linting & SAGE API (`"warning"`):** Known engine hook arity/argument checks (`CurDrawablePrevAnimationState`, `CurDrawableSetTransitionAnimState`, `CurDrawableShowSubObject`, `CurDrawableHideSubObject`, `CurDrawablePlaySound`, `CurDrawableAllowToContinue`, `ObjectGrantUpgrade`, `ObjectRemoveUpgrade`, `ObjectHasUpgrade`, `ObjectTestModelCondition`, `ExecuteAction`, `EvaluateCondition`), unused or shadowed locals, and unreachable statements after `return`/`break`.
+---
 
-### 3.3 `LuaScriptWarning` Propagation Across the GIL Boundary
-To keep `lotm_lua` and `lotm_ini` strictly free of Python headers and safe under `nb::gil_scoped_release`:
-1. C++ formatting functions never throw for Lua syntax errors; they populate `std::vector<LuaDiagnostic>` / `std::vector<std::string>* warnings_out` and emit raw fallback lines.
-2. Each warning string includes location context when available (e.g., `weapon.ini (BeginScript line 4): unclosed 'if' block before EndScript`).
-3. In `src/bindings/bind_lua.cpp` and `src/bindings/bind_ini.cpp`, the GIL is released during parsing/formatting/serialization. After `nb::gil_scoped_release` leaves scope and the GIL is reacquired, the binding iterates over collected warnings and calls:
-   * `PyErr_WarnEx(lua_warning_cls, msg.c_str(), 1)` (part of the Python 3.12+ Stable ABI / `abi3`).
-   * If `PyErr_WarnEx(...) < 0` (e.g., user configured `warnings.simplefilter("error", LuaScriptWarning)`), immediately `throw nanobind::python_error();` so the configured filter takes effect cleanly.
+## 4. Diagnostics, Exceptions & SAGE Engine Linting
 
-### 3.4 Preserving Relative Indentation in `ScriptNode` (`src/ini/ini_parser.cpp`)
-Currently, `ConstructFile::parse_line` stores each line inside `BeginScript ... EndScript` via `detail::trim_view(raw_line)`, which discards inner Lua indentation at parse time.
+### 4.1 Exception Hierarchy & `LuaDiagnostic`
+`lotm.lua` mirrors `lotm.ini` and `lotm.strings`:
 
-Before enabling opt-in Lua formatting:
-* Buffer raw lines (right-trimmed of trailing whitespace only) while inside a `ScriptNode`.
-* On `EndScript` (or EOF), compute the minimum common leading indentation across all non-empty lines and strip only that shared prefix (dedent).
-* Result:
-  * Default lossless `.print()` (`format_scripts = false`) preserves relative inner Lua indentation while re-basing the block cleanly to `frame.level + 1`.
-  * Opt-in `.print(IniFormatOptions(format_scripts=True))` re-lexes, validates, and formats the script according to `LuaFormatOptions`.
-* Note: verify existing `test_serializer.cpp` and `test_ini_ast.py` expectations when introducing dedent preservation.
+* **`LuaError(ValueError)`**: Base exception for Lua domain failures.
+  * **`LuaParseError`**: Invalid `.lua` extension or strict lexical, structural, or dialect-compatibility errors.
+  * **`LuaIoError`**: Missing, unreadable, or locked `.lua` files on disk.
+  * **`LuaSecurityError`**: Inputs exceeding `MAX_LUA_SCRIPT_SIZE` (64 MiB) or `MAX_LUA_DEPTH` (32).
+* **`LuaDiagnostic`**: Structured diagnostic record exposing `message`, `severity` (`"error"` \| `"warning"`), 1-based `line`, `column`, and machine-readable `code`.
 
-### 3.5 Workspace Cross-Reference Checks, Safe Refactoring & Minification
-* **Workspace Cross-Referencing (`lotm.workspace`):**
-  * Cross-check `CurDrawableSetTransitionAnimState("TRANS_...")` targets against `TransitionState` blocks in the enclosing `Draw` module.
-  * Cross-check `CurDrawablePrevAnimationState() == "STATE_..."` values against `StateName` properties in sibling `AnimationState` / `IdleAnimationState` blocks.
-  * Cross-check `ObjectGrantUpgrade` / `ObjectRemoveUpgrade` / `ObjectHasUpgrade` against indexed `Upgrade` blocks and `CurDrawablePlaySound` / `ObjectPlaySound` against indexed `AudioEvent` / `Multisound` blocks.
-  * Expose extracted `CurDrawableShowSubObject` / `CurDrawableHideSubObject` targets on `WorkspaceIndex` for future `.w3d` verification.
-* **Safe Programmatic Refactoring (`lotm.lua`):**
-  * `rename_string_argument(source, function_names, old_value, new_value)` and `rename_symbol(source, old_name, new_name)` apply exact lexer byte-offset replacements without touching comments or unrelated string literals.
+### 4.2 Diagnostic Categories
+* **Lexical & Structural (`"error"`):** Unterminated `"..."`, `'...'`, or `[[...]]` string literals; unclosed blocks at EOF (`if`, `for`, `while`, `function`, `repeat`); unexpected closing keywords (`end`, `until`, `else`, `elseif`); missing `then` after `if`/`elseif` or missing `do` after `for`/`while`; mismatched or unclosed `()`, `{}`, `[]`; empty conditions (`if then`, `while do`); nesting depth exceeding `MAX_LUA_DEPTH`.
+* **Dialect Compatibility (`"error"`):** Any construct forbidden by the active Lua dialect profile (Section 1.2).
+* **Static Analysis & SAGE Engine API (`"warning"`):**
+  * Argument arity and parameter-kind validation against a built-in SAGE API registry (`CurDrawablePrevAnimationState`, `CurDrawableSetTransitionAnimState`, `CurDrawableShowSubObject`, `CurDrawableHideSubObject`, `CurDrawablePlaySound`, `CurDrawableAllowToContinue`, `ObjectGrantUpgrade`, `ObjectRemoveUpgrade`, `ObjectHasUpgrade`, `ObjectTestModelCondition`, `ExecuteAction`, `EvaluateCondition`).
+  * Unused or shadowed `local` declarations and unreachable statements following `return` or `break`.
+  * Extensible custom global allowlists for mod-defined helper functions (e.g. functions declared in `data/scripts/*.lua`).
+
+---
+
+## 5. Safe Refactoring & Release Minification
+
+* **Byte-Offset-Accurate Refactoring (`lotm.lua`):**
+  * `rename_string_argument(source, function_names, old_value, new_value)` renames matching string arguments passed to specific SAGE hooks (such as renaming an `AnimationState`, `TransitionState`, `Upgrade`, or `AudioEvent` reference).
+  * `rename_symbol(source, old_name, new_name)` renames identifier tokens cleanly.
+  * Both operations operate on exact lexer byte offsets and never alter comments or unrelated string literals.
 * **Optional Release Minification (`minify_lua`):**
-  * Strips Lua/INI comments and non-semantic whitespace when packing release `.big` archives while preserving required keyword separators and string literals verbatim.
+  * Strips Lua/INI comments and non-semantic whitespace for compact release `.big` packing while preserving required keyword separators and string literals verbatim. Available via `minify_lua()`, `lotm lua fix --minify`, and `LuaFormatStage(minify=True)`.
 
 ---
 
-## 4. Phased Implementation Roadmap
+## 6. Archive Pipeline, Workspace Cross-Referencing & CLI
 
-### Phase 1 — Core C++20 `lotm_lua` Engine
-1. Create `include/lua/{exceptions,options,lexer,ast,sage_api,linter,formatter}.hpp` and `src/lua/{CMakeLists.txt,lexer.cpp,parser.cpp,linter.cpp,formatter.cpp,refactor.cpp}` reusing `lotm_core` (`MMapFile`, `prepare_utf8_view`, `TextEncoding`, `text_utils`).
-2. Wire `lotm_lua` into root `CMakeLists.txt` and `tests/CMakeLists.txt` (`lotm_lua_tests`).
-3. Implement Catch2 suites (`tests/cpp/lua/`) covering:
-   * Lua 4.0 keywords, operators, strings, escape sequences, long brackets, `--` and `--[[...]]` comments.
-   * SAGE INI `;` and `//` comments (enabled vs. disabled via `allow_ini_comments`), including `http://` preservation.
-   * Structural AST/call-site extraction, Lua 5.x compatibility errors, SAGE API arity checks, unused/shadowed locals, and unreachable code.
-   * Single-line block expansion (`expand_single_line_blocks = true` vs. `false`), multi-line `if ... or` continuations, nested blocks, idempotency (`format(format(x)) == format(x)`), minification, and byte-offset renames.
-   * Every diagnostic category, `MAX_LUA_DEPTH` enforcement, and non-destructive raw fallback.
+### 6.1 `lotm.pipeline` Integration
+* **`ArchiveEditor.open_lua()` / `edit_lua()`:** Open and mutate `.lua` archive entries zero-copy with BLAKE2b dirty tracking, `source_encoding` preservation, `set_format_options()`, `set_encoding()`, and constant-memory streaming `save()` / `save_patch()`.
+* **Composable Stages:** `LuaAstStage` (in-place `LuaDocument` mutation), `LuaFormatStage` (formatting or release minification via `minify=True`), and `LuaValidateStage` (zero-copy validation/linting reporting diagnostics or failing in `strict=True` mode). `FormatConfigStage` automatically inherits `format_scripts` through `IniFormatOptions`.
 
-### Phase 2 — `lotm_ini` Integration & Real-Corpus Validation
-1. Update `ScriptNode` parsing in `src/ini/ini_parser.cpp` to preserve relative inner indentation via common-prefix dedenting.
-2. Extend `ini::IniFormatOptions` with `format_scripts` and `lua_options`; wire `warnings_out` into `serialize_iterative` and `.print()`.
-3. Link `lotm_ini` against `lotm_lua`.
-4. Add `--format-scripts` and `--validate-scripts` to `tools/ini_validator.cpp` and run against a real retail BFME / BFME2 / RotWK `data/ini` and `data/scripts` corpus to confirm zero false-positive `LuaScriptWarning`s and 100% idempotent roundtrips.
+### 6.2 `lotm.workspace` Cross-Reference Analysis
+`WorkspaceSource` discovers `.lua` files alongside `.ini`, `.inc`, and `.str` files across disk directories and `BigOverlay` stacks. `WorkspaceIndex` and `analyze_workspace()` cross-check Lua call sites against indexed INI definitions:
 
-### Phase 3 — Python Bindings (`_core.lua`, `_core.ini`), High-Level API, Pipeline & CLI
-1. Add `src/bindings/bind_lua.cpp` exporting the `LuaError` hierarchy, `LuaScriptWarning`, `LuaFormatOptions`, `LuaDiagnostic`, `LuaDocument`, `LuaCallSite`, `LuaFunctionInfo`, `parse_lua*`, `format_lua`, `validate_lua`, `lint_lua`, `minify_lua`, `rename_string_argument`, `rename_symbol`, and `sage_api_functions`.
-2. Update `src/bindings/bind_ini.cpp` to bind `format_scripts` / `lua_options`, re-export `LuaScriptWarning`, and emit warnings via `PyErr_WarnEx` after GIL reacquisition.
-3. Add `src/lotm/_core/lua.pyi` and update `src/lotm/_core/__init__.pyi` and `src/lotm/_core/ini.pyi` (strict Mypy validation).
-4. Create `src/lotm/lua/` (`__init__.py`, `parser.py`, `formatter.py`, `diagnostics.py`, `refactor.py`, `cli.py`) and register `lotm lua` (`check`, help-by-default `fix`, `inspect`) in `src/lotm/cli.py`.
-5. Update `src/lotm/ini/` (`__init__.py`, `formatter.py`, `cli.py`) to expose `LuaScriptWarning`, `format_scripts`, `lua_options`, `--format-scripts`, and include `--format-scripts` in `--canonical`.
-6. Add `ArchiveEditor.open_lua()` / `edit_lua()`, `LuaFormatStage`, and `LuaValidateStage` to `src/lotm/pipeline/`.
+* `CurDrawableSetTransitionAnimState("TRANS_...")` -> verifies matching `TransitionState` blocks in the enclosing `Draw` module.
+* `CurDrawablePrevAnimationState() == "STATE_..."` -> verifies matching `StateName` properties in sibling `AnimationState` / `IdleAnimationState` blocks.
+* `ObjectGrantUpgrade` / `ObjectRemoveUpgrade` / `ObjectHasUpgrade` -> verifies indexed `Upgrade` blocks.
+* `CurDrawablePlaySound` / `ObjectPlaySound` -> verifies indexed `AudioEvent` / `Multisound` blocks.
+* `CurDrawableShowSubObject` / `CurDrawableHideSubObject` -> records referenced sub-object names on `WorkspaceIndex` for future `.w3d` mesh hierarchy verification.
 
-### Phase 4 — Workspace Cross-Referencing, Tests, CI & Documentation
-1. Extend `lotm.workspace` to discover `.lua` files, index `BeginScript` and `.lua` call sites, and cross-check transition states, animation states, upgrades, and audio events against INI blocks.
-2. Add `tests/python/lua/` and expand `tests/python/{ini,pipeline,workspace}/` (including `pytest.warns(LuaScriptWarning)`, `warnings.simplefilter("error", LuaScriptWarning)`, GIL-release multi-threaded formatting, and CLI tests) maintaining 100% Python coverage and >=95% C++ coverage.
-3. Update `.github/workflows/ci.yml` to merge `lotm_lua_tests.exe` into OpenCppCoverage and verify `lotm lua check/fix/inspect --help` and `import lotm.lua` in isolated wheel and Python 3.13/3.14 `abi3` smoke tests.
-4. Add `docs/api/lua.md` and update `docs/ini-parser.md`, `docs/python-api.md`, `docs/cli.md`, `docs/CHANGELOG.md`, and `README.md`.
+### 6.3 CLI Quick Reference (`lotm lua` & `lotm ini`)
+`lotm lua` follows the same action-first symmetry as `lotm ini` and `lotm strings` (`check` is strictly read-only; `fix` prints help when invoked without action flags):
+
+```powershell
+# Check standalone .lua files (syntax, Lua 4.0 compatibility, linting, formatting)
+lotm lua check "mod_workspace/data/scripts" --syntax --lint --format --diff
+
+# Format, minify, or normalise encoding atomically
+lotm lua fix "mod_workspace/data/scripts" --canonical --dry-run --diff
+lotm lua fix "mod_workspace/data/scripts/lib.lua" -o "release/lib.lua" --minify
+
+# Inspect functions, call sites, SAGE API usage, and diagnostics
+lotm lua inspect "mod_workspace/data/scripts/scripts.lua" --show-warnings
+
+# Validate INI + embedded BeginScript blocks together (default), or opt out
+lotm ini check "mod_workspace/data/ini"
+lotm ini check "mod_workspace/data/ini" --skip-scripts
+
+# Format INI including embedded BeginScript blocks
+lotm ini fix "mod_workspace/data/ini" --format-scripts --dry-run --diff
+lotm ini fix "mod_workspace/data/ini" --canonical
+```
 
 ---
 
-## 5. Deferred External-Asset Hooks
+## 7. Security & Performance Guarantees
 
-Once `lotm_lua` and `lotm.workspace` integration are complete, the only remaining cross-asset Lua checks depend on future binary asset parsers:
-* **`.w3d` Sub-Object Verification:** Cross-check `CurDrawableShowSubObject` / `CurDrawableHideSubObject` sub-object names against parsed `.w3d` model hierarchies once `.w3d` support exists.
-* **`scriptevents.xml` & `.map` Trigger Verification:** Cross-check script event hooks against `scriptevents.xml` and `.map` triggers once `.map` / XML parsers exist.
+* **Iterative Execution (`MAX_LUA_DEPTH = 32`):** All lexing, structural parsing, linting, and formatting execute iteratively without call-stack recursion, preventing stack-overflow crashes on deeply nested or adversarial scripts.
+* **File-Size Guard (`MAX_LUA_SCRIPT_SIZE = 64 MiB`):** Rejects oversized on-disk files and memory buffers before parsing (`LuaSecurityError`).
+* **Zero-Copy & Concurrency:** Parses directly over Win32 memory-mapped pages (`MMapFile`) and Python Buffer Protocol spans (`bytes`, `bytearray`, `memoryview`). Native parsing, linting, formatting, and minification are lock-free and release the Python GIL (`nb::gil_scoped_release`) for multi-threaded batch processing.
