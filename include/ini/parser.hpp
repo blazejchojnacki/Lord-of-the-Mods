@@ -10,6 +10,7 @@
 #pragma once
 
 #include <core/encoding.hpp>
+#include <lua/dialect.hpp>
 #include "ini/diagnostics.hpp"
 #include "ini/lexer.hpp"
 #include "ini/schema.hpp"

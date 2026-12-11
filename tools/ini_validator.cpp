@@ -215,6 +215,7 @@ int main(int argc, char* argv[]) {
         for (std::size_t file_idx = 0; file_idx < files.size(); ++file_idx) {
             const auto& file_path = files[file_idx];
             const std::string path_str = lotm::core::to_utf8(file_path);
+            bool file_failed = false;
             try {
                 const auto parse_begin = std::chrono::steady_clock::now();
                 lotm::ini::ConstructFile parsed{ path_str, strict };
@@ -232,10 +233,13 @@ int main(int argc, char* argv[]) {
                             std::cerr << "  - " << err << '\n';
                         }
                         if (strict) {
-                            ++failed;
+                            file_failed = true;
                         }
                     }
                     if (strict) {
+                        if (record_diagnostics && file_failed) {
+                            ++failed;
+                        }
                         continue;
                     }
                 }
@@ -247,7 +251,13 @@ int main(int argc, char* argv[]) {
                     for (const auto& d : diags) {
                         if (d.severity == lotm::ini::DiagnosticSeverity::Error &&
                             d.code.starts_with(lotm::ini::DIAG_LUA_PREFIX)) {
-                            lua_errs.push_back("[" + d.code + "] line " + std::to_string(d.line) + ": " + d.message);
+                            std::string_view detail_msg{ d.message };
+                            if (detail_msg.starts_with(path_str) &&
+                                detail_msg.size() > path_str.size() &&
+                                detail_msg[path_str.size()] == ' ') {
+                                detail_msg.remove_prefix(path_str.size() + 1);
+                            }
+                            lua_errs.push_back("[" + d.code + "] line " + std::to_string(d.line) + ": " + std::string{ detail_msg });
                         }
                     }
                     if (!lua_errs.empty()) {
@@ -258,7 +268,9 @@ int main(int argc, char* argv[]) {
                             std::cerr << "  - " << le << '\n';
                         }
                         if (strict) {
+                            file_failed = true;
                             ++failed;
+                            continue;
                         }
                     }
                 }
@@ -302,19 +314,25 @@ int main(int argc, char* argv[]) {
                     if (serialized != second_print) {
                         std::cerr << "[ROUNDTRIP FAILED] " << path_str << " (output mutated on second pass)\n";
                         ++roundtrip_mismatches;
-                        ++failed;
-                        continue;
+                        file_failed = true;
                     }
                 }
 
-                if (record_diagnostics && !has_errors && !has_script_errors) {
-                    ++clean_passes;
+                if (record_diagnostics) {
+                    if (file_failed) {
+                        ++failed;
+                    }
+                    else if (!has_errors && !has_script_errors) {
+                        ++clean_passes;
+                    }
                 }
             }
             catch (const std::exception& ex) {
                 if (record_diagnostics) {
                     std::cerr << "[EXCEPTION] " << path_str << ": " << ex.what() << '\n';
-                    ++failed;
+                    if (!file_failed) {
+                        ++failed;
+                    }
                 }
             }
         }
