@@ -10,6 +10,7 @@
 #pragma once
 
 #include <core/encoding.hpp>
+#include <lua/dialect.hpp>
 #include "ini/diagnostics.hpp"
 #include "ini/lexer.hpp"
 #include "ini/schema.hpp"
@@ -41,7 +42,9 @@ namespace lotm::ini {
         std::span<const SerializableNodeRef> items,
         int start_level = 0,
         std::string_view file_type = ".ini",
-        const IniFormatOptions& options = {}
+        const IniFormatOptions& options = {},
+        std::string_view source_name = "",
+        std::vector<std::string>* warnings_out = nullptr
     );
 
     /**
@@ -219,10 +222,16 @@ namespace lotm::ini {
         bool move_to(const void* node_ptr, ConstructFile& destination, std::size_t index);
         bool move_to(const void* node_ptr, ConstructLevel& destination, std::size_t index);
 
-        [[nodiscard]] std::vector<IniDiagnostic> validate() const;
+        [[nodiscard]] std::vector<IniDiagnostic> validate(
+            bool validate_scripts = true,
+            lotm::lua::LuaDialectId lua_dialect = lotm::lua::DEFAULT_LUA_DIALECT
+        ) const;
         std::vector<IniDiagnostic> repair(bool unsafe = false);
 
-        [[nodiscard]] std::string print(const IniFormatOptions& options = {}) const;
+        [[nodiscard]] std::string print(
+            const IniFormatOptions& options = {},
+            std::vector<std::string>* warnings_out = nullptr
+        ) const;
 
         [[nodiscard]] bool operator==(const ConstructFile& other) const noexcept {
             return name == other.name &&

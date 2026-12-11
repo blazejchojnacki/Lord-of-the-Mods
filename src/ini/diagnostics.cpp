@@ -9,6 +9,7 @@
 
 #include "validation_rules.hpp"
 #include "ini/parser.hpp"
+#include <lua/ast.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -31,7 +32,10 @@ namespace lotm::ini {
 
     } // namespace
 
-    std::vector<IniDiagnostic> ConstructFile::validate() const {
+    std::vector<IniDiagnostic> ConstructFile::validate(
+        bool validate_scripts,
+        lotm::lua::LuaDialectId lua_dialect
+    ) const {
         std::vector<IniDiagnostic> diagnostics;
         const int base_depth = std::clamp(start_level, 0, static_cast<int>(MAX_INI_DEPTH));
 
@@ -94,6 +98,74 @@ namespace lotm::ini {
                             1,
                             std::string{ DIAG_BOUNDS_EXCEEDED }
                         });
+                    }
+                    if (validate_scripts && !node.content.empty()) {
+                        std::size_t total_bytes = 0;
+                        bool exceeds_limit = false;
+                        for (const std::string& line : node.content) {
+                            if (line.size() > lotm::lua::MAX_LUA_SCRIPT_SIZE - total_bytes) {
+                                exceeds_limit = true;
+                                break;
+                            }
+                            total_bytes += line.size();
+                            if (1 > lotm::lua::MAX_LUA_SCRIPT_SIZE - total_bytes) {
+                                exceeds_limit = true;
+                                break;
+                            }
+                            ++total_bytes;
+                        }
+                        if (exceeds_limit) {
+                            const std::size_t file_line = (node.source_line > 0) ? (node.source_line + 1) : 1;
+                            std::string msg;
+                            if (!name.empty()) {
+                                msg.append(name);
+                                msg.push_back(' ');
+                            }
+                            msg.append("(BeginScript line 1): Security abort: Lua script size exceeds maximum limit (");
+                            msg.append(std::to_string(lotm::lua::MAX_LUA_SCRIPT_SIZE));
+                            msg.append(" bytes)");
+                            diagnostics.push_back(IniDiagnostic{
+                                std::move(msg),
+                                DiagnosticSeverity::Error,
+                                file_line,
+                                1,
+                                std::string{ DIAG_LUA_PREFIX } + std::string{ lotm::lua::DIAG_SIZE_EXCEEDED }
+                            });
+                        }
+                        else {
+                            std::string script_source;
+                            script_source.reserve(total_bytes);
+                            for (const std::string& line : node.content) {
+                                script_source.append(line);
+                                script_source.push_back('\n');
+                            }
+                            const auto lua_diags = lotm::lua::validate_lua(script_source, true, lua_dialect);
+                            for (const auto& ld : lua_diags) {
+                                const DiagnosticSeverity mapped_sev =
+                                    (ld.severity == lotm::lua::DiagnosticSeverity::Error)
+                                    ? DiagnosticSeverity::Error
+                                    : DiagnosticSeverity::Warning;
+                                const std::size_t file_line = (node.source_line > 0)
+                                    ? (node.source_line + ld.line)
+                                    : ld.line;
+                                std::string msg;
+                                if (!name.empty()) {
+                                    msg.append(name);
+                                    msg.push_back(' ');
+                                }
+                                msg.append("(BeginScript line ");
+                                msg.append(std::to_string(ld.line));
+                                msg.append("): ");
+                                msg.append(ld.message);
+                                diagnostics.push_back(IniDiagnostic{
+                                    std::move(msg),
+                                    mapped_sev,
+                                    file_line,
+                                    ld.column,
+                                    std::string{ DIAG_LUA_PREFIX } + ld.code
+                                });
+                            }
+                        }
                     }
                 }
                 else if constexpr (std::is_same_v<NodeT, ConstructLevel>) {

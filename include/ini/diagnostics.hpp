@@ -24,6 +24,7 @@ namespace lotm::ini {
     inline constexpr std::string_view DIAG_MISSING_EQUALS = "missing-equals";
     inline constexpr std::string_view DIAG_UNEXPECTED_EQUALS = "unexpected-equals";
     inline constexpr std::string_view DIAG_ARITY_MISMATCH = "arity-mismatch";
+    inline constexpr std::string_view DIAG_LUA_PREFIX = "lua-";
 
     /**
      * @brief Severity level for an INI AST validation or repair diagnostic.

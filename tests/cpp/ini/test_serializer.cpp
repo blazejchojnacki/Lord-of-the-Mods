@@ -74,6 +74,8 @@ TEST_CASE("IniFormatOptions rules normalize indentation, equals, headers, commen
         CHECK_FALSE(defaults.normalize_statement_equals);
         CHECK_FALSE(defaults.normalize_comments);
         CHECK_FALSE(defaults.coalesce_blank_lines);
+        CHECK_FALSE(defaults.format_scripts);
+        CHECK_FALSE(defaults.lua_options.has_value());
 
         const IniFormatOptions canon = IniFormatOptions::canonical();
         CHECK(canon.indent == LEVEL_INDENT);
@@ -83,7 +85,17 @@ TEST_CASE("IniFormatOptions rules normalize indentation, equals, headers, commen
         CHECK(canon.normalize_statement_equals);
         CHECK(canon.normalize_comments);
         CHECK(canon.coalesce_blank_lines);
+        CHECK(canon.format_scripts);
+        CHECK_FALSE(canon.lua_options.has_value());
         CHECK_FALSE(canon == defaults);
+
+        IniFormatOptions diff_scripts = defaults;
+        diff_scripts.format_scripts = true;
+        CHECK_FALSE(diff_scripts == defaults);
+
+        IniFormatOptions diff_lua = diff_scripts;
+        diff_lua.lua_options = lotm::lua::LuaFormatOptions{};
+        CHECK_FALSE(diff_lua == diff_scripts);
     }
 
     SECTION("Optional '=' records warnings, preserves lossless output by default, and enforces '=' when requested") {
@@ -222,5 +234,355 @@ TEST_CASE("IniFormatOptions rules normalize indentation, equals, headers, commen
             "\tEndScript ; scr end\n"
             "End ; root end\n\n";
         CHECK(formatted == expected);
+    }
+}
+
+TEST_CASE("INI Format: Embedded BeginScript Lua formatting, lua_options overrides, blank-line preservation, and error fallback", "[ini][serializer][lua][format_options]") {
+    SECTION("Single-line Lua stays raw when format_scripts is false and expands idempotently when true or canonical") {
+        const std::string raw_ini =
+            "Object HeroUnit\n"
+            "    Draw = W3DScriptedModelDraw ModuleTag_Draw\n"
+            "        AnimationState = MOVING\n"
+            "            BeginScript\n"
+            "                if Prev==\"A\" then CurDrawableShowSubObject(\"AXE\") end\n"
+            "            EndScript\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+
+        ConstructFile doc{ "hero.ini", true, raw_ini };
+        CHECK(doc.errors.empty());
+
+        const std::string raw_printed = doc.print();
+        CHECK(raw_printed == raw_ini + "\n");
+
+        const std::string expected_expanded =
+            "Object HeroUnit\n"
+            "    Draw = W3DScriptedModelDraw ModuleTag_Draw\n"
+            "        AnimationState = MOVING\n"
+            "            BeginScript\n"
+            "                if Prev == \"A\" then\n"
+            "                    CurDrawableShowSubObject(\"AXE\")\n"
+            "                end\n"
+            "            EndScript\n"
+            "        End\n"
+            "    End\n"
+            "End\n\n";
+
+        IniFormatOptions script_only_opts;
+        script_only_opts.format_scripts = true;
+        std::vector<std::string> warnings;
+        const std::string expanded = doc.print(script_only_opts, &warnings);
+        CHECK(warnings.empty());
+        CHECK(expanded == expected_expanded);
+
+        ConstructFile reparsed_script_only{ "hero.ini", true, expanded };
+        CHECK(reparsed_script_only.print(script_only_opts) == expanded);
+
+        const IniFormatOptions canon_opts = IniFormatOptions::canonical();
+        const std::string canon_printed = doc.print(canon_opts, &warnings);
+        CHECK(warnings.empty());
+        CHECK(canon_printed == expected_expanded);
+
+        ConstructFile reparsed_canon{ "hero.ini", true, canon_printed };
+        CHECK(reparsed_canon.print(canon_opts) == canon_printed);
+    }
+
+    SECTION("lua_options nullopt inherits indent, normalize_comments, and coalesce_blank_lines with allow_ini_comments enabled") {
+        const std::string raw_ini =
+            "Object ScriptComments\n"
+            "    BeginScript\n"
+            "        ;semi comment\n"
+            "        //slash comment\n"
+            "        --lua comment\n"
+            "\n"
+            "\n"
+            "        if Prev==\"A\" then CurDrawableShowSubObject(\"AXE\") end\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile doc{ "comments.ini", true, raw_ini };
+        IniFormatOptions opts;
+        opts.indent = "\t";
+        opts.normalize_comments = true;
+        opts.coalesce_blank_lines = true;
+        opts.format_scripts = true;
+        opts.lua_options = std::nullopt;
+
+        std::vector<std::string> warnings;
+        const std::string formatted = doc.print(opts, &warnings);
+        CHECK(warnings.empty());
+
+        const std::string expected =
+            "Object ScriptComments\n"
+            "\tBeginScript\n"
+            "\t\t; semi comment\n"
+            "\t\t// slash comment\n"
+            "\t\t-- lua comment\n"
+            "\n"
+            "\t\tif Prev == \"A\" then\n"
+            "\t\t\tCurDrawableShowSubObject(\"AXE\")\n"
+            "\t\tend\n"
+            "\tEndScript\n"
+            "End\n\n";
+        CHECK(formatted == expected);
+
+        ConstructFile reparsed{ "comments.ini", true, formatted };
+        CHECK(reparsed.print(opts) == formatted);
+    }
+
+    SECTION("Explicit lua_options overrides defaults and preserves double blank lines inside BeginScript while collapsing outside") {
+        const std::string single_line_ini =
+            "Object SingleLineKeep\n"
+            "    BeginScript\n"
+            "        if Prev==\"A\" then CurDrawableShowSubObject(\"AXE\") end\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile single_doc{ "keep_single.ini", true, single_line_ini };
+        IniFormatOptions keep_single_opts;
+        keep_single_opts.format_scripts = true;
+        lotm::lua::LuaFormatOptions lua_keep_single;
+        lua_keep_single.expand_single_line_blocks = false;
+        lua_keep_single.allow_ini_comments = true;
+        keep_single_opts.lua_options = lua_keep_single;
+
+        const std::string kept = single_doc.print(keep_single_opts);
+        CHECK(kept ==
+            "Object SingleLineKeep\n"
+            "    BeginScript\n"
+            "        if Prev == \"A\" then CurDrawableShowSubObject(\"AXE\") end\n"
+            "    EndScript\n"
+            "End\n\n");
+
+        // Preserve double blank lines inside BeginScript while collapsing triple newlines outside
+        const CommentNode cmt_before{ "; outside before 1\n\n\n; outside before 2" };
+        const ScriptNode scr_first{ "BeginScript", "First", "", "", "EndScript", "", {
+            "x=1",
+            "",
+            "",
+            "y=2"
+        } };
+        const CommentNode cmt_mid{ "; outside mid 1\n\n\n; outside mid 2" };
+        const ScriptNode scr_second{ "BeginScript", "Second", "", "", "EndScript", "", {
+            "a=1",
+            "",
+            "",
+            "b=2"
+        } };
+        const CommentNode cmt_after{ "; outside after 1\n\n\n; outside after 2" };
+
+        const std::vector<SerializableNodeRef> refs{
+            &cmt_before,
+            &scr_first,
+            &cmt_mid,
+            &scr_second,
+            &cmt_after
+        };
+
+        IniFormatOptions blank_opts;
+        blank_opts.coalesce_blank_lines = true;
+        blank_opts.format_scripts = true;
+        lotm::lua::LuaFormatOptions lua_keep_blanks;
+        lua_keep_blanks.coalesce_blank_lines = false;
+        lua_keep_blanks.allow_ini_comments = true;
+        blank_opts.lua_options = lua_keep_blanks;
+
+        const std::string printed = serialize_iterative(refs, 0, ".ini", blank_opts);
+        const std::string expected =
+            "; outside before 1\n"
+            "\n"
+            "; outside before 2\n"
+            "BeginScript First\n"
+            "    x = 1\n"
+            "\n"
+            "\n"
+            "    y = 2\n"
+            "EndScript\n"
+            "; outside mid 1\n"
+            "\n"
+            "; outside mid 2\n"
+            "BeginScript Second\n"
+            "    a = 1\n"
+            "\n"
+            "\n"
+            "    b = 2\n"
+            "EndScript\n"
+            "; outside after 1\n"
+            "\n"
+            "; outside after 2\n";
+        CHECK(printed == expected);
+
+        ConstructLevel blk{
+            "Object", { "BlankPreservation" }, "", false,
+            "; leading 1\n\n\n; leading 2",
+            "", "End", ""
+        };
+        blk.append(scr_first);
+        CHECK(blk.print(0, ".ini", blank_opts) ==
+            "; leading 1\n"
+            "\n"
+            "; leading 2\n"
+            "Object BlankPreservation\n"
+            "    BeginScript First\n"
+            "        x = 1\n"
+            "\n"
+            "\n"
+            "        y = 2\n"
+            "    EndScript\n"
+            "End\n");
+    }
+
+    SECTION("Empty BeginScript serializes cleanly with format_scripts enabled") {
+        const std::string empty_script_ini =
+            "Object EmptyScriptUnit\n"
+            "    BeginScript\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile doc{ "empty_script.ini", true, empty_script_ini };
+        std::vector<std::string> warnings;
+        CHECK(doc.print(IniFormatOptions::canonical(), &warnings) == empty_script_ini + "\n");
+        CHECK(warnings.empty());
+
+        // Also cover preserve_script_blanks=true with empty script body (output.size() == body_start)
+        IniFormatOptions opts;
+        opts.coalesce_blank_lines = true;
+        opts.format_scripts = true;
+        lotm::lua::LuaFormatOptions lua_opts;
+        lua_opts.coalesce_blank_lines = false;
+        lua_opts.allow_ini_comments = true;
+        opts.lua_options = lua_opts;
+        CHECK(doc.print(opts, &warnings) == empty_script_ini + "\n");
+        CHECK(warnings.empty());
+    }
+
+    SECTION("Malformed Lua and Lua 5.x syntax fall back non-destructively and populate warnings_out") {
+        const std::string broken_ini =
+            "Object BrokenScripts\n"
+            "    BeginScript UnclosedIf\n"
+            "        if x then\n"
+            "            y()\n"
+            "    EndScript\n"
+            "    BeginScript LocalFn\n"
+            "        local function f() end\n"
+            "    EndScript\n"
+            "    BeginScript ModuloOp\n"
+            "        local r = a % b\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile doc{ "broken_scripts.ini", true, broken_ini };
+        IniFormatOptions opts;
+        opts.format_scripts = true;
+
+        std::vector<std::string> warnings;
+        const std::string formatted = doc.print(opts, &warnings);
+        // Fallback re-indents original lines at frame.level + 1 without destroying relative inner indent
+        CHECK(formatted == broken_ini + "\n");
+
+        REQUIRE(warnings.size() == 3);
+        CHECK(warnings[0].find("broken_scripts.ini (BeginScript line 1, file line 3): [unclosed-block] ") == 0);
+        CHECK(warnings[1].find("broken_scripts.ini (BeginScript line 1, file line 7): [compat-local-function] ") == 0);
+        CHECK(warnings[2].find("broken_scripts.ini (BeginScript line 1, file line 10): [compat-modulo-operator] ") == 0);
+
+        // Passing warnings_out == nullptr falls back cleanly without crashing
+        CHECK(doc.print(opts, nullptr) == formatted);
+
+        // Direct ScriptNode::print() with all combinations of source_name and source_line
+        const ScriptNode sourced_scr{ "BeginScript", "", "", "", "EndScript", "", { "if x then", "    y()" }, 10, 13 };
+        std::vector<std::string> scr_warnings;
+        const std::string scr_out = sourced_scr.print(1, ".ini", opts, "direct.ini", &scr_warnings);
+        CHECK(scr_out == "    BeginScript\n        if x then\n            y()\n    EndScript\n");
+        REQUIRE(scr_warnings.size() == 1);
+        CHECK(scr_warnings[0].find("direct.ini (BeginScript line 1, file line 11): [unclosed-block] ") == 0);
+
+        std::vector<std::string> empty_name_sourced_warnings;
+        (void)sourced_scr.print(0, ".ini", opts, "", &empty_name_sourced_warnings);
+        REQUIRE(empty_name_sourced_warnings.size() == 1);
+        CHECK(empty_name_sourced_warnings[0].find("(BeginScript line 1, file line 11): [unclosed-block] ") == 0);
+
+        const ScriptNode synthetic_scr{ "BeginScript", "", "", "", "EndScript", "", { "if x then" }, 0, 0 };
+        std::vector<std::string> synth_empty_warnings;
+        (void)synthetic_scr.print(0, ".ini", opts, "", &synth_empty_warnings);
+        REQUIRE(synth_empty_warnings.size() == 1);
+        CHECK(synth_empty_warnings[0].find("(BeginScript line 1): [unclosed-block] ") == 0);
+
+        std::vector<std::string> synth_named_warnings;
+        (void)synthetic_scr.print(0, ".ini", opts, "synth.ini", &synth_named_warnings);
+        REQUIRE(synth_named_warnings.size() == 1);
+        CHECK(synth_named_warnings[0].find("synth.ini (BeginScript line 1): [unclosed-block] ") == 0);
+
+        // Direct ConstructLevel::print() forwards source_name and warnings_out
+        const auto& obj = std::get<ConstructLevel>(doc[0]);
+        std::vector<std::string> lvl_warnings;
+        const std::string lvl_out = obj.print(0, ".ini", opts, "level.ini", &lvl_warnings);
+        CHECK(lvl_out == broken_ini);
+        REQUIRE(lvl_warnings.size() == 3);
+        CHECK(lvl_warnings[0].find("level.ini (BeginScript line 1, file line 3): [unclosed-block] ") == 0);
+    }
+
+    SECTION("Embedded newlines in synthetic ScriptNode content, quoted statement '=' before quotes, and cross-item newline coalescing") {
+        // Synthetic ScriptNode::content entry containing embedded LF and CRLF splits and re-indents cleanly
+        const ScriptNode multiline_scr{
+            "BeginScript", "", "", "", "EndScript", "",
+            { "if x then\n    y()  \r\n\r\nend" }
+        };
+        CHECK(multiline_scr.print(1, ".ini") ==
+            "    BeginScript\n"
+            "        if x then\n"
+            "            y()\n"
+            "\n"
+            "        end\n"
+            "    EndScript\n");
+
+        // Statement with quoted key containing escaped quote and '=' before the real '=' separator
+        ConstructLevel stmt_blk{ "Object", { "QuotedStmt" }, "", false, "", "", "End", "" };
+        stmt_blk.append(StatementNode{ "\"Key\\\"=Inner\"=Val", "" });
+        IniFormatOptions stmt_opts;
+        stmt_opts.normalize_statement_equals = true;
+        CHECK(stmt_blk.print(0, ".ini", stmt_opts) ==
+            "Object QuotedStmt\n"
+            "    \"Key\\\"=Inner\" = Val\n"
+            "End\n");
+
+        // ConstructFile::print with coalesce_blank_lines strips leading '\n' on subsequent non-ScriptNode items
+        ConstructFile cf;
+        cf.name = "coalesce_items.ini";
+        cf.append(ConstructLevel{ "Armor", { "FirstArmor" }, "", false, "", "", "End", "" });
+        cf.append(CommentNode{ "\n\n; after leading newlines" });
+        IniFormatOptions coal_opts;
+        coal_opts.coalesce_blank_lines = true;
+        CHECK(cf.print(coal_opts) ==
+            "Armor FirstArmor\n"
+            "End\n"
+            "\n"
+            "; after leading newlines\n"
+            "\n");
+    }
+
+    SECTION("Oversized BeginScript exceeding MAX_LUA_SCRIPT_SIZE falls back safely and records lua size-exceeded warning") {
+        IniFormatOptions opts;
+        opts.format_scripts = true;
+
+        const std::string half(lotm::lua::MAX_LUA_SCRIPT_SIZE / 2 + 1, 'a');
+
+        // Overflow triggered by line.size() exceeding remaining byte budget
+        ScriptNode over_line{ "BeginScript", "OverLine", "", "", "EndScript", "", { half, half }, 4, 7 };
+        std::vector<std::string> warnings_line;
+        const std::string out_line = over_line.print(0, ".ini", opts, "huge.ini", &warnings_line);
+        CHECK(out_line.starts_with("BeginScript OverLine\n    a"));
+        CHECK(out_line.ends_with("EndScript\n"));
+        REQUIRE(warnings_line.size() == 1);
+        CHECK(warnings_line[0].find("huge.ini (BeginScript line 1, file line 5): [size-exceeded] ") == 0);
+
+        // Overflow triggered specifically by the trailing newline byte (exact MAX_LUA_SCRIPT_SIZE content)
+        std::string exact_rest(lotm::lua::MAX_LUA_SCRIPT_SIZE - half.size() - 1, 'b');
+        ScriptNode over_nl{ "BeginScript", "OverNl", "", "", "EndScript", "", { half, std::move(exact_rest) }, 0, 0 };
+        std::vector<std::string> warnings_nl;
+        const std::string out_nl = over_nl.print(0, ".ini", opts, "", &warnings_nl);
+        CHECK(out_nl.starts_with("BeginScript OverNl\n    a"));
+        REQUIRE(warnings_nl.size() == 1);
+        CHECK(warnings_nl[0].find("(BeginScript line 1): [size-exceeded] ") == 0);
     }
 }
