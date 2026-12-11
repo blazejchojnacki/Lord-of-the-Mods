@@ -23,8 +23,8 @@ namespace lotm::lua::dialects {
         "rotwk"
     };
 
-    // Reserved keywords in Lua 4.0 (note: `true` and `false` are NOT reserved keywords in Lua 4.0).
-    inline constexpr std::array<std::string_view, 18> LUA_40_KEYWORDS = {
+    // All 19 reserved keywords in Lua 4.0 (`true` and `false` are NOT reserved keywords in Lua 4.0).
+    inline constexpr std::array<std::string_view, 19> LUA_40_KEYWORDS = {
         "and",
         "break",
         "do",
@@ -34,6 +34,7 @@ namespace lotm::lua::dialects {
         "for",
         "function",
         "if",
+        "in",
         "local",
         "nil",
         "not",
@@ -46,4 +47,3 @@ namespace lotm::lua::dialects {
     };
 
 } // namespace lotm::lua::dialects
-

@@ -55,13 +55,14 @@ namespace lotm::lua {
 
         [[nodiscard]] std::string apply_replacements(
             std::string_view source,
-            std::vector<ByteReplacement>& edits
+            std::vector<ByteReplacement>& edits,
+            std::size_t& applied_count
         ) {
+            applied_count = 0;
             if (edits.empty()) {
                 return std::string{ source };
             }
 
-            // Sort ascending by offset and deduplicate overlapping spans defensively
             std::ranges::sort(edits, [](const ByteReplacement& a, const ByteReplacement& b) {
                 return a.offset < b.offset;
             });
@@ -77,6 +78,7 @@ namespace lotm::lua {
                 out.append(source.substr(cursor, edit.offset - cursor));
                 out.append(edit.replacement);
                 cursor = edit.offset + edit.length;
+                ++applied_count;
             }
             out.append(source.substr(cursor));
             return out;
@@ -96,20 +98,22 @@ namespace lotm::lua {
         if (replacements_out != nullptr) {
             *replacements_out = 0;
         }
-        if (source.empty() || function_names.empty() || old_value == new_value) {
-            return std::string{ source };
-        }
         if (source.size() > MAX_LUA_SCRIPT_SIZE) {
             throw LuaSecurityError(
                 "Security abort: Lua script size (" + std::to_string(source.size()) +
                 " bytes) exceeds maximum limit (" + std::to_string(MAX_LUA_SCRIPT_SIZE) + " bytes)"
             );
         }
+        if (source.empty() || function_names.empty() || old_value == new_value) {
+            return std::string{ source };
+        }
 
         const LuaDocument doc = LuaParser::parse_string(
             source, "<refactor>", false, allow_ini_comments, dialect
         );
 
+        // Slice and apply replacements strictly against doc.source (whose UTF-8 byte offsets match arg.byte_offset)
+        const std::string_view doc_src = doc.source;
         std::vector<ByteReplacement> edits;
         for (const LuaCallSite& call : doc.calls) {
             bool callee_matches = false;
@@ -127,7 +131,10 @@ namespace lotm::lua {
                 if (arg.value != old_value) {
                     continue;
                 }
-                const std::string_view orig_raw = source.substr(arg.byte_offset, arg.byte_length);
+                if (arg.byte_offset + arg.byte_length > doc_src.size()) {
+                    continue;
+                }
+                const std::string_view orig_raw = doc_src.substr(arg.byte_offset, arg.byte_length);
                 edits.push_back(ByteReplacement{
                     arg.byte_offset,
                     arg.byte_length,
@@ -136,10 +143,12 @@ namespace lotm::lua {
             }
         }
 
+        std::size_t applied = 0;
+        std::string updated = apply_replacements(doc_src, edits, applied);
         if (replacements_out != nullptr) {
-            *replacements_out = edits.size();
+            *replacements_out = applied;
         }
-        return apply_replacements(source, edits);
+        return updated;
     }
 
     std::string rename_symbol(
@@ -153,6 +162,12 @@ namespace lotm::lua {
         if (replacements_out != nullptr) {
             *replacements_out = 0;
         }
+        if (source.size() > MAX_LUA_SCRIPT_SIZE) {
+            throw LuaSecurityError(
+                "Security abort: Lua script size (" + std::to_string(source.size()) +
+                " bytes) exceeds maximum limit (" + std::to_string(MAX_LUA_SCRIPT_SIZE) + " bytes)"
+            );
+        }
 
         const LuaDialectProfile& profile = get_dialect_profile(dialect);
         if (!is_valid_identifier(old_name, profile)) {
@@ -164,37 +179,58 @@ namespace lotm::lua {
         if (source.empty() || old_name == new_name) {
             return std::string{ source };
         }
-        if (source.size() > MAX_LUA_SCRIPT_SIZE) {
-            throw LuaSecurityError(
-                "Security abort: Lua script size (" + std::to_string(source.size()) +
-                " bytes) exceeds maximum limit (" + std::to_string(MAX_LUA_SCRIPT_SIZE) + " bytes)"
-            );
-        }
 
         const LexResult lexed = lex_lua(source, allow_ini_comments, dialect);
+        std::vector<const LuaToken*> sig;
+        sig.reserve(lexed.tokens.size());
+        for (const LuaToken& tok : lexed.tokens) {
+            if (tok.is_significant()) {
+                sig.push_back(&tok);
+            }
+        }
+
+        std::vector<char> group_stack;
         std::vector<ByteReplacement> edits;
 
-        const LuaToken* prev_sig = nullptr;
-        for (const LuaToken& tok : lexed.tokens) {
-            if (!tok.is_significant()) {
+        for (std::size_t i = 0; i < sig.size(); ++i) {
+            const LuaToken& tok = *sig[i];
+            const LuaToken* prev_sig = (i > 0) ? sig[i - 1] : nullptr;
+            const LuaToken* next_sig = (i + 1 < sig.size()) ? sig[i + 1] : nullptr;
+
+            if (tok.is_punctuation("(") || tok.is_punctuation("{") || tok.is_punctuation("[")) {
+                group_stack.push_back(tok.text[0]);
                 continue;
             }
-            const bool is_member = (prev_sig != nullptr &&
-                (prev_sig->is_operator(".") || prev_sig->is_operator(":")));
-            if (tok.kind == TokenKind::Identifier && !is_member && tok.text == old_name) {
-                edits.push_back(ByteReplacement{
-                    tok.byte_offset,
-                    tok.byte_length,
-                    std::string{ new_name }
-                });
+            if (tok.is_punctuation(")") || tok.is_punctuation("}") || tok.is_punctuation("]")) {
+                if (!group_stack.empty()) {
+                    group_stack.pop_back();
+                }
+                continue;
             }
-            prev_sig = &tok;
+
+            if (tok.kind == TokenKind::Identifier && tok.text == old_name) {
+                const bool is_member = (prev_sig != nullptr &&
+                    (prev_sig->is_operator(".") || prev_sig->is_operator(":")));
+                const bool is_table_key = (!group_stack.empty() && group_stack.back() == '{' &&
+                    next_sig != nullptr && next_sig->is_operator("=") &&
+                    prev_sig != nullptr &&
+                    (prev_sig->is_punctuation("{") || prev_sig->is_punctuation(",") || prev_sig->is_punctuation(";")));
+                if (!is_member && !is_table_key) {
+                    edits.push_back(ByteReplacement{
+                        tok.byte_offset,
+                        tok.byte_length,
+                        std::string{ new_name }
+                    });
+                }
+            }
         }
 
+        std::size_t applied = 0;
+        std::string updated = apply_replacements(source, edits, applied);
         if (replacements_out != nullptr) {
-            *replacements_out = edits.size();
+            *replacements_out = applied;
         }
-        return apply_replacements(source, edits);
+        return updated;
     }
 
 } // namespace lotm::lua

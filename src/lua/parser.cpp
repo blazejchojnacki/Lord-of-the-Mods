@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -49,6 +50,12 @@ namespace lotm::lua {
             ExpectForHeader
         };
 
+        struct PendingLocal {
+            std::string name{};
+            std::size_t line{ 0 };
+            std::size_t col{ 0 };
+        };
+
         struct BlockFrame {
             BlockKind kind{ BlockKind::Do };
             HeaderState header_state{ HeaderState::None };
@@ -57,12 +64,15 @@ namespace lotm::lua {
             std::size_t open_col{ 1 };
             std::size_t group_depth_at_open{ 0 };
             std::optional<std::size_t> function_index{};
+            bool is_function_expr{ false };
             // For-loop header tracking
             bool for_seen_eq{ false };
             bool for_seen_in{ false };
             std::size_t for_var_count{ 0 };
             bool for_has_rhs_tokens{ false };
-            bool for_rhs_has_call{ false };
+            bool for_rhs_has_comma{ false };
+            bool for_rhs_has_iterator_call{ false };
+            std::vector<PendingLocal> pending_for_locals{};
         };
 
         struct GroupFrame {
@@ -102,7 +112,7 @@ namespace lotm::lua {
                 return true;
             }
             if (tok.kind == TokenKind::Keyword &&
-                (tok.text == "nil" || tok.text == "true" || tok.text == "false" || tok.text == "end")) {
+                (tok.text == "nil" || tok.text == "true" || tok.text == "false")) {
                 return true;
             }
             if (tok.kind == TokenKind::Punctuation &&
@@ -112,12 +122,49 @@ namespace lotm::lua {
             return false;
         }
 
+        [[nodiscard]] bool is_lua5_iterator_callee(std::string_view callee) noexcept {
+            return callee == "pairs" || callee == "ipairs" ||
+                callee == "io.lines" || callee == "string.gfind" || callee == "string.gmatch";
+        }
+
+        [[nodiscard]] bool is_expr_continuing_prefix(const LuaToken& prev) noexcept {
+            if (prev.kind == TokenKind::Operator) {
+                return true;
+            }
+            if (prev.kind == TokenKind::Punctuation &&
+                (prev.text == "(" || prev.text == "[" || prev.text == "{" || prev.text == ",")) {
+                return true;
+            }
+            if (prev.kind == TokenKind::Keyword &&
+                (prev.text == "return" || prev.text == "and" || prev.text == "or" ||
+                    prev.text == "not" || prev.text == "if" || prev.text == "elseif" ||
+                    prev.text == "while" || prev.text == "until" || prev.text == "in")) {
+                return true;
+            }
+            return false;
+        }
+
+        [[nodiscard]] bool is_block_closer_keyword(const LuaToken& tok) noexcept {
+            return tok.kind == TokenKind::Keyword &&
+                (tok.text == "end" || tok.text == "else" || tok.text == "elseif" || tok.text == "until");
+        }
+
+        struct LocalScopeFrame {
+            std::vector<std::string> names{};
+            bool in_local_names{ false };
+            bool local_expect_name{ false };
+            bool in_local_init{ false };
+            std::size_t local_decl_group_depth{ 0 };
+            std::size_t local_init_line{ 0 };
+            std::vector<PendingLocal> pending_locals{};
+        };
+
         [[nodiscard]] bool is_local_in_scopes(
-            const std::vector<std::vector<std::string>>& scopes,
+            const std::vector<LocalScopeFrame>& scopes,
             std::string_view name
         ) noexcept {
             for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-                for (const std::string& local_name : *it) {
+                for (const std::string& local_name : it->names) {
                     if (local_name == name) {
                         return true;
                     }
@@ -147,7 +194,7 @@ namespace lotm::lua {
 
             std::vector<BlockFrame> block_stack;
             std::vector<GroupFrame> group_stack;
-            std::vector<std::vector<std::string>> local_scopes;
+            std::vector<LocalScopeFrame> local_scopes;
             local_scopes.emplace_back(); // File-level scope
 
             std::unordered_set<std::string> seen_globals;
@@ -174,7 +221,33 @@ namespace lotm::lua {
                 return true;
             };
 
+            auto add_local = [&](std::string_view name, std::size_t line, std::size_t col, bool is_param) {
+                if (name.empty()) {
+                    return;
+                }
+                local_scopes.back().names.emplace_back(name);
+                doc.locals.push_back(LuaLocalInfo{
+                    std::string{ name },
+                    line,
+                    col,
+                    local_scopes.size() - 1,
+                    is_param
+                });
+            };
+
+            auto commit_pending_locals = [&]() {
+                LocalScopeFrame& scope = local_scopes.back();
+                for (const PendingLocal& pl : scope.pending_locals) {
+                    add_local(pl.name, pl.line, pl.col, false);
+                }
+                scope.pending_locals.clear();
+                scope.in_local_names = false;
+                scope.local_expect_name = false;
+                scope.in_local_init = false;
+            };
+
             auto pop_block = [&]() {
+                commit_pending_locals();
                 if (!block_stack.empty()) {
                     block_stack.pop_back();
                 }
@@ -190,20 +263,6 @@ namespace lotm::lua {
                 }
                 group_stack.push_back(frame);
                 return true;
-            };
-
-            auto add_local = [&](std::string_view name, std::size_t line, std::size_t col, bool is_param) {
-                if (name.empty()) {
-                    return;
-                }
-                local_scopes.back().emplace_back(name);
-                doc.locals.push_back(LuaLocalInfo{
-                    std::string{ name },
-                    line,
-                    col,
-                    local_scopes.size() - 1,
-                    is_param
-                });
             };
 
             auto finalize_pending_header_error = [&](BlockFrame& frame, std::size_t line, std::size_t col) {
@@ -230,18 +289,59 @@ namespace lotm::lua {
                 }
             };
 
-            // Track local declaration list state: `local a, b = ...`
-            bool in_local_decl = false;
-            std::size_t local_decl_group_depth = 0;
+            // Track `until` expecting at least one expression token
+            bool expect_until_expr = false;
+            std::size_t until_line = 0;
+            std::size_t until_col = 0;
 
-            // Track indices of identifiers already consumed as function declaration names or call callees
             std::size_t skip_until_sig = 0;
+            bool prev_end_was_func_expr = false;
 
             const std::size_t n = sig.size();
             for (std::size_t s = 0; s < n; ++s) {
                 const LuaToken& tok = all_tokens[sig[s]];
                 const LuaToken* prev = (s > 0) ? &all_tokens[sig[s - 1]] : nullptr;
                 const LuaToken* next = (s + 1 < n) ? &all_tokens[sig[s + 1]] : nullptr;
+
+                // Validate `repeat ... until <expr>` has a condition expression
+                if (expect_until_expr) {
+                    if (is_block_closer_keyword(tok) || tok.is_punctuation(";")) {
+                        doc.diagnostics.push_back(LuaDiagnostic{
+                            "Empty condition after 'until'",
+                            DiagnosticSeverity::Error,
+                            until_line,
+                            until_col,
+                            std::string{ DIAG_EMPTY_CONDITION }
+                        });
+                    }
+                    expect_until_expr = false;
+                }
+
+                // Commit deferred `local a, b = <rhs>` once the initializer expression completes in current scope
+                if (local_scopes.back().in_local_init &&
+                    group_stack.size() == local_scopes.back().local_decl_group_depth) {
+                    const bool is_continuation =
+                        tok.kind == TokenKind::Operator ||
+                        tok.is_punctuation(",") ||
+                        tok.is_punctuation("(") ||
+                        tok.is_punctuation("[") ||
+                        tok.is_keyword("and") ||
+                        tok.is_keyword("or");
+                    const bool prev_continues = (prev != nullptr && (
+                        prev->kind == TokenKind::Operator ||
+                        prev->is_punctuation(",") ||
+                        prev->is_keyword("and") ||
+                        prev->is_keyword("or") ||
+                        prev->is_keyword("not")
+                    ));
+                    if (is_block_closer_keyword(tok) || tok.is_punctuation(";") ||
+                        (tok.kind == TokenKind::Keyword && tok.text != "nil" && tok.text != "function" &&
+                            tok.text != "not" && tok.text != "and" && tok.text != "or" &&
+                            tok.text != "true" && tok.text != "false") ||
+                        (tok.line > local_scopes.back().local_init_line && !is_continuation && !prev_continues)) {
+                        commit_pending_locals();
+                    }
+                }
 
                 // Update header token tracking for active if/elseif/while/for header
                 if (!block_stack.empty() && group_stack.size() >= block_stack.back().group_depth_at_open) {
@@ -261,49 +361,95 @@ namespace lotm::lua {
                             if (tok.is_operator("=") && !top.for_seen_in) {
                                 top.for_seen_eq = true;
                             }
-                            else if (tok.kind == TokenKind::Identifier && tok.text == "in" && !top.for_seen_eq) {
+                            else if (tok.is_keyword("in") && !top.for_seen_eq) {
                                 top.for_seen_in = true;
                             }
                             else if (!top.for_seen_eq && !top.for_seen_in && tok.kind == TokenKind::Identifier) {
                                 ++top.for_var_count;
-                                add_local(tok.text, tok.line, tok.column, false);
+                                top.pending_for_locals.push_back(PendingLocal{
+                                    std::string{ tok.text },
+                                    tok.line,
+                                    tok.column
+                                });
                             }
                             else if (top.for_seen_in) {
                                 top.for_has_rhs_tokens = true;
-                                if (tok.kind == TokenKind::Identifier && next != nullptr &&
-                                    (next->is_punctuation("(") || next->kind == TokenKind::String || next->is_punctuation("{"))) {
-                                    top.for_rhs_has_call = true;
+                                if (tok.is_punctuation(",")) {
+                                    top.for_rhs_has_comma = true;
                                 }
                             }
                             else if (top.for_seen_eq) {
                                 top.for_has_rhs_tokens = true;
                             }
                         }
+
+                        // Detect Lua 5.x iterator constructors even inside parens: `for k, v in (pairs(t)) do`
+                        const bool is_for_member = (prev != nullptr && (prev->is_operator(".") || prev->is_operator(":")));
+                        if (top.for_seen_in && !is_for_member && tok.kind == TokenKind::Identifier) {
+                            std::string callee{ tok.text };
+                            std::size_t end_c = s;
+                            while (end_c + 2 < n &&
+                                all_tokens[sig[end_c + 1]].is_operator(".") &&
+                                all_tokens[sig[end_c + 2]].kind == TokenKind::Identifier) {
+                                callee.push_back('.');
+                                callee.append(all_tokens[sig[end_c + 2]].text);
+                                end_c += 2;
+                            }
+                            if (end_c + 1 < n && is_lua5_iterator_callee(callee)) {
+                                const LuaToken& after_it = all_tokens[sig[end_c + 1]];
+                                if (after_it.is_punctuation("(") || after_it.kind == TokenKind::String ||
+                                    after_it.is_punctuation("{")) {
+                                    top.for_rhs_has_iterator_call = true;
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Exit `local a, b` declaration list on '=' or any non-ident/non-comma token
-                if (in_local_decl && group_stack.size() == local_decl_group_depth) {
-                    if (tok.kind == TokenKind::Identifier) {
-                        add_local(tok.text, tok.line, tok.column, false);
+                // Collect `local a, b` names before '=' so RHS `local x = x + 1` sees outer scope
+                if (local_scopes.back().in_local_names &&
+                    group_stack.size() == local_scopes.back().local_decl_group_depth) {
+                    LocalScopeFrame& scope = local_scopes.back();
+                    if (scope.local_expect_name && tok.kind == TokenKind::Identifier) {
+                        scope.pending_locals.push_back(PendingLocal{
+                            std::string{ tok.text },
+                            tok.line,
+                            tok.column
+                        });
+                        scope.local_expect_name = false;
                         continue;
                     }
-                    if (tok.is_punctuation(",")) {
+                    if (!scope.local_expect_name && tok.is_punctuation(",")) {
+                        scope.local_expect_name = true;
                         continue;
                     }
-                    if (tok.is_keyword("function")) {
-                        // `local function foo(...)` handled below
-                        in_local_decl = false;
+                    if (!scope.local_expect_name && tok.is_operator("=")) {
+                        scope.in_local_names = false;
+                        scope.local_expect_name = false;
+                        scope.in_local_init = true;
+                        scope.local_init_line = tok.line;
+                        continue;
+                    }
+                    if (tok.is_keyword("function") && scope.pending_locals.empty()) {
+                        // `local function foo(...)` handled in function branch below
+                        scope.in_local_names = false;
+                        scope.local_expect_name = false;
                     }
                     else {
-                        in_local_decl = false;
+                        commit_pending_locals();
                     }
                 }
+
+                // Track whether previous `end` closed an expression-position function
+                const bool prev_was_func_end = prev_end_was_func_expr;
+                prev_end_was_func_expr = false;
 
                 // Grouping openers & closers
                 if (tok.kind == TokenKind::Punctuation &&
                     (tok.text == "(" || tok.text == "{" || tok.text == "[")) {
-                    push_group(GroupFrame{ tok.text[0], tok.line, tok.column, false });
+                    if (!push_group(GroupFrame{ tok.text[0], tok.line, tok.column, false })) {
+                        return state_result;
+                    }
                     continue;
                 }
 
@@ -337,7 +483,16 @@ namespace lotm::lua {
 
                 // Dialect check: '%' binary modulo vs Lua 4.0 unary '%ident' upvalue
                 if (tok.is_operator("%")) {
-                    const bool is_binary = (prev != nullptr && ends_expression(*prev));
+                    const bool prev_ends_expr = (prev != nullptr && (ends_expression(*prev) || prev_was_func_end));
+                    const bool upvalue_new_line = (
+                        !profile.supports_modulo_operator &&
+                        profile.supports_upvalue_percent &&
+                        prev != nullptr &&
+                        tok.line > prev->line &&
+                        next != nullptr &&
+                        next->kind == TokenKind::Identifier
+                    );
+                    const bool is_binary = prev_ends_expr && !upvalue_new_line;
                     if (is_binary) {
                         if (!profile.supports_modulo_operator) {
                             doc.diagnostics.push_back(LuaDiagnostic{
@@ -394,20 +549,25 @@ namespace lotm::lua {
                 // Keywords governing block structure
                 if (tok.kind == TokenKind::Keyword) {
                     if (tok.text == "local") {
-                        in_local_decl = true;
-                        local_decl_group_depth = group_stack.size();
+                        commit_pending_locals();
+                        local_scopes.back().in_local_names = true;
+                        local_scopes.back().local_expect_name = true;
+                        local_scopes.back().local_decl_group_depth = group_stack.size();
                         continue;
                     }
                     if (tok.text == "if") {
-                        push_block(BlockFrame{
+                        if (!push_block(BlockFrame{
                             BlockKind::If,
                             HeaderState::ExpectThen,
                             false,
                             tok.line,
                             tok.column,
                             group_stack.size(),
-                            std::nullopt
-                        });
+                            std::nullopt,
+                            false
+                        })) {
+                            return state_result;
+                        }
                         continue;
                     }
                     if (tok.text == "elseif") {
@@ -424,15 +584,18 @@ namespace lotm::lua {
                         else {
                             finalize_pending_header_error(block_stack.back(), tok.line, tok.column);
                             pop_block();
-                            push_block(BlockFrame{
+                            if (!push_block(BlockFrame{
                                 BlockKind::ElseIf,
                                 HeaderState::ExpectThen,
                                 false,
                                 tok.line,
                                 tok.column,
                                 group_stack.size(),
-                                std::nullopt
-                            });
+                                std::nullopt,
+                                false
+                            })) {
+                                return state_result;
+                            }
                         }
                         continue;
                     }
@@ -450,15 +613,18 @@ namespace lotm::lua {
                         else {
                             finalize_pending_header_error(block_stack.back(), tok.line, tok.column);
                             pop_block();
-                            push_block(BlockFrame{
+                            if (!push_block(BlockFrame{
                                 BlockKind::Else,
                                 HeaderState::None,
                                 true,
                                 tok.line,
                                 tok.column,
                                 group_stack.size(),
-                                std::nullopt
-                            });
+                                std::nullopt,
+                                false
+                            })) {
+                                return state_result;
+                            }
                         }
                         continue;
                     }
@@ -487,27 +653,33 @@ namespace lotm::lua {
                         continue;
                     }
                     if (tok.text == "while") {
-                        push_block(BlockFrame{
+                        if (!push_block(BlockFrame{
                             BlockKind::While,
                             HeaderState::ExpectDo,
                             false,
                             tok.line,
                             tok.column,
                             group_stack.size(),
-                            std::nullopt
-                        });
+                            std::nullopt,
+                            false
+                        })) {
+                            return state_result;
+                        }
                         continue;
                     }
                     if (tok.text == "for") {
-                        push_block(BlockFrame{
+                        if (!push_block(BlockFrame{
                             BlockKind::For,
                             HeaderState::ExpectForHeader,
                             false,
                             tok.line,
                             tok.column,
                             group_stack.size(),
-                            std::nullopt
-                        });
+                            std::nullopt,
+                            false
+                        })) {
+                            return state_result;
+                        }
                         continue;
                     }
                     if (tok.text == "do") {
@@ -534,8 +706,21 @@ namespace lotm::lua {
                                     std::string{ DIAG_EMPTY_CONDITION }
                                 });
                             }
+                            else if (top.for_seen_eq && top.for_var_count != 1) {
+                                doc.diagnostics.push_back(LuaDiagnostic{
+                                    "Numeric 'for' loop expects exactly 1 loop variable, got " +
+                                        std::to_string(top.for_var_count),
+                                    DiagnosticSeverity::Error,
+                                    top.open_line,
+                                    top.open_col,
+                                    std::string{ DIAG_EMPTY_CONDITION }
+                                });
+                            }
                             else if (top.for_seen_in) {
-                                const bool is_generic = top.for_rhs_has_call || top.for_var_count != 2;
+                                const bool is_generic =
+                                    top.for_var_count != 2 ||
+                                    top.for_rhs_has_comma ||
+                                    top.for_rhs_has_iterator_call;
                                 if (is_generic && !profile.supports_generic_for) {
                                     doc.diagnostics.push_back(LuaDiagnostic{
                                         "Generic iterator 'for' loop is not supported in " +
@@ -557,31 +742,42 @@ namespace lotm::lua {
                                     });
                                 }
                             }
+                            // Commit `for` loop variables into loop body scope after RHS has been scanned
+                            for (const PendingLocal& pl : top.pending_for_locals) {
+                                add_local(pl.name, pl.line, pl.col, false);
+                            }
+                            top.pending_for_locals.clear();
                             top.header_state = HeaderState::None;
                         }
                         else {
-                            push_block(BlockFrame{
+                            if (!push_block(BlockFrame{
                                 BlockKind::Do,
                                 HeaderState::None,
                                 true,
                                 tok.line,
                                 tok.column,
                                 group_stack.size(),
-                                std::nullopt
-                            });
+                                std::nullopt,
+                                false
+                            })) {
+                                return state_result;
+                            }
                         }
                         continue;
                     }
                     if (tok.text == "repeat") {
-                        push_block(BlockFrame{
+                        if (!push_block(BlockFrame{
                             BlockKind::Repeat,
                             HeaderState::None,
                             true,
                             tok.line,
                             tok.column,
                             group_stack.size(),
-                            std::nullopt
-                        });
+                            std::nullopt,
+                            false
+                        })) {
+                            return state_result;
+                        }
                         continue;
                     }
                     if (tok.text == "until") {
@@ -596,16 +792,31 @@ namespace lotm::lua {
                         }
                         else {
                             pop_block();
+                            expect_until_expr = true;
+                            until_line = tok.line;
+                            until_col = tok.column;
                         }
                         continue;
                     }
                     if (tok.text == "function") {
                         const bool is_local_fn = (prev != nullptr && prev->is_keyword("local"));
+                        if (is_local_fn && !profile.supports_local_function) {
+                            doc.diagnostics.push_back(LuaDiagnostic{
+                                "'local function' declaration is not supported in " +
+                                    std::string{ profile.display_name } + " (use 'local f = function(...)')",
+                                DiagnosticSeverity::Error,
+                                tok.line,
+                                tok.column,
+                                std::string{ DIAG_COMPAT_LOCAL_FUNCTION }
+                            });
+                        }
+
                         LuaFunctionInfo fn_info;
                         fn_info.is_local = is_local_fn;
                         fn_info.start_line = tok.line;
 
                         std::size_t cursor = s + 1;
+                        bool is_method = false;
                         if (cursor < n && all_tokens[sig[cursor]].kind == TokenKind::Identifier) {
                             fn_info.name = std::string{ all_tokens[sig[cursor]].text };
                             const std::size_t name_line = all_tokens[sig[cursor]].line;
@@ -614,6 +825,9 @@ namespace lotm::lua {
                             while (cursor + 1 < n &&
                                 (all_tokens[sig[cursor]].is_operator(".") || all_tokens[sig[cursor]].is_operator(":")) &&
                                 all_tokens[sig[cursor + 1]].kind == TokenKind::Identifier) {
+                                if (all_tokens[sig[cursor]].is_operator(":")) {
+                                    is_method = true;
+                                }
                                 fn_info.name.append(all_tokens[sig[cursor]].text);
                                 fn_info.name.append(all_tokens[sig[cursor + 1]].text);
                                 cursor += 2;
@@ -624,34 +838,67 @@ namespace lotm::lua {
                             }
                         }
 
+                        const bool is_fn_expr = fn_info.name.empty();
                         const std::size_t fn_idx = doc.functions.size();
                         doc.functions.push_back(fn_info);
 
-                        const bool pushed = push_block(BlockFrame{
+                        if (!push_block(BlockFrame{
                             BlockKind::Function,
                             HeaderState::None,
                             true,
                             tok.line,
                             tok.column,
                             group_stack.size(),
-                            fn_idx
-                        });
+                            fn_idx,
+                            is_fn_expr
+                        })) {
+                            return state_result;
+                        }
 
-                        // Parse parameter list `(...)` directly so `...` inside params is distinguished
+                        if (is_method) {
+                            local_scopes.back().names.emplace_back("self");
+                        }
+
+                        // Require '(' parameter list after `function [name]`
                         if (cursor < n && all_tokens[sig[cursor]].is_punctuation("(")) {
                             const LuaToken& open_p = all_tokens[sig[cursor]];
-                            const bool p_pushed = push_group(GroupFrame{ '(', open_p.line, open_p.column, true });
+                            if (!push_group(GroupFrame{ '(', open_p.line, open_p.column, true })) {
+                                return state_result;
+                            }
                             ++cursor;
+                            bool seen_vararg = false;
                             while (cursor < n && !all_tokens[sig[cursor]].is_punctuation(")")) {
                                 const LuaToken& ptok = all_tokens[sig[cursor]];
+                                if (seen_vararg) {
+                                    doc.diagnostics.push_back(LuaDiagnostic{
+                                        "Vararg parameter '...' must be the final parameter in a function signature",
+                                        DiagnosticSeverity::Error,
+                                        ptok.line,
+                                        ptok.column,
+                                        std::string{ DIAG_INVALID_VARARG }
+                                    });
+                                    seen_vararg = false;
+                                }
                                 if (ptok.kind == TokenKind::Identifier) {
                                     doc.functions[fn_idx].params.emplace_back(ptok.text);
-                                    if (pushed) {
-                                        add_local(ptok.text, ptok.line, ptok.column, true);
-                                    }
+                                    add_local(ptok.text, ptok.line, ptok.column, true);
                                 }
                                 else if (ptok.is_operator("...")) {
+                                    if (!profile.supports_vararg_param) {
+                                        doc.diagnostics.push_back(LuaDiagnostic{
+                                            "Vararg parameter '...' is not supported in " +
+                                                std::string{ profile.display_name },
+                                            DiagnosticSeverity::Error,
+                                            ptok.line,
+                                            ptok.column,
+                                            std::string{ DIAG_INVALID_VARARG }
+                                        });
+                                    }
                                     doc.functions[fn_idx].is_vararg = true;
+                                    seen_vararg = true;
+                                    if (!profile.supports_vararg_expr) {
+                                        local_scopes.back().names.emplace_back("arg");
+                                    }
                                 }
                                 else if (!ptok.is_punctuation(",")) {
                                     break;
@@ -659,7 +906,7 @@ namespace lotm::lua {
                                 ++cursor;
                             }
                             if (cursor < n && all_tokens[sig[cursor]].is_punctuation(")")) {
-                                if (p_pushed && !group_stack.empty()) {
+                                if (!group_stack.empty()) {
                                     group_stack.pop_back();
                                 }
                                 s = cursor;
@@ -669,6 +916,13 @@ namespace lotm::lua {
                             }
                         }
                         else {
+                            doc.diagnostics.push_back(LuaDiagnostic{
+                                "Missing parameter list '(' for 'function' declaration",
+                                DiagnosticSeverity::Error,
+                                tok.line,
+                                tok.column,
+                                std::string{ DIAG_MISSING_PARAMS }
+                            });
                             s = cursor - 1;
                         }
                         continue;
@@ -685,6 +939,7 @@ namespace lotm::lua {
                         }
                         else {
                             finalize_pending_header_error(block_stack.back(), tok.line, tok.column);
+                            prev_end_was_func_expr = block_stack.back().is_function_expr;
                             if (block_stack.back().kind == BlockKind::Function &&
                                 block_stack.back().function_index.has_value()) {
                                 doc.functions[*block_stack.back().function_index].end_line = tok.line;
@@ -699,8 +954,9 @@ namespace lotm::lua {
                 // Dialect check: `goto <label>` in dialects without goto (Lua 4.0)
                 if (tok.kind == TokenKind::Identifier && tok.text == "goto" && !profile.supports_goto) {
                     const bool is_member = (prev != nullptr && (prev->is_operator(".") || prev->is_operator(":")));
-                    if (!is_member && next != nullptr && next->kind == TokenKind::Identifier &&
-                        next->line == tok.line) {
+                    const bool after_expr_op = (prev != nullptr && is_expr_continuing_prefix(*prev));
+                    if (!is_member && !after_expr_op && next != nullptr &&
+                        next->kind == TokenKind::Identifier && next->line == tok.line) {
                         doc.diagnostics.push_back(LuaDiagnostic{
                             "'goto' statement is not supported in " +
                                 std::string{ profile.display_name },
@@ -717,14 +973,17 @@ namespace lotm::lua {
                 if (tok.kind == TokenKind::Identifier) {
                     const bool is_member = (prev != nullptr && (prev->is_operator(".") || prev->is_operator(":")));
                     const bool is_table_key = (!group_stack.empty() && group_stack.back().open_char == '{' &&
-                        next != nullptr && next->is_operator("="));
+                        next != nullptr && next->is_operator("=") &&
+                        prev != nullptr &&
+                        (prev->is_punctuation("{") || prev->is_punctuation(",") || prev->is_punctuation(";")));
 
-                    // Skip `in` inside a `for` header
-                    const bool is_for_in_kw = (!block_stack.empty() &&
+                    // Do not record `for` loop variable names as globals while in header
+                    const bool is_for_var_decl = (!block_stack.empty() &&
                         block_stack.back().header_state == HeaderState::ExpectForHeader &&
-                        tok.text == "in");
+                        !block_stack.back().for_seen_eq &&
+                        !block_stack.back().for_seen_in);
 
-                    if (!is_member && !is_table_key && !is_for_in_kw &&
+                    if (!is_member && !is_table_key && !is_for_var_decl &&
                         !is_local_in_scopes(local_scopes, tok.text)) {
                         std::string global_name{ tok.text };
                         if (seen_globals.insert(global_name).second) {
@@ -733,7 +992,7 @@ namespace lotm::lua {
                     }
 
                     // Extract call sites starting from head identifier (not after '.' or ':')
-                    if (!is_member && s >= skip_until_sig) {
+                    if (!is_member && !is_for_var_decl && s >= skip_until_sig) {
                         std::string callee{ tok.text };
                         std::size_t end_sig = s;
                         while (end_sig + 2 < n &&
@@ -746,15 +1005,15 @@ namespace lotm::lua {
                         }
 
                         if (end_sig + 1 < n) {
+                            const LuaToken& callee_end_tok = all_tokens[sig[end_sig]];
                             const LuaToken& after = all_tokens[sig[end_sig + 1]];
-                            if (after.is_punctuation("(")) {
+                            if (after.is_punctuation("(") && after.line == callee_end_tok.line) {
                                 LuaCallSite call;
                                 call.callee = std::move(callee);
                                 call.line = tok.line;
                                 call.column = tok.column;
                                 call.byte_offset = tok.byte_offset;
 
-                                // Scan argument list balanced to matching ')'
                                 std::size_t depth = 1;
                                 std::size_t cur = end_sig + 2;
                                 std::size_t arg_index = 0;
@@ -817,7 +1076,6 @@ namespace lotm::lua {
                                 }
 
                                 if (depth > 0) {
-                                    // Unterminated call paren; record best-effort span
                                     call.byte_length = (after.byte_offset + after.byte_length) - tok.byte_offset;
                                     if (has_any_arg_tokens || arg_index > 0) {
                                         flush_arg();
@@ -854,13 +1112,44 @@ namespace lotm::lua {
                                 call.line = tok.line;
                                 call.column = tok.column;
                                 call.byte_offset = tok.byte_offset;
-                                call.byte_length = (after.byte_offset + after.byte_length) - tok.byte_offset;
+
+                                // Scan to matching '}' for accurate call span
+                                std::size_t depth = 1;
+                                std::size_t cur = end_sig + 2;
+                                std::size_t end_byte = after.byte_offset + after.byte_length;
+                                while (cur < n && depth > 0) {
+                                    const LuaToken& btok = all_tokens[sig[cur]];
+                                    if (btok.is_punctuation("{")) {
+                                        ++depth;
+                                    }
+                                    else if (btok.is_punctuation("}")) {
+                                        --depth;
+                                        if (depth == 0) {
+                                            end_byte = btok.byte_offset + btok.byte_length;
+                                            break;
+                                        }
+                                    }
+                                    ++cur;
+                                }
+                                call.byte_length = end_byte - tok.byte_offset;
                                 doc.calls.push_back(std::move(call));
                                 skip_until_sig = end_sig + 1;
                             }
                         }
                     }
                 }
+            }
+
+            commit_pending_locals();
+
+            if (expect_until_expr) {
+                doc.diagnostics.push_back(LuaDiagnostic{
+                    "Empty condition after 'until'",
+                    DiagnosticSeverity::Error,
+                    until_line,
+                    until_col,
+                    std::string{ DIAG_EMPTY_CONDITION }
+                });
             }
 
             // Report any unclosed grouping delimiters at EOF
@@ -950,12 +1239,6 @@ namespace lotm::lua {
     } // namespace
 
     void LuaDocument::reparse(bool strict) {
-        functions.clear();
-        calls.clear();
-        locals.clear();
-        globals.clear();
-        diagnostics.clear();
-
         if (source.size() > MAX_LUA_SCRIPT_SIZE) {
             throw LuaSecurityError(
                 "Security abort: Lua script size (" + std::to_string(source.size()) +
@@ -963,31 +1246,54 @@ namespace lotm::lua {
             );
         }
 
-        const LexResult lexed = lex_lua(source, allow_ini_comments, dialect);
-        diagnostics = lexed.diagnostics;
-        const ParseStateResult state = analyze_tokens_into_document(lexed.tokens, *this);
+        LuaDocument temp;
+        temp.name = name;
+        temp.source = source;
+        temp.source_encoding = source_encoding;
+        temp.dialect = dialect;
+        temp.allow_ini_comments = allow_ini_comments;
+
+        const LexResult lexed = lex_lua(temp.source, temp.allow_ini_comments, temp.dialect);
+        temp.diagnostics = lexed.diagnostics;
+        const ParseStateResult state = analyze_tokens_into_document(lexed.tokens, temp);
         if (state.depth_exceeded) {
             throw LuaSecurityError(
                 "Security abort: Lua nesting depth exceeds maximum limit (" +
-                std::to_string(MAX_LUA_DEPTH) + ") in " + name
+                std::to_string(MAX_LUA_DEPTH) + ") in " + temp.name
             );
         }
 
-        if (strict && has_errors()) {
-            for (const auto& diag : diagnostics) {
+        if (strict && temp.has_errors()) {
+            for (const auto& diag : temp.diagnostics) {
                 if (diag.severity == DiagnosticSeverity::Error) {
                     throw LuaParseError(
-                        name + ":" + std::to_string(diag.line) + ":" +
+                        temp.name + ":" + std::to_string(diag.line) + ":" +
                         std::to_string(diag.column) + ": [" + diag.code + "] " + diag.message
                     );
                 }
             }
         }
+
+        *this = std::move(temp);
     }
 
     void LuaDocument::set_source(std::string new_source, bool strict) {
-        source = std::move(new_source);
-        reparse(strict);
+        if (new_source.size() > MAX_LUA_SCRIPT_SIZE) {
+            throw LuaSecurityError(
+                "Security abort: Lua script size (" + std::to_string(new_source.size()) +
+                " bytes) exceeds maximum limit (" + std::to_string(MAX_LUA_SCRIPT_SIZE) + " bytes)"
+            );
+        }
+
+        // Strong exception safety: parse into temporary before swapping into *this
+        LuaDocument temp;
+        temp.name = name;
+        temp.source = std::move(new_source);
+        temp.source_encoding = source_encoding;
+        temp.dialect = dialect;
+        temp.allow_ini_comments = allow_ini_comments;
+        temp.reparse(strict);
+        *this = std::move(temp);
     }
 
     LuaDocument LuaParser::parse_file(
@@ -1008,7 +1314,8 @@ namespace lotm::lua {
         }
         else {
             const std::filesystem::path fs_path = utf8_to_path(file_path);
-            if (!std::filesystem::is_regular_file(fs_path)) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(fs_path, ec) || ec) {
                 throw LuaIoError("Lua script file not found: " + std::string{ file_path });
             }
             try {
@@ -1087,7 +1394,7 @@ namespace lotm::lua {
                     DiagnosticSeverity::Error,
                     1,
                     1,
-                    std::string{ DIAG_DEPTH_EXCEEDED }
+                    std::string{ DIAG_SIZE_EXCEEDED }
                 }
             };
         }

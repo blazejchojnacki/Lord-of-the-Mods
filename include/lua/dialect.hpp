@@ -56,6 +56,9 @@ namespace lotm::lua {
         bool supports_vararg_expr{ false };         // ... expression in body (Lua 5.1+)
         bool supports_table_for{ true };            // for k, v in tbl do (Lua 4.0)
         bool supports_generic_for{ false };         // for k, v in pairs(t) / 3+ vars (Lua 5.0+)
+        bool supports_local_function{ false };      // local function f() (Lua 5.0+)
+        bool supports_hex_literals{ false };        // 0xFF (Lua 5.1+)
+        bool supports_floor_div{ false };           // a // b (Lua 5.3+)
         bool supports_goto{ false };                // goto / ::label:: (Lua 5.2+)
         bool supports_boolean_keywords{ false };    // true / false reserved (Lua 5.0+)
     };
@@ -76,6 +79,9 @@ namespace lotm::lua {
         false, // supports_vararg_expr
         true,  // supports_table_for
         false, // supports_generic_for
+        false, // supports_local_function
+        false, // supports_hex_literals
+        false, // supports_floor_div
         false, // supports_goto
         false  // supports_boolean_keywords
     };
@@ -160,4 +166,3 @@ namespace lotm::lua {
     }
 
 } // namespace lotm::lua
-

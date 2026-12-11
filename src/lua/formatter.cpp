@@ -43,7 +43,7 @@ namespace lotm::lua {
                 return true;
             }
             if (tok.kind == TokenKind::Keyword &&
-                (tok.text == "nil" || tok.text == "true" || tok.text == "false" || tok.text == "end")) {
+                (tok.text == "nil" || tok.text == "true" || tok.text == "false")) {
                 return true;
             }
             if (tok.kind == TokenKind::Punctuation &&
@@ -89,7 +89,6 @@ namespace lotm::lua {
             const std::string_view raw = rstrip_view(tok.text);
             std::size_t prefix_len = 0;
             if (tok.comment_style == CommentStyle::LuaLine) {
-                // Preserve banner runs like '---' intact
                 if (raw.size() >= 3 && raw[2] == '-') {
                     return std::string{ raw };
                 }
@@ -176,7 +175,6 @@ namespace lotm::lua {
                     continue;
                 }
 
-                // Track grouping depth so anonymous functions/tables inside parens aren't broken mid-expression
                 int group_depth = 0;
                 bool in_func_header_params = false;
                 bool expect_func_params = false;
@@ -247,10 +245,17 @@ namespace lotm::lua {
             const LuaToken& cur,
             const LuaToken* prev_prev
         ) noexcept {
-            if (cur.kind == TokenKind::Comment) {
+            if (cur.kind == TokenKind::Comment || prev.kind == TokenKind::Comment) {
                 return true;
             }
-            if (prev.kind == TokenKind::Comment) {
+
+            // Prevent `- -x` from collapsing into `--x` line comment
+            if (prev.is_operator("-") && cur.is_operator("-")) {
+                return true;
+            }
+            // Prevent `t[ [[key]] ]` or `t[ [=[k]=] ]` from collapsing into `t[[[key]]]`
+            if (prev.is_punctuation("[") && !cur.text.empty() &&
+                (cur.text[0] == '[' || cur.text[0] == '=')) {
                 return true;
             }
 
@@ -286,17 +291,12 @@ namespace lotm::lua {
 
             // Unary '-' and unary '%' stay tight to their operand
             if (prev.is_operator("-")) {
-                const bool prev_is_binary = (prev_prev != nullptr && is_expr_ender(*prev_prev));
-                return prev_is_binary;
+                return (prev_prev != nullptr && is_expr_ender(*prev_prev));
             }
             if (prev.is_operator("%")) {
-                const bool prev_is_binary = (prev_prev != nullptr && is_expr_ender(*prev_prev));
-                return prev_is_binary;
+                return (prev_prev != nullptr && is_expr_ender(*prev_prev));
             }
-            if (cur.is_operator("-")) {
-                return true;
-            }
-            if (cur.is_operator("%")) {
+            if (cur.is_operator("-") || cur.is_operator("%")) {
                 return true;
             }
 
@@ -307,7 +307,6 @@ namespace lotm::lua {
                 return true;
             }
 
-            // All other pairs (keywords, identifiers, numbers, strings, `{`) get a single space
             return true;
         }
 
@@ -316,31 +315,26 @@ namespace lotm::lua {
             const LuaFormatOptions& options
         ) {
             std::string out;
-            const LuaToken* prev_sig = nullptr;
 
             for (std::size_t i = 0; i < line.size(); ++i) {
                 const LuaToken& tok = line[i];
                 if (i > 0) {
                     const LuaToken& prev = line[i - 1];
+                    const LuaToken* before_prev = (i >= 2) ? &line[i - 2] : nullptr;
                     if (options.normalize_operator_spacing) {
-                        const LuaToken* before_prev = (i >= 2) ? &line[i - 2] : nullptr;
                         if (needs_space_normalized(prev, tok, before_prev)) {
                             out.push_back(' ');
                         }
                     }
                     else {
-                        // Preserve original inter-token gap when on the same original source line
-                        if (tok.line == prev.line && tok.byte_offset >= prev.byte_offset + prev.byte_length) {
+                        if (tok.byte_offset >= prev.byte_offset + prev.byte_length) {
                             const std::size_t gap = tok.byte_offset - (prev.byte_offset + prev.byte_length);
                             if (gap > 0) {
                                 out.append(gap, ' ');
                             }
                         }
-                        else {
-                            const LuaToken* before_prev = (i >= 2) ? &line[i - 2] : nullptr;
-                            if (needs_space_normalized(prev, tok, before_prev)) {
-                                out.push_back(' ');
-                            }
+                        else if (needs_space_normalized(prev, tok, before_prev)) {
+                            out.push_back(' ');
                         }
                     }
                 }
@@ -351,11 +345,6 @@ namespace lotm::lua {
                 else {
                     out.append(tok.text);
                 }
-
-                if (tok.is_significant()) {
-                    prev_sig = &tok;
-                }
-                (void)prev_sig;
             }
             return out;
         }
@@ -379,7 +368,8 @@ namespace lotm::lua {
             if (prev.is_operator("-") && cur.is_operator("-")) {
                 return true;
             }
-            if (prev.is_punctuation("[") && (cur.is_punctuation("[") || cur.is_operator("="))) {
+            if (prev.is_punctuation("[") && !cur.text.empty() &&
+                (cur.text[0] == '[' || cur.text[0] == '=')) {
                 return true;
             }
             if ((prev.is_operator(".") || prev.is_operator("..")) &&
@@ -390,6 +380,26 @@ namespace lotm::lua {
                 return true;
             }
             return false;
+        }
+
+        enum class IndentFrameKind : std::uint8_t {
+            BlockHeader, // `if` / `elseif` / `while` / `for` awaiting `then` / `do`
+            BlockBody,   // `then` / `do` / `repeat` / `function`
+            Group        // `(` / `{` / `[`
+        };
+
+        struct IndentFrame {
+            IndentFrameKind kind{ IndentFrameKind::BlockBody };
+            int weight{ 1 };
+            std::size_t opened_on_line{ 0 };
+        };
+
+        [[nodiscard]] int sum_indent_weights(const std::vector<IndentFrame>& stack) noexcept {
+            int total = 0;
+            for (const IndentFrame& frame : stack) {
+                total += frame.weight;
+            }
+            return total;
         }
 
     } // namespace
@@ -425,15 +435,14 @@ namespace lotm::lua {
         }
 
         const int base = static_cast<int>(base_indent_level);
-        int block_indent = base;
-        int group_depth = 0;
-        bool expecting_header_closer = false;
+        std::vector<IndentFrame> indent_stack;
         bool prev_was_blank = false;
 
         std::string out;
         out.reserve(source.size() + 32);
 
-        for (const TokenLine& line : lines) {
+        for (std::size_t line_idx = 0; line_idx < lines.size(); ++line_idx) {
+            const TokenLine& line = lines[line_idx];
             if (line.empty()) {
                 if (options.coalesce_blank_lines && prev_was_blank) {
                     continue;
@@ -445,86 +454,100 @@ namespace lotm::lua {
             prev_was_blank = false;
 
             const LuaToken* first_sig = first_significant_token(line);
+            int line_indent = base + sum_indent_weights(indent_stack);
 
-            int line_indent = block_indent;
-            bool leading_dedent_applied = false;
+            // Compute leading dedent when a line begins with a closing keyword or delimiter
             if (first_sig != nullptr) {
                 if (first_sig->is_keyword("elseif") || first_sig->is_keyword("else") ||
                     first_sig->is_keyword("end") || first_sig->is_keyword("until")) {
-                    line_indent = (std::max)(base, block_indent - 1);
-                    leading_dedent_applied = true;
+                    for (auto it = indent_stack.rbegin(); it != indent_stack.rend(); ++it) {
+                        if (it->kind == IndentFrameKind::BlockBody || it->kind == IndentFrameKind::BlockHeader) {
+                            line_indent = (std::max)(base, line_indent - it->weight);
+                            break;
+                        }
+                    }
                 }
                 else if (first_sig->is_punctuation(")") || first_sig->is_punctuation("}") ||
                     first_sig->is_punctuation("]")) {
-                    line_indent = (std::max)(base, block_indent + (std::max)(0, group_depth - 1));
+                    for (auto it = indent_stack.rbegin(); it != indent_stack.rend(); ++it) {
+                        if (it->kind == IndentFrameKind::Group) {
+                            line_indent = (std::max)(base, line_indent - it->weight);
+                            break;
+                        }
+                    }
                 }
-                else if (group_depth > 0) {
-                    line_indent = block_indent + group_depth;
-                }
-                else if (expecting_header_closer) {
-                    line_indent = block_indent + 1;
-                }
-            }
-            else if (group_depth > 0) {
-                line_indent = block_indent + group_depth;
             }
 
             append_indent(out, line_indent, options.indent);
             out.append(render_token_line(line, options));
             out.push_back('\n');
 
-            // Update block_indent, group_depth, and header continuation state from line tokens
-            int delta = 0;
-            bool saw_first_sig = false;
+            // Update unified indent stack across all significant tokens on this line
             for (const LuaToken& tok : line) {
                 if (!tok.is_significant()) {
                     continue;
                 }
 
                 if (tok.is_punctuation("(") || tok.is_punctuation("{") || tok.is_punctuation("[")) {
-                    ++group_depth;
+                    indent_stack.push_back(IndentFrame{ IndentFrameKind::Group, 1, line_idx });
                 }
                 else if (tok.is_punctuation(")") || tok.is_punctuation("}") || tok.is_punctuation("]")) {
-                    if (group_depth > 0) {
-                        --group_depth;
+                    for (std::size_t k = indent_stack.size(); k > 0; --k) {
+                        if (indent_stack[k - 1].kind == IndentFrameKind::Group) {
+                            indent_stack.erase(indent_stack.begin() + static_cast<std::ptrdiff_t>(k - 1));
+                            break;
+                        }
                     }
                 }
                 else if (tok.kind == TokenKind::Keyword) {
-                    if (tok.text == "if" || tok.text == "elseif" || tok.text == "while" || tok.text == "for") {
-                        expecting_header_closer = true;
-                        if (tok.text == "elseif") {
-                            if (!saw_first_sig || !leading_dedent_applied) {
-                                --delta;
-                            }
-                            else {
-                                --delta; // `elseif` closes previous branch; `then` reopens
+                    if (tok.text == "if" || tok.text == "while" || tok.text == "for") {
+                        indent_stack.push_back(IndentFrame{ IndentFrameKind::BlockHeader, 1, line_idx });
+                    }
+                    else if (tok.text == "elseif") {
+                        // Replace top BlockBody with BlockHeader awaiting `then`
+                        for (std::size_t k = indent_stack.size(); k > 0; --k) {
+                            if (indent_stack[k - 1].kind == IndentFrameKind::BlockBody) {
+                                indent_stack[k - 1].kind = IndentFrameKind::BlockHeader;
+                                indent_stack[k - 1].opened_on_line = line_idx;
+                                break;
                             }
                         }
                     }
                     else if (tok.text == "then" || tok.text == "do") {
-                        expecting_header_closer = false;
-                        ++delta;
-                    }
-                    else if (tok.text == "else") {
-                        // `else` dedented on its own line and opens the else body -> net 0 if first token
-                        if (!saw_first_sig) {
-                            // Leading `else`: line was drawn at block_indent - 1, body stays at block_indent
+                        bool transitioned = false;
+                        for (std::size_t k = indent_stack.size(); k > 0; --k) {
+                            if (indent_stack[k - 1].kind == IndentFrameKind::BlockHeader) {
+                                indent_stack[k - 1].kind = IndentFrameKind::BlockBody;
+                                indent_stack[k - 1].opened_on_line = line_idx;
+                                transitioned = true;
+                                break;
+                            }
                         }
-                        else {
-                            // Inline `else` (when expand_single_line_blocks == false): stays balanced
+                        if (!transitioned && tok.text == "do") {
+                            indent_stack.push_back(IndentFrame{ IndentFrameKind::BlockBody, 1, line_idx });
                         }
                     }
                     else if (tok.text == "repeat" || tok.text == "function") {
-                        ++delta;
+                        // Avoid double-indenting `foo(function()` when `(` and `function` open on the same line
+                        for (std::size_t k = indent_stack.size(); k > 0; --k) {
+                            if (indent_stack[k - 1].kind == IndentFrameKind::Group &&
+                                indent_stack[k - 1].opened_on_line == line_idx) {
+                                indent_stack[k - 1].weight = 0;
+                            }
+                        }
+                        indent_stack.push_back(IndentFrame{ IndentFrameKind::BlockBody, 1, line_idx });
                     }
                     else if (tok.text == "end" || tok.text == "until") {
-                        --delta;
+                        for (std::size_t k = indent_stack.size(); k > 0; --k) {
+                            if (indent_stack[k - 1].kind == IndentFrameKind::BlockBody ||
+                                indent_stack[k - 1].kind == IndentFrameKind::BlockHeader) {
+                                indent_stack.erase(indent_stack.begin() + static_cast<std::ptrdiff_t>(k - 1));
+                                break;
+                            }
+                        }
                     }
                 }
-                saw_first_sig = true;
             }
-
-            block_indent = (std::max)(base, block_indent + delta);
         }
 
         result.formatted_text = std::move(out);
@@ -546,7 +569,7 @@ namespace lotm::lua {
         const std::vector<LuaDiagnostic> diags = validate_lua(source, allow_ini_comments, dialect);
         for (const auto& d : diags) {
             if (d.severity == DiagnosticSeverity::Error) {
-                if (d.code == DIAG_DEPTH_EXCEEDED) {
+                if (d.code == DIAG_DEPTH_EXCEEDED || d.code == DIAG_SIZE_EXCEEDED) {
                     throw LuaSecurityError(d.message);
                 }
                 throw LuaParseError(
@@ -566,8 +589,9 @@ namespace lotm::lua {
                 continue;
             }
             if (prev != nullptr) {
-                // Prevent cross-line `f()\n(g)()` from merging into an ambiguous chained call
-                if (tok.is_punctuation("(") && tok.line > prev->line && is_expr_ender(*prev)) {
+                // Prevent cross-line `f()\n(g)()` or `x = 1\n%cb()` from merging ambiguously
+                if (tok.line > prev->line && is_expr_ender(*prev) &&
+                    (tok.is_punctuation("(") || tok.is_operator("%"))) {
                     out.push_back(allow_ini_comments ? '\n' : ';');
                 }
                 else if (minify_needs_space(*prev, tok)) {

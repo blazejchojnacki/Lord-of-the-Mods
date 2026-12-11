@@ -1,6 +1,6 @@
 /**
  * @file include/lua/linter.hpp
- * @brief Static analyzer and SAGE API linter for Lua 4.0 and extensible Lua dialects.
+ * @brief Static analyser and SAGE API linter for Lua 4.0 and extensible Lua dialects.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -29,6 +29,7 @@ namespace lotm::lua {
         bool check_shadowed_locals{ true };
         bool check_unreachable_code{ true };
         bool check_sage_api{ true };
+        bool check_unknown_globals{ false };
 
         [[nodiscard]] bool operator==(const LuaLintOptions&) const = default;
     };

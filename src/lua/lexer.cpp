@@ -31,6 +31,12 @@ namespace lotm::lua {
             return is_ascii_alpha(c) || is_ascii_digit(c) || c == '_';
         }
 
+        [[nodiscard]] constexpr bool is_hex_digit(char c) noexcept {
+            return is_ascii_digit(c) ||
+                (c >= 'a' && c <= 'f') ||
+                (c >= 'A' && c <= 'F');
+        }
+
         [[nodiscard]] constexpr bool is_horizontal_space(char c) noexcept {
             return c == ' ' || c == '\t' || c == '\v' || c == '\f';
         }
@@ -145,6 +151,30 @@ namespace lotm::lua {
                 ++col;
             }
             return pos;
+        }
+
+        [[nodiscard]] bool is_safe_for_long_bracket(
+            std::string_view value,
+            std::size_t eq_count
+        ) {
+            if (!value.empty() && (value.front() == '\n' || value.front() == '\r')) {
+                return false;
+            }
+            std::string close_delim = "]";
+            close_delim.append(eq_count, '=');
+            close_delim.push_back(']');
+            // Check concatenated boundary to reject both embedded `]]` and trailing `]` / `]=*` suffixes
+            std::string probe;
+            probe.reserve(value.size() + close_delim.size());
+            probe.append(value);
+            probe.append(close_delim);
+            if (probe.find(close_delim) != value.size()) {
+                return false;
+            }
+            if (eq_count == 0 && value.find("[[") != std::string_view::npos) {
+                return false;
+            }
+            return true;
         }
 
     } // namespace
@@ -296,23 +326,53 @@ namespace lotm::lua {
                 continue;
             }
 
-            if (allow_ini_comments && c == '/' && pos + 1 < len && source[pos + 1] == '/') {
-                const bool preceded_by_colon = (pos > 0 && source[pos - 1] == ':');
-                if (!preceded_by_colon) {
-                    const std::size_t start = pos;
-                    const std::size_t start_line = line;
-                    const std::size_t start_col = col;
-                    pos = scan_to_line_end(source, pos, col);
+            if (c == '/' && pos + 1 < len && source[pos + 1] == '/') {
+                const std::size_t start = pos;
+                const std::size_t start_line = line;
+                const std::size_t start_col = col;
+                if (allow_ini_comments) {
+                    const bool preceded_by_colon = (pos > 0 && source[pos - 1] == ':');
+                    if (!preceded_by_colon) {
+                        pos = scan_to_line_end(source, pos, col);
+                        result.tokens.push_back(LuaToken{
+                            TokenKind::Comment,
+                            source.substr(start, pos - start),
+                            start_line,
+                            start_col,
+                            start,
+                            pos - start,
+                            CommentStyle::IniSlash,
+                            StringStyle::None,
+                            false
+                        });
+                        continue;
+                    }
+                }
+                else {
+                    pos += 2;
+                    col += 2;
+                    bool compat_err = false;
+                    if (!profile.supports_floor_div) {
+                        compat_err = true;
+                        result.diagnostics.push_back(LuaDiagnostic{
+                            "'//' is not supported in " + std::string{ profile.display_name } +
+                                " (enable INI comments for '//' comments or use '--')",
+                            DiagnosticSeverity::Error,
+                            start_line,
+                            start_col,
+                            std::string{ DIAG_COMPAT_FLOOR_DIV }
+                        });
+                    }
                     result.tokens.push_back(LuaToken{
-                        TokenKind::Comment,
-                        source.substr(start, pos - start),
+                        TokenKind::Operator,
+                        source.substr(start, 2),
                         start_line,
                         start_col,
                         start,
-                        pos - start,
-                        CommentStyle::IniSlash,
+                        2,
+                        CommentStyle::None,
                         StringStyle::None,
-                        false
+                        compat_err
                     });
                     continue;
                 }
@@ -443,48 +503,102 @@ namespace lotm::lua {
                 }
             }
 
-            // Numbers: digits or leading '.' followed by digit
+            // Numbers: decimal floats/ints (plus strict rejection of hex 0x and malformed suffixes)
             if (is_ascii_digit(c) || (c == '.' && pos + 1 < len && is_ascii_digit(source[pos + 1]))) {
                 const std::size_t start = pos;
                 const std::size_t start_line = line;
                 const std::size_t start_col = col;
-                bool has_dot = false;
-                if (c == '.') {
-                    has_dot = true;
-                    ++pos;
-                    ++col;
+                bool compat_err = false;
+                bool malformed = false;
+
+                if (c == '0' && pos + 1 < len && (source[pos + 1] == 'x' || source[pos + 1] == 'X')) {
+                    pos += 2;
+                    col += 2;
+                    const std::size_t hex_start = pos;
+                    while (pos < len && is_hex_digit(source[pos])) {
+                        ++pos;
+                        ++col;
+                    }
+                    const bool has_hex_digits = (pos > hex_start);
+                    if (pos < len && is_ident_char(source[pos])) {
+                        while (pos < len && is_ident_char(source[pos])) {
+                            ++pos;
+                            ++col;
+                        }
+                        malformed = true;
+                    }
+                    if (!profile.supports_hex_literals) {
+                        compat_err = true;
+                        result.diagnostics.push_back(LuaDiagnostic{
+                            "Hexadecimal numeric literals ('0x...') are not supported in " +
+                                std::string{ profile.display_name },
+                            DiagnosticSeverity::Error,
+                            start_line,
+                            start_col,
+                            std::string{ DIAG_COMPAT_HEX_LITERAL }
+                        });
+                    }
+                    else if (!has_hex_digits || malformed) {
+                        result.diagnostics.push_back(LuaDiagnostic{
+                            "Malformed hexadecimal number '" + std::string{ source.substr(start, pos - start) } + "'",
+                            DiagnosticSeverity::Error,
+                            start_line,
+                            start_col,
+                            std::string{ DIAG_INVALID_NUMBER }
+                        });
+                    }
                 }
-                while (pos < len && is_ascii_digit(source[pos])) {
-                    ++pos;
-                    ++col;
-                }
-                if (!has_dot && pos < len && source[pos] == '.' &&
-                    (pos + 1 >= len || source[pos + 1] != '.')) {
-                    ++pos;
-                    ++col;
+                else {
+                    bool has_dot = false;
+                    if (c == '.') {
+                        has_dot = true;
+                        ++pos;
+                        ++col;
+                    }
                     while (pos < len && is_ascii_digit(source[pos])) {
                         ++pos;
                         ++col;
                     }
-                }
-                if (pos < len && (source[pos] == 'e' || source[pos] == 'E')) {
-                    const std::size_t exp_pos = pos;
-                    const std::size_t exp_col = col;
-                    ++pos;
-                    ++col;
-                    if (pos < len && (source[pos] == '+' || source[pos] == '-')) {
+                    if (!has_dot && pos < len && source[pos] == '.' &&
+                        (pos + 1 >= len || source[pos + 1] != '.')) {
                         ++pos;
                         ++col;
-                    }
-                    if (pos < len && is_ascii_digit(source[pos])) {
                         while (pos < len && is_ascii_digit(source[pos])) {
                             ++pos;
                             ++col;
                         }
                     }
-                    else {
-                        pos = exp_pos;
-                        col = exp_col;
+                    if (pos < len && (source[pos] == 'e' || source[pos] == 'E')) {
+                        ++pos;
+                        ++col;
+                        if (pos < len && (source[pos] == '+' || source[pos] == '-')) {
+                            ++pos;
+                            ++col;
+                        }
+                        const std::size_t exp_digits_start = pos;
+                        while (pos < len && is_ascii_digit(source[pos])) {
+                            ++pos;
+                            ++col;
+                        }
+                        if (pos == exp_digits_start) {
+                            malformed = true;
+                        }
+                    }
+                    if (pos < len && is_ident_start(source[pos])) {
+                        while (pos < len && is_ident_char(source[pos])) {
+                            ++pos;
+                            ++col;
+                        }
+                        malformed = true;
+                    }
+                    if (malformed) {
+                        result.diagnostics.push_back(LuaDiagnostic{
+                            "Malformed number '" + std::string{ source.substr(start, pos - start) } + "'",
+                            DiagnosticSeverity::Error,
+                            start_line,
+                            start_col,
+                            std::string{ DIAG_INVALID_NUMBER }
+                        });
                     }
                 }
 
@@ -497,7 +611,7 @@ namespace lotm::lua {
                     pos - start,
                     CommentStyle::None,
                     StringStyle::None,
-                    false
+                    compat_err
                 });
                 continue;
             }
@@ -738,10 +852,22 @@ namespace lotm::lua {
             for (std::size_t i = 1; i < end; ++i) {
                 if (raw[i] == '\\' && i + 1 < end) {
                     const char esc = raw[++i];
+                    if (is_ascii_digit(esc)) {
+                        int code = esc - '0';
+                        for (int digits = 1; digits < 3 && i + 1 < end && is_ascii_digit(raw[i + 1]); ++digits) {
+                            code = code * 10 + (raw[++i] - '0');
+                        }
+                        out.push_back(static_cast<char>(code & 0xFF));
+                        continue;
+                    }
                     switch (esc) {
+                    case 'a': out.push_back('\a'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
                     case 'n': out.push_back('\n'); break;
                     case 'r': out.push_back('\r'); break;
                     case 't': out.push_back('\t'); break;
+                    case 'v': out.push_back('\v'); break;
                     case '\\': out.push_back('\\'); break;
                     case '"': out.push_back('"'); break;
                     case '\'': out.push_back('\''); break;
@@ -793,13 +919,17 @@ namespace lotm::lua {
         if (style == StringStyle::LongBracket || style == StringStyle::EqLongBracket) {
             const auto eq_opt = match_long_bracket_open(original_raw, 0);
             const std::size_t eq_count = eq_opt.value_or(0);
-            std::string open = "[";
-            open.append(eq_count, '=');
-            open.push_back('[');
-            std::string close = "]";
-            close.append(eq_count, '=');
-            close.push_back(']');
-            return open + std::string{ value } + close;
+            if (is_safe_for_long_bracket(value, eq_count)) {
+                std::string open = "[";
+                open.append(eq_count, '=');
+                open.push_back('[');
+                std::string close = "]";
+                close.append(eq_count, '=');
+                close.push_back(']');
+                return open + std::string{ value } + close;
+            }
+            // Fall back safely to double-quoted string when value would corrupt long brackets
+            style = StringStyle::DoubleQuote;
         }
 
         const char quote = (style == StringStyle::SingleQuote) ? '\'' : '"';
@@ -809,9 +939,13 @@ namespace lotm::lua {
         for (const char c : value) {
             switch (c) {
             case '\\': out.append("\\\\"); break;
+            case '\a': out.append("\\a"); break;
+            case '\b': out.append("\\b"); break;
+            case '\f': out.append("\\f"); break;
             case '\n': out.append("\\n"); break;
             case '\r': out.append("\\r"); break;
             case '\t': out.append("\\t"); break;
+            case '\v': out.append("\\v"); break;
             default:
                 if (c == quote) {
                     out.push_back('\\');

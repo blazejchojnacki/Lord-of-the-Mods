@@ -119,4 +119,3 @@ namespace lotm::lua {
     [[nodiscard]] std::string quote_lua_string_like(std::string_view value, std::string_view original_raw, StringStyle style);
 
 } // namespace lotm::lua
-

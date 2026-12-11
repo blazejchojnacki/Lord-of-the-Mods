@@ -29,14 +29,18 @@ namespace lotm::lua {
     // Lexical and structural error diagnostic codes
     inline constexpr std::string_view DIAG_UNTERMINATED_STRING = "unterminated-string";
     inline constexpr std::string_view DIAG_UNTERMINATED_COMMENT = "unterminated-comment";
+    inline constexpr std::string_view DIAG_INVALID_NUMBER = "invalid-number";
     inline constexpr std::string_view DIAG_ILLEGAL_CHAR = "illegal-character";
     inline constexpr std::string_view DIAG_UNCLOSED_BLOCK = "unclosed-block";
     inline constexpr std::string_view DIAG_UNEXPECTED_CLOSER = "unexpected-closer";
     inline constexpr std::string_view DIAG_MISSING_THEN = "missing-then";
     inline constexpr std::string_view DIAG_MISSING_DO = "missing-do";
+    inline constexpr std::string_view DIAG_MISSING_PARAMS = "missing-params";
+    inline constexpr std::string_view DIAG_INVALID_VARARG = "invalid-vararg";
     inline constexpr std::string_view DIAG_UNMATCHED_GROUPING = "unmatched-grouping";
     inline constexpr std::string_view DIAG_EMPTY_CONDITION = "empty-condition";
     inline constexpr std::string_view DIAG_DEPTH_EXCEEDED = "depth-exceeded";
+    inline constexpr std::string_view DIAG_SIZE_EXCEEDED = "size-exceeded";
 
     // Strict dialect compatibility error diagnostic codes
     inline constexpr std::string_view DIAG_COMPAT_BLOCK_COMMENT = "compat-block-comment";
@@ -47,6 +51,9 @@ namespace lotm::lua {
     inline constexpr std::string_view DIAG_COMPAT_GENERIC_FOR = "compat-generic-for";
     inline constexpr std::string_view DIAG_COMPAT_TABLE_FOR = "compat-table-for";
     inline constexpr std::string_view DIAG_COMPAT_UPVALUE_PERCENT = "compat-upvalue-percent";
+    inline constexpr std::string_view DIAG_COMPAT_LOCAL_FUNCTION = "compat-local-function";
+    inline constexpr std::string_view DIAG_COMPAT_HEX_LITERAL = "compat-hex-literal";
+    inline constexpr std::string_view DIAG_COMPAT_FLOOR_DIV = "compat-floor-division";
     inline constexpr std::string_view DIAG_COMPAT_GOTO = "compat-goto";
     inline constexpr std::string_view DIAG_COMPAT_C_OPERATOR = "compat-c-operator";
 
@@ -56,6 +63,7 @@ namespace lotm::lua {
     inline constexpr std::string_view DIAG_UNUSED_LOCAL = "unused-local";
     inline constexpr std::string_view DIAG_SHADOWED_LOCAL = "shadowed-local";
     inline constexpr std::string_view DIAG_UNREACHABLE_CODE = "unreachable-code";
+    inline constexpr std::string_view DIAG_UNKNOWN_GLOBAL = "unknown-global";
 
     /**
      * @brief Severity level for a Lua validation, compatibility, or linting diagnostic.
@@ -92,7 +100,7 @@ namespace lotm::lua {
     };
 
     /**
-     * @brief Configurable formatting rules for SAGE Lua script serialization.
+     * @brief Configurable formatting rules for SAGE Lua script serialisation.
      */
     struct LuaFormatOptions {
         std::string indent{ LEVEL_INDENT };

@@ -171,4 +171,3 @@ namespace lotm::lua {
     );
 
 } // namespace lotm::lua
-
