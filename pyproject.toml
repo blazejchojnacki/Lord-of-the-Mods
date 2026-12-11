@@ -70,7 +70,7 @@ cmake.build-type = "Release"
 cmake.define = { BUILD_TESTING = "OFF" }
 wheel.packages = ["src/lotm"]
 wheel.py-api = "cp312"
-sdist.exclude = [".github", "_prototype", "tools", "docs/lua-support.md"]
+sdist.exclude = [".github", "_prototype", "tools"]
 # "docs", "examples", "tests" are meant to be in tar.gz, while they are excluded from the wheel by `wheel.packages = ["src/lotm"]`
 
 [tool.mypy]
