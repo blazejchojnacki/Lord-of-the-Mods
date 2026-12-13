@@ -7,6 +7,8 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 import logging
 from importlib.metadata import version
 
@@ -15,6 +17,6 @@ logging.getLogger("lotm").addHandler(logging.NullHandler())
 
 __version__ = version("lord-of-the-mods")
 
-from . import big, ini, pipeline, strings, workspace
+from . import big, ini, lua, pipeline, strings, workspace
 
-__all__ = ["__version__", "big", "ini", "pipeline", "strings", "workspace"]
+__all__ = ["__version__", "big", "ini", "lua", "pipeline", "strings", "workspace"]

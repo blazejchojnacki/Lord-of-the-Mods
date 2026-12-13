@@ -25,6 +25,8 @@ from lotm.ini.formatter import (
     check_ini_format,
 )
 from lotm.ini.parser import IniError, IniIoError, IniParseError, parse_ini
+from lotm.lua.formatter import LuaFormatOptions
+from lotm.lua.parser import DEFAULT_LUA_VERSION, resolve_dialect
 
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
@@ -40,13 +42,31 @@ def _has_style_flags(args: argparse.Namespace) -> bool:
         or args.normalize_equals
         or args.normalize_comments
         or args.coalesce_blank_lines
+        or args.format_scripts
     )
 
 
 def _options_from_args(args: argparse.Namespace) -> IniFormatOptions:
     """Construct `IniFormatOptions` from parsed CLI formatting flags."""
+    dialect = resolve_dialect(args.lua_version)
     if args.canonical or getattr(args, "tidy", False):
-        return IniFormatOptions.canonical()
+        opts = IniFormatOptions.canonical()
+        opts.lua_options = LuaFormatOptions.canonical(
+            allow_ini_comments=True,
+            dialect=dialect,
+        )
+        return opts
+    format_scripts = bool(args.format_scripts)
+    lua_options = (
+        LuaFormatOptions(
+            normalize_comments=bool(args.normalize_comments),
+            coalesce_blank_lines=bool(args.coalesce_blank_lines),
+            allow_ini_comments=True,
+            dialect=dialect,
+        )
+        if format_scripts
+        else None
+    )
     return IniFormatOptions(
         enforce_equals=bool(args.enforce_equals),
         normalize_end_tokens=bool(args.normalize_ends),
@@ -54,6 +74,8 @@ def _options_from_args(args: argparse.Namespace) -> IniFormatOptions:
         normalize_statement_equals=bool(args.normalize_equals),
         normalize_comments=bool(args.normalize_comments),
         coalesce_blank_lines=bool(args.coalesce_blank_lines),
+        format_scripts=format_scripts,
+        lua_options=lua_options,
     )
 
 
@@ -90,14 +112,25 @@ def _add_format_flags(parser: argparse.ArgumentParser) -> None:
         help="Collapse multiple consecutive blank lines into a single blank line.",
     )
     parser.add_argument(
+        "--format-scripts",
+        action="store_true",
+        help="Format embedded BeginScript/EndScript Lua bodies using lotm.lua.",
+    )
+    parser.add_argument(
+        "--lua-version",
+        default=DEFAULT_LUA_VERSION,
+        help=f"Target Lua dialect version for embedded BeginScript blocks (default: {DEFAULT_LUA_VERSION}).",
+    )
+    parser.add_argument(
         "--canonical",
         action="store_true",
-        help="Enable all style normalization rules at once.",
+        help="Enable all style normalization rules at once (including --format-scripts).",
     )
 
 
 def _handle_check(args: argparse.Namespace) -> int:
     """Execute strictly read-only `lotm ini check` across a file or directory."""
+    lua_dialect = resolve_dialect(args.lua_version)
     candidates = _discover_scan_targets(args.target, recursive=not args.no_recursive)
 
     format_flags_set = _has_style_flags(args) or bool(args.diff)
@@ -124,7 +157,10 @@ def _handle_check(args: argparse.Namespace) -> int:
                 ]
                 fatal_error = True
             else:
-                diags = doc.validate()
+                diags = doc.validate(
+                    validate_scripts=not bool(args.skip_scripts),
+                    lua_dialect=lua_dialect,
+                )
                 if check_syntax:
                     errs = [
                         f"[{d.code}] line {d.line}: {d.message}"
@@ -358,6 +394,11 @@ def register_subparser(
         "--syntax",
         action="store_true",
         help="Check for structural parse and AST validation errors.",
+    )
+    check_parser.add_argument(
+        "--skip-scripts",
+        action="store_true",
+        help="Skip validating embedded BeginScript/EndScript Lua bodies during syntax checks.",
     )
     check_parser.add_argument(
         "--format",

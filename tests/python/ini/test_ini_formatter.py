@@ -10,11 +10,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
+import warnings
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from lotm import ini
+from lotm import ini, lua
 
 
 def test_format_ini_in_memory_string_and_buffer() -> None:
@@ -458,3 +460,117 @@ def test_construct_file_repair_preserves_live_statement_proxy_stability() -> Non
     assert root_stmt.comment == "; root stray"
     assert nested_stmt.text == "END"
     assert nested_stmt.comment == "; nested stray"
+
+
+def test_ini_format_scripts_options_and_lua_script_warnings() -> None:
+    """Verify IniFormatOptions.canonical().format_scripts, lua_options overrides, ScriptNode/ConstructLevel/ConstructFile.print warnings, and format/check/repair integration."""
+    default_opts = ini.IniFormatOptions()
+    assert default_opts.format_scripts is False
+    assert default_opts.lua_options is None
+
+    canon_opts = ini.IniFormatOptions.canonical()
+    assert canon_opts.format_scripts is True
+    assert canon_opts.lua_options is None
+
+    custom_lua_opts = lua.LuaFormatOptions(
+        indent="  ",
+        expand_single_line_blocks=True,
+        normalize_operator_spacing=True,
+        normalize_comments=True,
+        allow_ini_comments=True,
+    )
+
+    raw_ini = (
+        "Object GondorGuard\n"
+        "    BeginScript InitTag\n"
+        "        ;tight comment\n"
+        '        if x==1 then CurDrawableShowSubObject("AXE") end\n'
+        "    EndScript\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("script_fmt.ini", strict=True, file_content=raw_ini)
+    blk = doc[0]
+    assert isinstance(blk, ini.ConstructLevel)
+    script_node = blk[0]
+    assert isinstance(script_node, ini.ScriptNode)
+
+    opts_with_lua = ini.IniFormatOptions(
+        format_scripts=True,
+        lua_options=custom_lua_opts,
+    )
+    doc_printed = doc.print(opts_with_lua)
+    assert "    ; tight comment\n" in doc_printed
+    assert "    if x == 1 then\n" in doc_printed
+    assert '      CurDrawableShowSubObject("AXE")\n' in doc_printed
+    assert "    end\n" in doc_printed
+
+    blk_printed = blk.print(options=opts_with_lua)
+    assert '      CurDrawableShowSubObject("AXE")\n' in blk_printed
+
+    script_printed = script_node.print(level=1, options=opts_with_lua)
+    assert '      CurDrawableShowSubObject("AXE")\n' in script_printed
+
+    # format_ini, check_ini_format, and repair_ini with format_scripts=True and lua_options=...
+    formatted = ini.format_ini(
+        "script_fmt.ini",
+        file_content=raw_ini,
+        format_scripts=True,
+        lua_options=custom_lua_opts,
+    )
+    assert formatted == doc_printed
+
+    ok_dirty, diff_dirty = ini.check_ini_format(
+        "script_fmt.ini",
+        file_content=raw_ini,
+        format_scripts=True,
+        lua_options=custom_lua_opts,
+    )
+    assert ok_dirty is False
+    assert "+    if x == 1 then" in diff_dirty
+
+    broken_with_script = (
+        "Object GondorGuard\n"
+        "    BeginScript InitTag\n"
+        "        if x==1 then y() end\n"
+        "    EndScript\n"
+    )
+    repaired_text, repairs = ini.repair_ini(
+        "repair_script.ini",
+        file_content=broken_with_script,
+        format_scripts=True,
+        lua_options=custom_lua_opts,
+    )
+    assert [r.code for r in repairs] == ["unclosed-block"]
+    assert "    if x == 1 then\n" in repaired_text
+    assert repaired_text.endswith("End\n\n")
+
+    # Malformed BeginScript emits LuaScriptWarning on ScriptNode.print, ConstructLevel.print, and ConstructFile.print
+    bad_script_ini = (
+        "Object BrokenLuaUnit\n"
+        "    BeginScript BadBody\n"
+        "        local function inner()\n"
+        "            return 1\n"
+        "    EndScript\n"
+        "End\n"
+    )
+    bad_doc = ini.parse_ini("bad_script.ini", strict=True, file_content=bad_script_ini)
+    bad_blk = bad_doc[0]
+    assert isinstance(bad_blk, ini.ConstructLevel)
+    bad_script = bad_blk[0]
+    assert isinstance(bad_script, ini.ScriptNode)
+
+    printers: tuple[Callable[[], str], ...] = (
+        lambda: bad_script.print(level=1, options=canon_opts),
+        lambda: bad_blk.print(options=canon_opts),
+        lambda: bad_doc.print(canon_opts),
+    )
+    for printer in printers:
+        with pytest.warns(ini.LuaScriptWarning, match="BeginScript line"):
+            rendered = printer()
+        assert "local function inner()" in rendered
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ini.LuaScriptWarning)
+        for printer in printers:
+            with pytest.raises(ini.LuaScriptWarning):
+                printer()

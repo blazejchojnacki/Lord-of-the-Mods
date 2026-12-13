@@ -16,7 +16,7 @@
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
-#include "register.hpp"
+#include "lua_warnings.hpp"
 #include "py_utils.hpp"
 #include <core/path_utils.hpp>
 #include <ini/exceptions.hpp>
@@ -254,6 +254,8 @@ namespace lotm::python {
         nb::exception<lotm::ini::IniSecurityError>(sub, "IniSecurityError", exc_ini);
         nb::exception<lotm::ini::IniAmbiguousMatchError>(sub, "IniAmbiguousMatchError", exc_ini);
 
+        sub.attr("LuaScriptWarning") = nb::borrow<nb::object>(get_or_create_lua_script_warning());
+
         nb::enum_<lotm::ini::Arity>(sub, "Arity", "Expected argument count constraint for a block header delimiter rule")
             .value("Zero", lotm::ini::Arity::Zero, "Expects 0 header arguments")
             .value("One", lotm::ini::Arity::One, "Expects 1 header argument")
@@ -395,7 +397,9 @@ namespace lotm::python {
                 bool normalize_header_spacing,
                 bool normalize_statement_equals,
                 bool normalize_comments,
-                bool coalesce_blank_lines) {
+                bool coalesce_blank_lines,
+                bool format_scripts,
+                std::optional<lotm::lua::LuaFormatOptions> lua_options) {
                     new (t) lotm::ini::IniFormatOptions{
                         std::move(indent),
                         enforce_equals,
@@ -403,7 +407,9 @@ namespace lotm::python {
                         normalize_header_spacing,
                         normalize_statement_equals,
                         normalize_comments,
-                        coalesce_blank_lines
+                        coalesce_blank_lines,
+                        format_scripts,
+                        std::move(lua_options)
                     };
                 },
                 nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
@@ -412,11 +418,13 @@ namespace lotm::python {
                 nb::arg("normalize_header_spacing") = false,
                 nb::arg("normalize_statement_equals") = false,
                 nb::arg("normalize_comments") = false,
-                nb::arg("coalesce_blank_lines") = false)
+                nb::arg("coalesce_blank_lines") = false,
+                nb::arg("format_scripts") = false,
+                nb::arg("lua_options") = nb::none())
             .def_static("canonical", &lotm::ini::IniFormatOptions::canonical,
                 nb::kw_only(),
                 nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
-                "Returns an IniFormatOptions preset enabling all INI/INC style normalization rules")
+                "Returns an IniFormatOptions preset enabling all INI/INC style normalization rules, including embedded script formatting")
             .def_rw("indent", &lotm::ini::IniFormatOptions::indent, "Indentation string per nesting level")
             .def_rw("enforce_equals", &lotm::ini::IniFormatOptions::enforce_equals,
                 "Emit canonical '=' for delimiters that canonically expect '='")
@@ -430,6 +438,10 @@ namespace lotm::python {
                 "Normalize comment prefixes ('//' or ';') to canonical '; '")
             .def_rw("coalesce_blank_lines", &lotm::ini::IniFormatOptions::coalesce_blank_lines,
                 "Collapse runs of multiple consecutive blank lines into a single blank line")
+            .def_rw("format_scripts", &lotm::ini::IniFormatOptions::format_scripts,
+                "Format embedded BeginScript Lua bodies using lotm.lua")
+            .def_rw("lua_options", &lotm::ini::IniFormatOptions::lua_options,
+                "Optional LuaFormatOptions override for embedded BeginScript formatting (None inherits INI indent, comment, and blank-line settings)")
             .def("__eq__", [](const lotm::ini::IniFormatOptions& self, const lotm::ini::IniFormatOptions& other) {
             return self == other;
                 })
@@ -440,7 +452,8 @@ namespace lotm::python {
                 " normalize_header_spacing=" + std::string{ b(self.normalize_header_spacing) } +
                 " normalize_statement_equals=" + std::string{ b(self.normalize_statement_equals) } +
                 " normalize_comments=" + std::string{ b(self.normalize_comments) } +
-                " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } + ">";
+                " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } +
+                " format_scripts=" + std::string{ b(self.format_scripts) } + ">";
                 });
 
         nb::class_<lotm::ini::IniDiagnostic>(sub, "IniDiagnostic",
@@ -577,8 +590,14 @@ namespace lotm::python {
                 std::string_view file_type,
                 const std::optional<lotm::ini::IniFormatOptions>& options) {
                     const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
-                    nb::gil_scoped_release release;
-                    return self.print(level, file_type, opts);
+                    std::vector<std::string> script_warnings;
+                    std::string rendered;
+                    {
+                        nb::gil_scoped_release release;
+                        rendered = self.print(level, file_type, opts, "", &script_warnings);
+                    }
+                    emit_lua_warnings(script_warnings, 1);
+                    return rendered;
                 },
                 nb::arg("level") = 0,
                 nb::arg("file_type") = ".ini",
@@ -683,8 +702,14 @@ namespace lotm::python {
                 std::string_view file_type,
                 const std::optional<lotm::ini::IniFormatOptions>& options) {
                     const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
-                    nb::gil_scoped_release release;
-                    return self.print(level, file_type, opts);
+                    std::vector<std::string> script_warnings;
+                    std::string rendered;
+                    {
+                        nb::gil_scoped_release release;
+                        rendered = self.print(level, file_type, opts, "", &script_warnings);
+                    }
+                    emit_lua_warnings(script_warnings, 1);
+                    return rendered;
                 },
                 nb::arg("level") = 0,
                 nb::arg("file_type") = ".ini",
@@ -806,11 +831,16 @@ namespace lotm::python {
         bind_ast_query_methods(cls_construct_file);
 
         cls_construct_file
-            .def("validate", [](const lotm::ini::ConstructFile& self) {
-            nb::gil_scoped_release release;
-            return self.validate();
+            .def("validate", [](const lotm::ini::ConstructFile& self,
+                bool validate_scripts,
+                nb::handle lua_dialect) {
+                    const lotm::lua::LuaDialectId resolved = resolve_py_lua_dialect(lua_dialect);
+                    nb::gil_scoped_release release;
+                    return self.validate(validate_scripts, resolved);
                 },
-                "Validates the live AST iteratively and returns structured IniDiagnostic findings")
+                nb::arg("validate_scripts") = true,
+                nb::arg("lua_dialect") = lotm::lua::DEFAULT_LUA_DIALECT,
+                "Validates the live AST iteratively (including embedded BeginScript Lua blocks by default) and returns structured IniDiagnostic findings")
             .def("repair", [](lotm::ini::ConstructFile& self, bool unsafe) {
             nb::gil_scoped_release release;
             return self.repair(unsafe);
@@ -820,8 +850,14 @@ namespace lotm::python {
             .def("print", [](const lotm::ini::ConstructFile& self,
                 const std::optional<lotm::ini::IniFormatOptions>& options) {
                     const lotm::ini::IniFormatOptions opts = options.value_or(lotm::ini::IniFormatOptions{});
-                    nb::gil_scoped_release release;
-                    return self.print(opts);
+                    std::vector<std::string> script_warnings;
+                    std::string rendered;
+                    {
+                        nb::gil_scoped_release release;
+                        rendered = self.print(opts, &script_warnings);
+                    }
+                    emit_lua_warnings(script_warnings, 1);
+                    return rendered;
                 },
                 nb::arg("options") = nb::none(),
                 "Iteratively serializes the document back into formatted configuration text")
@@ -875,7 +911,5 @@ namespace lotm::python {
             nb::arg("file_path"),
             "Parses a file in non-strict mode and returns any delimiter or level mismatch errors");
     }
-
-    static BindingRegistrar ini_registrar(&register_ini_bindings);
 
 } // namespace lotm::python

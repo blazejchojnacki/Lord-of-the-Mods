@@ -39,6 +39,7 @@ def test_public_ini_exports_all_symbols() -> None:
         "IniIoError",
         "IniSecurityError",
         "IniAmbiguousMatchError",
+        "LuaScriptWarning",
         "DelimiterGroup",
         "IniFormatOptions",
         "CommentNode",
@@ -78,6 +79,9 @@ def test_public_ini_exports_all_symbols() -> None:
         assert getattr(ini, reexported) is getattr(_core.ini, reexported)
 
     assert ini.IniDiagnostic is _core.ini.IniDiagnostic
+    assert ini.LuaScriptWarning is _core.ini.LuaScriptWarning
+    assert ini.LuaScriptWarning is _core.lua.LuaScriptWarning
+    assert issubclass(ini.LuaScriptWarning, UserWarning)
 
 
 def test_constants_arity_and_exception_inheritance() -> None:

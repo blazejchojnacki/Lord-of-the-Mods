@@ -123,3 +123,23 @@ def test_umbrella_cli_strings_inspect_execution(
     assert cli.main(argv) == cli.EXIT_SUCCESS
     stdout, _ = capsys.readouterr()
     assert "OBJECT: 1" in stdout
+
+
+def test_umbrella_cli_lua_inspect_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify that lotm routes 'lua inspect' and 'lua check' commands through the umbrella parser."""
+    lua_file = tmp_path / "script.lua"
+    lua_file.write_text(
+        'function Init()\n    CurDrawableShowSubObject("SWORD")\nend\n',
+        encoding="utf-8",
+    )
+
+    assert cli.main(["lua", "inspect", str(lua_file)]) == cli.EXIT_SUCCESS
+    stdout_insp, _ = capsys.readouterr()
+    assert "Functions (1): Init" in stdout_insp
+    assert "CurDrawableShowSubObject: 1" in stdout_insp
+
+    assert cli.main(["lua", "check", str(lua_file)]) == cli.EXIT_SUCCESS
+    stdout_chk, _ = capsys.readouterr()
+    assert "1 clean, 0 with syntax/compat errors." in stdout_chk
