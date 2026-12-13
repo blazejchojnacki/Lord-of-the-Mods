@@ -7,6 +7,6 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
-from . import big, ini, strings
+from . import big, ini, lua, strings
 
-__all__ = ["big", "ini", "strings"]
+__all__ = ["big", "ini", "lua", "strings"]

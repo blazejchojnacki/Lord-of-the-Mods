@@ -16,7 +16,6 @@
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/function.h>
 
-#include "register.hpp"
 #include "py_utils.hpp"
 #include <big/big_archive.hpp>
 #include <big/big_diff.hpp>
@@ -756,8 +755,5 @@ namespace lotm::python {
                 nb::arg("entry_name"), nb::arg("chunk_callback"),
                 "Streams the effective winning entry payload in chunks to the provided callback.");
     }
-
-    // Static instance registers this function before NB_MODULE executes
-    static BindingRegistrar big_registrar(&register_big_bindings);
 
 } // namespace lotm::python

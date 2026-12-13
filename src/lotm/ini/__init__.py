@@ -70,6 +70,9 @@ from lotm._core.ini import (
     IniSecurityError as IniSecurityError,
 )
 from lotm._core.ini import (
+    LuaScriptWarning as LuaScriptWarning,
+)
+from lotm._core.ini import (
     ScriptNode as ScriptNode,
 )
 from lotm._core.ini import (
@@ -147,6 +150,7 @@ __all__ = [
     "IniIoError",
     "IniParseError",
     "IniSecurityError",
+    "LuaScriptWarning",
     "ScriptNode",
     "StatementNode",
     "check_ini_format",
