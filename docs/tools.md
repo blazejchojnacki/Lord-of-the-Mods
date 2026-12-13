@@ -3,7 +3,7 @@
 
 Standalone developer and diagnostic utilities under `tools/` for empirical SAGE `.ini`/`.inc` schema analysis, isolated candidate schema evaluation, and native C++20 corpus validation and throughput benchmarking.
 
-> **Note:** Files under `tools/` are contributor utilities excluded from published PyPI wheels and source distributions. For end-user CLI commands (`lotm big`, `lotm ini`, `lotm strings`), see [`docs/cli.md`](cli.md).
+> **Note:** Files under `tools/` are contributor utilities excluded from published PyPI wheels and source distributions. For end-user CLI commands (`lotm big`, `lotm ini`, `lotm lua`, `lotm strings`), see [`docs/cli.md`](cli.md).
 
 ---
 
@@ -14,7 +14,7 @@ Standalone developer and diagnostic utilities under `tools/` for empirical SAGE 
 | `python tools/ini_schema_analyzer.py usage <corpus_dir> [--schema-header <path>] [-o <md>] [--no-recursive]` | Report INI/INC delimiter usage, unused schema slots, and `0`/`1`/`2`/`3+` header arity histograms |
 | `python tools/ini_schema_analyzer.py export <out_py> [--schema-header <path>]` | Export `include/ini/schema.hpp` tables into an editable Python candidate schema |
 | `python tools/ini_schema_analyzer.py evaluate <corpus_dir> --schema <schema_py> [flags]` | Statically diff and corpus-test a candidate schema without recompiling C++ |
-| `.\build\tools\lotm_ini_validator.exe <target> [--strict] [--check-roundtrip] [--canonical] [--iterations <N>] [-o <file>]` | Batch-validate `.ini`/`.inc` structural errors, roundtrip idempotence, and parse/serialize throughput |
+| `.\build\tools\lotm_ini_validator.exe <target> [--strict] [--check-roundtrip] [--canonical] [--format-scripts] [--skip-scripts] [--lua-version <ver>] [--iterations <N>] [-o <file>]` | Batch-validate `.ini`/`.inc` structural and embedded `BeginScript` Lua errors, roundtrip idempotence, and parse/serialize throughput |
 
 ---
 
@@ -160,7 +160,10 @@ Validate and emit formatted output for a single file:
 * `<path-to-ini-folder-or-file>`: Single `.ini`/`.inc` file or directory to scan recursively (positional, required).
 * `--strict`: Abort parsing each file on structural errors (`IniParseError`) and mark it failed.
 * `--check-roundtrip`: Re-parse serialized output (`parsed.print(format_opts)`) on pass 1 and assert that a second `print(format_opts)` produces byte-identical text.
-* `--canonical`: Serialize and roundtrip-check using `lotm::ini::IniFormatOptions::canonical()` instead of default lossless options.
+* `--canonical`: Serialize and roundtrip-check using `lotm::ini::IniFormatOptions::canonical()` (which enables embedded Lua script formatting) instead of default lossless options.
+* `--format-scripts`: Enable formatting of embedded `BeginScript`/`EndScript` Lua bodies via `lotm_lua` during serialization and roundtrip checks.
+* `--skip-scripts`: Skip validating embedded `BeginScript`/`EndScript` Lua bodies during validation (by default, embedded scripts are validated for lexical, structural, and dialect-compatibility errors).
+* `--lua-version <ver>`: Select the target Lua dialect version for embedded script validation and formatting (default: `4.0`).
 * `--iterations <N>`: Repeat parse + serialize `N` times (`N >= 1`, default `1`) to collect steady-state throughput timings. Invalid values exit with code `1`.
 * `-o`, `--output <file>`: Write serialized output to `<file>` (applies to single-file targets only; emits a warning to `stderr` if used with a directory).
 

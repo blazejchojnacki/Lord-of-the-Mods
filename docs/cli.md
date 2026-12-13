@@ -1,7 +1,7 @@
 # Lord-of-the-Mods
 # Command-Line Interface (CLI)
 
-`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, and check, fix, and inspect SAGE `.ini`/`.inc` configuration files and `.str` localization files.
+`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, and check, fix, and inspect SAGE `.ini`/`.inc` configuration files, `.lua` script files, and `.str` localization files.
 
 ## 1. Quick Reference
 
@@ -11,9 +11,12 @@
 | `lotm big unpack <archive> [-o <out_dir>] [-f <pattern>] [--safe]` | Extract an archive into a target directory |
 | `lotm big diff <base.big> <target.big> [-o <patch.big>]` | Compare two archives and generate a delta patch |
 | `lotm big overlay <archive1> <archive2> ...` | Emulate SAGE load-order and preview virtual file tree |
-| `lotm ini check <target> [--syntax] [--format] [--arity] [--warnings] [--diff] [-o <report>] [flags]` | Read-only syntax, arity, warning, and formatting check for `.ini`/`.inc` files or directories |
-| `lotm ini fix [target] [--format] [--repair] [--unsafe-fixes] [--tidy] [--to-utf8] [flags]` | Format, repair, or re-encode `.ini`/`.inc` files (prints help when invoked without action flags) |
+| `lotm ini check <target> [--syntax] [--skip-scripts] [--format] [--format-scripts] [--lua-version <ver>] [--arity] [--warnings] [--diff] [-o <report>] [flags]` | Read-only syntax (including embedded `BeginScript` Lua by default), arity, warning, and formatting check for `.ini`/`.inc` files or directories |
+| `lotm ini fix [target] [--format] [--format-scripts] [--lua-version <ver>] [--repair] [--unsafe-fixes] [--tidy] [--to-utf8] [flags]` | Format, repair, or re-encode `.ini`/`.inc` files (prints help when invoked without action flags) |
 | `lotm ini inspect <file> [--strict] [--show-warnings] [--warn-as-error]` | Display detected schemas, AST block breakdown, macro counts, and diagnostics |
+| `lotm lua check <target> [--syntax] [--lint] [--format] [--diff] [--lua-version <ver>] [--allow-ini-comments] [-o <report>] [flags]` | Read-only syntax, dialect-compatibility, SAGE API lint, and formatting check for `.lua` files or directories |
+| `lotm lua fix [target] [--format] [--minify] [--to-utf8] [--lua-version <ver>] [--allow-ini-comments] [flags]` | Format, minify, or re-encode `.lua` files (prints help when invoked without action flags) |
+| `lotm lua inspect <file> [--strict] [--show-warnings] [--warn-as-error] [--lua-version <ver>] [--allow-ini-comments]` | Display Lua dialect, functions, call sites, SAGE API usage, and diagnostics |
 | `lotm strings check <target> [--syntax] [--format] [--diff] [-o <report>] [flags]` | Read-only syntax and formatting check for `.str` files or directories |
 | `lotm strings fix [target] [--format] [--to-utf8] [-o <out>] [--strict] [--dry-run] [--diff] [flags]` | Format or re-encode `.str` files (prints help when invoked without action flags) |
 | `lotm strings inspect <file> [--strict]` | Display `.str` entry counts, category breakdown, and structural errors |
@@ -97,7 +100,8 @@ lotm ini check "mod_workspace/data/ini" --syntax --warnings --format --canonical
 **Options:**
 * `target`: Path to a `.ini`/`.inc` file or directory to check (Positional, Required).
 * `--no-recursive`: Only check `.ini`/`.inc` files directly inside `target` when `target` is a directory.
-* `--syntax`: Check for structural parse and AST validation errors (enabled by default when none of `--syntax`, `--format`, `--arity`, `--warnings`, `--diff`, or style flags are passed).
+* `--syntax`: Check for structural parse and AST validation errors (enabled by default when none of `--syntax`, `--format`, `--arity`, `--warnings`, `--diff`, or style flags are passed; validates embedded `BeginScript` Lua bodies by default).
+* `--skip-scripts`: Skip validating embedded `BeginScript`/`EndScript` Lua bodies during syntax checks.
 * `--format`: Check whether files match formatted output via `check_ini_format()`.
 * `--arity`: Check for block header argument arity mismatches (`arity-mismatch`).
 * `--warnings`: Check all style warnings (`arity-mismatch`, `missing-equals`, `unexpected-equals`).
@@ -109,7 +113,9 @@ lotm ini check "mod_workspace/data/ini" --syntax --warnings --format --canonical
 * `--normalize-equals`: Normalize spacing around `=` in key-value statements to `Key = Value`.
 * `--normalize-comments`: Normalize comment prefixes (`//` or `;`) to canonical `; `.
 * `--coalesce-blank-lines`: Collapse runs of multiple consecutive blank lines into a single blank line.
-* `--canonical`: Enable all style normalization rules at once.
+* `--format-scripts`: Format embedded `BeginScript`/`EndScript` Lua bodies using `lotm.lua` (implies `--format`).
+* `--lua-version`: Target Lua dialect version for embedded `BeginScript` validation and formatting (default: `4.0`).
+* `--canonical`: Enable all style normalization rules at once (including `--format-scripts`).
 
 ---
 
@@ -135,7 +141,8 @@ lotm ini fix "mod_workspace/data/ini" --unsafe-fixes --to-utf8
 * `--strict`: Abort if structural parse errors exist when formatting without `--repair`.
 * `--dry-run`: Preview how many files would change without modifying disk.
 * `--diff`: Print unified diffs for files whose text changes.
-* `--enforce-equals`, `--normalize-ends`, `--normalize-headers`, `--normalize-equals`, `--normalize-comments`, `--coalesce-blank-lines`, `--canonical`: Style normalization toggles matching `lotm ini check` (any style flag implies `--format`).
+* `--enforce-equals`, `--normalize-ends`, `--normalize-headers`, `--normalize-equals`, `--normalize-comments`, `--coalesce-blank-lines`, `--format-scripts`, `--canonical`: Style normalization toggles matching `lotm ini check` (any style flag implies `--format`; `--canonical` and `--tidy` include `--format-scripts`).
+* `--lua-version`: Target Lua dialect version for embedded `BeginScript` formatting (default: `4.0`).
 
 ---
 
@@ -211,3 +218,70 @@ lotm strings inspect "mod_workspace/lang/lotr.str" --strict
 **Options:**
 * `file`: Path to the `.str` file to inspect (Positional, Required).
 * `--strict`: Fail with a non-zero status code if the file contains structural errors.
+
+---
+
+## 12. Checking Lua Scripts (`lotm lua check`)
+
+Runs a strictly read-only syntax, dialect-compatibility, static SAGE API lint, and/or formatting check on a single `.lua` file or directory tree. Exits with code `0` when all checked files are clean and code `1` when any enabled check reports findings.
+
+```powershell
+lotm lua check "mod_workspace/data/scripts" --syntax --lint --format --canonical --diff --lua-version 4.0
+```
+
+**Options:**
+* `target`: Path to a `.lua` file or directory to check (Positional, Required).
+* `--no-recursive`: Only check `.lua` files directly inside `target` when `target` is a directory.
+* `--syntax`: Check lexical, structural, and strict dialect-compatibility errors (enabled by default when none of `--syntax`, `--lint`, `--format`, `--diff`, or style flags are passed).
+* `--lint`: Run static analysis and SAGE engine API checks (warnings and errors).
+* `--format`: Check whether files match formatted output via `check_lua_format()`.
+* `--diff`: Display unified diffs for files needing formatting (implies `--format`).
+* `-o`, `--output`: Optional destination file path to write the check report atomically.
+* `--lua-version`: Target Lua dialect version (default: `4.0`, aliases: `4.0.1`, `lua40`, `bfme2`, `rotwk`, `sage`).
+* `--allow-ini-comments`: Treat `;` and `//` outside strings as SAGE INI line comments.
+* `--no-expand-blocks`: Preserve valid single-line control blocks on one line instead of expanding.
+* `--no-operator-spacing`: Preserve original horizontal spacing around operators and punctuation.
+* `--normalize-comments`: Normalise spacing after comment markers (`--`, `;`, `//`).
+* `--coalesce-blank-lines`: Collapse runs of multiple consecutive blank lines into a single blank line.
+* `--canonical`: Enable all Lua style normalisation rules at once.
+
+---
+
+## 13. Formatting & Minifying Lua Scripts (`lotm lua fix`)
+
+Formats, minifies, and/or re-encodes a single `.lua` file or directory tree atomically in-place (or to an explicit `-o` path for a single file). When invoked without any action flag (`--format`, `--minify`, `--to-utf8`, or style flags), `lotm lua fix` prints its help text and exits with code `0` without modifying disk.
+
+```powershell
+lotm lua fix "mod_workspace/data/scripts" --canonical --dry-run --diff
+lotm lua fix "mod_workspace/data/scripts/scripts.lua" --minify -o "release/scripts.lua"
+```
+
+**Options:**
+* `target`: Path to a `.lua` file or directory to fix (Positional; required whenever an action flag is supplied).
+* `--format`: Apply deterministic Lua formatting.
+* `--minify`: Strip comments and non-semantic whitespace for compact release packing (cannot be combined with `--format` or style flags).
+* `--to-utf8`: Re-encode output as UTF-8 instead of preserving the detected `source_encoding`.
+* `--no-recursive`: Only fix `.lua` files directly inside `target` when `target` is a directory.
+* `-o`, `--output`: Destination file path (only valid when fixing a single `.lua` file).
+* `--strict`: Abort on lexical, structural, or dialect-compatibility errors.
+* `--dry-run`: Preview changes without modifying files on disk.
+* `--diff`: Print unified diffs for files whose text changes.
+* `--lua-version`, `--allow-ini-comments`, `--no-expand-blocks`, `--no-operator-spacing`, `--normalize-comments`, `--coalesce-blank-lines`, `--canonical`: Dialect and formatting toggles matching `lotm lua check`.
+
+---
+
+## 14. Inspecting Lua Scripts (`lotm lua inspect`)
+
+Parses a `.lua` file and prints its detected encoding, active Lua dialect, declared functions, call-site count, SAGE engine API call frequencies, and any errors or lint warnings.
+
+```powershell
+lotm lua inspect "mod_workspace/data/scripts/scripts.lua" --show-warnings --lua-version 4.0
+```
+
+**Options:**
+* `file`: Path to the `.lua` file to inspect (Positional, Required).
+* `--strict`: Fail with a non-zero status code if syntax or dialect errors exist.
+* `--show-warnings`: Display static lint and SAGE API warnings.
+* `--warn-as-error`: Display warnings and fail with a non-zero status code if any are present.
+* `--allow-ini-comments`: Treat `;` and `//` outside strings as SAGE INI line comments.
+* `--lua-version`: Target Lua dialect version (default: `4.0`).

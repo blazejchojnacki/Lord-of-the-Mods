@@ -1,33 +1,34 @@
 # Lord-of-the-Mods
 # `lotm.workspace` — Cross-File Indexing, Tracing & Diagnostics API
 
-[← Back to Python API Reference](../python-api.md) | [SAGE Engine Behavior & Invariants](../sage-engine.md)
+[← Back to Python API Reference](../python-api.md) | [SAGE Engine Behavior & Invariants](../sage-engine.md) | [`lotm.lua`](lua.md)
 
-The `lotm.workspace` package indexes disk mod directories, single `.big` archives, and `BigOverlay` load-order stacks once (zero-copy memory-mapped on disk, Buffer Protocol on archives) to support `#include`/`#define` graph queries, construct and `.str` localization usage tracing, and cross-file diagnostics.
+The `lotm.workspace` package indexes disk mod directories, single `.big` archives, and `BigOverlay` load-order stacks once (zero-copy memory-mapped on disk, Buffer Protocol on archives) to support `#include`/`#define` graph queries, construct and `.str` localization usage tracing, standalone `.lua` and embedded `BeginScript` indexing, and cross-file diagnostics.
 
 ## Public Exports & Type Aliases
 
 * **Sources:** `WorkspaceSource`, `WorkspaceEntry`, `WorkspaceInput`, `IncludeStatus`
 * **Preprocessor:** `PreprocessorIndex`, `IncludeReference`, `DefineDefinition`, `DefineReference`, `DefineRefContext`, `FileIndexError`, `index_preprocessor`, `find_include_references`, `find_define_references`
-* **Workspace Index:** `WorkspaceIndex`, `ConstructDefinition`, `StrDefinition`, `index_workspace`
+* **Workspace Index:** `WorkspaceIndex`, `ConstructDefinition`, `StrDefinition`, `ScriptCallSite`, `SubObjectReference`, `index_workspace`
 * **Usage Tracers:** `ConstructReference`, `ConstructTraceResult`, `StrReference`, `StrTraceResult`, `UsageContext`, `trace_construct_usage`, `trace_str_usage`, `collect_all_str_references`
-* **Diagnostics:** `WorkspaceDiagnosticReport`, `DuplicateConstructDiagnostic`, `DuplicateDefineDiagnostic`, `DuplicateStrDiagnostic`, `PropertyOverride`, `PatchedProperty`, `PatchedChildBlock`, `MissingConstructReference`, `OverlayShadowDiagnostic`, `ConstructRole`, `OBJECT_TEMPLATE_CLASSES`, `REFERENCEABLE_CONSTRUCT_CLASSES`, `EXTERNAL_ENTRYPOINT_CLASSES`, `ENGINE_ROOT_CLASSES`, `CONSTRUCT_REFERENCE_PROPERTIES`, `classify_construct_role`, `analyze_workspace`
+* **Diagnostics:** `WorkspaceDiagnosticReport`, `DuplicateConstructDiagnostic`, `DuplicateDefineDiagnostic`, `DuplicateStrDiagnostic`, `PropertyOverride`, `PatchedProperty`, `PatchedChildBlock`, `MissingConstructReference`, `MissingScriptReference`, `ScriptDiagnostic`, `ScriptReferenceKind`, `OverlayShadowDiagnostic`, `ConstructRole`, `OBJECT_TEMPLATE_CLASSES`, `REFERENCEABLE_CONSTRUCT_CLASSES`, `EXTERNAL_ENTRYPOINT_CLASSES`, `ENGINE_ROOT_CLASSES`, `CONSTRUCT_REFERENCE_PROPERTIES`, `classify_construct_role`, `analyze_workspace`
 
 ### Type Aliases
 * **`WorkspaceInput`**: `str | os.PathLike[str] | BigArchive | BigOverlay | Sequence[str | os.PathLike[str]]`
 * **`IncludeStatus`**: `Literal["resolved", "missing", "security_violation"]`
 * **`DefineRefContext` / `UsageContext`**: `Literal["statement", "block_header", "define_value", "script"]`
 * **`ConstructRole`**: `Literal["referenceable", "external_entrypoint", "engine_root"]`
+* **`ScriptReferenceKind`**: `Literal["TransitionState", "AnimationState", "Upgrade", "AudioEvent"]`
 
 ---
 
 ## `WorkspaceSource` & `WorkspaceEntry`
 
 ### `WorkspaceEntry`
-Immutable descriptor for a discovered `.ini`, `.inc`, or `.str` file:
+Immutable descriptor for a discovered `.ini`, `.inc`, `.str`, or `.lua` file:
 * **`key: str`** — Normalized lowercase POSIX lookup key.
 * **`path: str`** — Display path (workspace-relative POSIX path on disk, or virtual archive path).
-* **`extension: str`** — Lowercase extension (`".ini"`, `".inc"`, or `".str"`).
+* **`extension: str`** — Lowercase extension (`".ini"`, `".inc"`, `".str"`, or `".lua"`).
 * **`disk_path: Path | None`** — Canonical on-disk `Path` when backed by a directory, else `None`.
 * **`source_archive: Path | None`** — Winning `.big` archive `Path` when backed by an archive or overlay, else `None`.
 * **`override_count: int`** — Number of earlier archives overridden in a `BigOverlay` (`0` otherwise).
@@ -52,6 +53,7 @@ Unified read-only context manager over a directory, single `.big` file, open `Bi
   * `read_bytes(entry: WorkspaceEntry) -> bytes`
   * `parse_ini(entry: WorkspaceEntry, *, strict: bool = False) -> ConstructFile`
   * `parse_str(entry: WorkspaceEntry, *, strict: bool = False) -> StrDocument`
+  * `parse_lua(entry: WorkspaceEntry, *, strict: bool = False, allow_ini_comments: bool = False, dialect: LuaDialectInput = "4.0") -> LuaDocument`
   * `resolve_include(node: IncludeNode, current_entry: WorkspaceEntry) -> tuple[WorkspaceEntry | None, IncludeStatus, str | None]`: Delegates to native `lotm.ini.validate_include` on disk and enforces equivalent two-stage virtual-chroot confinement on archives.
 
 ---
@@ -100,9 +102,10 @@ def index_workspace(
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    lua_dialect: LuaDialectInput = "4.0",
 ) -> WorkspaceIndex
 ```
-Parses all matching `.ini`, `.inc`, and `.str` files once via `WorkspaceSource` into a reusable handle-free `WorkspaceIndex` (also constructible via `WorkspaceIndex.from_source(...)`).
+Parses all matching `.ini`, `.inc`, `.str`, and `.lua` files once via `WorkspaceSource` into a reusable handle-free `WorkspaceIndex` (also constructible via `WorkspaceIndex.from_source(...)`). `PreprocessorIndex` remains strictly scoped to `.ini`/`.inc`.
 
 ### `WorkspaceIndex`
 * **Properties**:
@@ -111,8 +114,12 @@ Parses all matching `.ini`, `.inc`, and `.str` files once via `WorkspaceSource` 
   * `.preprocessor -> PreprocessorIndex`
   * `.ini_documents -> Mapping[str, ConstructFile]`
   * `.str_documents -> Mapping[str, StrDocument]`
+  * `.lua_documents -> Mapping[str, LuaDocument]` — Parsed standalone `.lua` script documents.
   * `.constructs -> tuple[ConstructDefinition, ...]` — Indexed block definitions (`block_class`, `name`, `identifier`, `source_entry`, `block_path`, `is_top_level`).
   * `.str_definitions -> tuple[StrDefinition, ...]` — Indexed `.str` definitions (`key`, `category`, `identifier`, `text`, `source_entry`).
+  * `.script_calls -> tuple[ScriptCallSite, ...]` — Extracted Lua function call sites across standalone `.lua` files and embedded INI `BeginScript` blocks (`callee`, `arg_count`, `string_args`, `source_entry`, `line`, `column`, `enclosing_construct`, `block_path`, `is_embedded`).
+  * `.subobject_references -> tuple[SubObjectReference, ...]` — Extracted W3D sub-object show/hide targets (`subobject_name`, `callee`, `action`, `source_entry`, `line`, `enclosing_construct`, `block_path`) from `CurDrawable*SubObject*` and `Object*SubObject*` hooks.
+  * `.lua_dialect -> LuaDialect` — Resolved Lua dialect profile used during indexing.
   * `.parse_errors -> tuple[FileIndexError, ...]`
   * `.known_str_categories -> frozenset[str]` — Lowercase built-in and workspace-defined `.str` categories.
 * **Query Methods**:
@@ -139,7 +146,7 @@ def trace_construct_usage(
     filter_pattern: str = "*",
 ) -> ConstructTraceResult
 ```
-Returns a `ConstructTraceResult` (`target`, `block_class`, `definitions`, `references`) locating top-level `ConstructDefinition`s and all `ConstructReference` sites (`name`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`) across `"statement"`, `"block_header"` (including `ChildObject` / `ObjectReskin` inheritance), `"define_value"`, and `"script"` contexts while excluding comments and false-positive property keys.
+Returns a `ConstructTraceResult` (`target`, `block_class`, `definitions`, `references`) locating top-level `ConstructDefinition`s and all `ConstructReference` sites (`name`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`) across `"statement"`, `"block_header"` (including `ChildObject` / `ObjectReskin` inheritance), `"define_value"`, and `"script"` (both embedded `BeginScript` and standalone `.lua` call arguments when `include_scripts=True`) contexts while excluding comments and false-positive property keys.
 
 ### `trace_str_usage(...) -> StrTraceResult`
 ```python
@@ -190,9 +197,10 @@ def analyze_workspace(
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    lua_dialect: LuaDialectInput = "4.0",
 ) -> WorkspaceDiagnosticReport
 ```
-Runs orphan, missing-reference, patch-aware duplicate, and overlay shadowing diagnostics over a pre-built `WorkspaceIndex` or any `WorkspaceSource` input.
+Runs orphan, missing-reference, Lua script cross-reference/lint, patch-aware duplicate, and overlay shadowing diagnostics over a pre-built `WorkspaceIndex` or any `WorkspaceSource` input.
 
 ### Construct Operational Roles & Reference Maps
 * **`classify_construct_role(block_class: str) -> ConstructRole`**: Classifies any top-level (`L0`) INI block class as `"referenceable"`, `"external_entrypoint"`, or `"engine_root"`.
@@ -216,6 +224,8 @@ Runs orphan, missing-reference, patch-aware duplicate, and overlay shadowing dia
   * `duplicate_defines: tuple[DuplicateDefineDiagnostic, ...]` — Last-wins `#define` duplicates (`name`, `definitions`, `effective_value`, `value_changed`, `same_file`, `cross_file`).
   * `duplicate_str_definitions: tuple[DuplicateStrDiagnostic, ...]` — Last-wins `.str` key duplicates (`key`, `definitions`, `effective_text`, `text_changed`, `same_file`, `cross_file`).
   * `shadowed_entries: tuple[OverlayShadowDiagnostic, ...]` — `BigOverlay` entries within `index.scoped_entries` overriding earlier `.big` layers (`entry`, `winning_archive`, `override_count`).
+  * `missing_script_references: tuple[MissingScriptReference, ...]` — Lua hooks and `CurDrawablePrevAnimationState` comparisons referencing undefined `TransitionState` or `AnimationState`/`StateName` (scoped to the enclosing `Draw` module, falling back to workspace-wide sets for standalone `.lua`, `Draw` blocks containing `#include`, `ChildObject`/`ObjectReskin`, or patched objects), `Upgrade`, or `AudioEvent`/`Multisound` INI targets (`expected_kind`, `target_name`, `callee`, `source_entry`, `line`, `column`, `enclosing_construct`, `block_path`).
+  * `script_diagnostics: tuple[ScriptDiagnostic, ...]` — Lexical, structural, strict dialect-compatibility, and SAGE API lint diagnostics across standalone `.lua` files and embedded INI `BeginScript` blocks (`source_entry`, `code`, `severity`, `message`, `line`, `column`, `enclosing_construct`, `block_path`, `is_embedded`).
 
 ```python
 from lotm.workspace import analyze_workspace

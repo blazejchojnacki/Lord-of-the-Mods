@@ -1,7 +1,7 @@
 # Lord-of-the-Mods
 # SAGE Engine Behavior & Invariants
 
-This reference documents the Electronic Arts **SAGE Engine** (*The Battle for Middle-earth*, *BFME2*, *RotWK*) runtime behaviors, loading rules, and format invariants that govern how `lotm.big`, `lotm.ini`, `lotm.pipeline`, and `lotm.workspace` parse, serialize, and diagnose mod assets.
+This reference documents the Electronic Arts **SAGE Engine** (*The Battle for Middle-earth*, *BFME2*, *RotWK*) runtime behaviors, loading rules, and format invariants that govern how `lotm.big`, `lotm.ini`, `lotm.lua`, `lotm.strings`, `lotm.pipeline`, and `lotm.workspace` parse, serialize, and diagnose mod assets.
 
 ---
 
@@ -81,7 +81,7 @@ For cross-reference and orphan diagnostics, top-level (`L0`) INI classes fall in
 * **`#define` Macro Precedence:** Unlike INI construct patching, `#define` macros use **last-wins** replacement: a later `#define SYMBOL <new_value>` supersedes earlier definitions of `SYMBOL`.
 * **Comments & URLs:** Both `;` and `//` start line comments outside double-quoted strings, except when `//` is immediately preceded by `:` (preserving unquoted URLs such as `http://` in `WebpageURL`). Escaped quotes (`\"`) inside string literals do not close the string.
 * **Structured-Value Delimiters & Closures:** Some blocks open via `<key> = <delimiter>` rules (notably `= OVERRIDE` and `= FCurve`), and closing `End` keywords are matched case-insensitively (`End`, `END`, `end`).
-* **Embedded Lua 4.0 (`BeginScript ... EndScript`):** Inline scripts are parsed opaquely so Lua `end` keywords never close enclosing INI blocks. Because the SAGE INI reader strips `;` and `//` comments before passing the body to Lua 4.0, retail scripts routinely mix INI comments (`;`, `//`) with Lua comments (`--`, `--[[...]]`).
+* **Embedded Lua 4.0 (`BeginScript ... EndScript`):** BFME2 and RotWK embed **Lua 4.0 (4.0.1)** (not Lua 5.0+). Inline scripts are parsed opaquely by the INI structural parser so Lua `end` keywords never close enclosing INI blocks. Because the SAGE INI reader strips `;` and `//` comments before passing the body to Lua 4.0, retail scripts routinely mix INI comments (`;`, `//`) with Lua 4.0 line comments (`--`). Lua 5.0+ syntax — including `--[[...]]` block comments, `[=[...]=]` long brackets, `#t`, binary `%`, `local function`, `0x` hex literals, `//` floor division, `goto`, and generic `for ... in pairs(...)` — is rejected by the engine (while Lua 4.0 `%upvalue` syntax and 2-variable `for k, v in tbl do` loops are valid). See [`docs/lua-support.md`](lua-support.md) for the complete Lua 4.0 compatibility guide.
 * **Legacy Encodings:** Retail BFME/BFME2/RotWK `.ini`, `.inc`, and `.str` files frequently contain UTF-8 BOMs or legacy **Windows-1252 / Latin-1** bytes (smart quotes, accented letters, Euro symbols). `lotm` strips UTF-8 BOMs and transparently transcodes non-UTF-8 inputs from Windows-1252.
 
 ---
@@ -97,5 +97,5 @@ For cross-reference and orphan diagnostics, top-level (`L0`) INI classes fall in
 
 To prevent crashes and buffer overflows in the 32-bit SAGE executable (and defend modding tools against untrusted inputs), `lotm` enforces:
 * **Identifier Buffer Limits:** Maximum 256 bytes for block classes/names (`SAGE_MAX_BLOCK_NAME_LEN`) and 512 bytes for identifiers (`SAGE_MAX_IDENTIFIER_LEN`).
-* **Parser Bounds:** Maximum block nesting depth of 16 (`MAX_INI_DEPTH`) and maximum single configuration file size of 64 MiB (`MAX_INI_FILE_SIZE`).
+* **Parser Bounds:** Maximum INI block nesting depth of 16 (`MAX_INI_DEPTH`), maximum Lua nesting depth of 32 (`MAX_LUA_DEPTH`), and maximum single configuration/script file size of 64 MiB (`MAX_INI_FILE_SIZE` / `MAX_LUA_SCRIPT_SIZE`).
 * **Archive & Path Hardening:** Extraction blocks Zip-Slip traversals, directory symlinks, NTFS Alternate Data Streams (`:`), Win32 namespace prefixes (`\\?\`, `\\.\`, `\??\`), drive-relative paths (`C:file.txt`), reserved DOS device names (`CON`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), and Zip-Bomb amplification exceeding 20x.

@@ -6,7 +6,31 @@ All notable changes to the Lord of the Mods (`lotm`) project will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.0] - 2026-12-..
+## [0.9.0] - 2026-12-13
+
+### Added
+- **Core C++20 SAGE Lua Engine (`lotm_lua`) & Extensible Dialect Profiles**:
+  - Added static C++20 library `lotm_lua` (`include/lua/`, `src/lua/`) with a modular dialect profile registry (`include/lua/dialect.hpp`, `include/lua/dialects/lua_40.hpp`) targeting EA BFME2 / RotWK **Lua 4.0 (4.0.1)** by default while supporting future dialect extensions via API and `--lua-version`.
+  - Implemented zero-copy dialect-aware lexer (`lex_lua`), iterative structural parser (`LuaParser`, mutable `LuaDocument`, `LuaFunctionInfo`, `LuaLocalInfo`, `LuaCallSite`, `LuaStringArg`), strict compatibility validator (`validate_lua`), compile-time `.rodata` SAGE API registry & static linter (`sage_api_functions`, `find_sage_api_function`, `lint_lua`, `LuaLintOptions`), deterministic formatter & minifier (`format_lua`, `minify_lua`, `LuaFormatOptions`), and exact byte-offset refactoring (`rename_string_argument`, `rename_symbol`).
+  - Added `LuaError` hierarchy (`LuaParseError`, `LuaIoError`, `LuaSecurityError`) and security limits (`MAX_LUA_DEPTH = 32`, `MAX_LUA_SCRIPT_SIZE = 64 MiB`).
+- **`lotm_ini` Embedded `BeginScript` Integration & Native Tooling**:
+  - Preserved relative indentation inside `ScriptNode.content` via longest-common-prefix dedent on both `EndScript` and unclosed EOF.
+  - Enabled embedded `BeginScript` Lua validation by default in `ConstructFile::validate(validate_scripts=true, lua_dialect=...)` (with `validate_scripts=False` / `--skip-scripts` opt-out) and added opt-in Lua formatting (`IniFormatOptions.format_scripts` / `lua_options`, enabled in `.canonical()` / `--format-scripts` / `--canonical` / `--tidy`) with non-destructive verbatim fallback and `LuaScriptWarning`.
+  - Extended `tools/ini_validator.cpp` with `--format-scripts`, `--skip-scripts`, and `--lua-version`.
+- **Deterministic Bindings, High-Level `lotm.lua` Package & Action-First CLI**:
+  - Replaced unordered static `BindingRegistrar` initialization with deterministic submodule registration in `src/bindings/main.cpp` (`big` -> `strings` -> `lua` -> `ini`) and shared `STABLE_ABI` `LuaScriptWarning` emission strictly after GIL reacquisition (`src/bindings/lua_warnings.hpp`).
+  - Bound `lotm._core.lua` (`src/bindings/bind_lua.cpp`, `src/lotm/_core/lua.pyi`), exported `lotm.lua` (`parse_lua`, `parse_lua_script`, `format_lua`, `format_lua_text`, `check_lua_format`, `minify_lua`, `validate_lua`, `lint_lua`, `inspect_lua`, `rename_string_argument`, `rename_symbol`, `available_dialects`, `resolve_dialect`, `sage_api_functions`, `find_sage_api_function`), and registered `lotm lua check/fix/inspect` in `lotm.cli`.
+  - Updated `lotm.ini` and `lotm ini check/fix` with `LuaScriptWarning` re-export, `--skip-scripts`, `--format-scripts`, and `--lua-version`.
+- **Archive Pipeline & Workspace Cross-Referencing (`lotm.pipeline` / `lotm.workspace`)**:
+  - Added `ArchiveEditor.open_lua()` / `edit_lua()`, `.lua` dispatch in `set_format_options()`, `set_encoding()`, `format_entries()`, and `transform_archive(..., lua_format_options=...)`, silent `LuaScriptWarning` suppression during read-only dirty checks, and `LuaAstStage`, `LuaFormatStage` (with `minify=True`), and `LuaValidateStage`.
+  - Added `.lua` discovery and `WorkspaceSource.parse_lua()` (keeping `PreprocessorIndex` scoped to `.ini`/`.inc`), standalone `.lua` and `BeginScript` `ScriptCallSite` / `SubObjectReference` indexing on `WorkspaceIndex`, standalone `.lua` support in `trace_construct_usage()`, and `MissingScriptReference` / `ScriptDiagnostic` cross-reference diagnostics on `WorkspaceDiagnosticReport` (`Draw`-scoped `TransitionState` / `AnimationState`/`StateName` with `#include`/inheritance/patch fallback, plus `Upgrade` and `AudioEvent`/`Multisound` checks).
+- **Tests, CI & Documentation**:
+  - Added native Catch2 `lotm_lua_tests` (97% combined C++ coverage across 7,827 lines) and Python suites under `tests/python/lua/`, `tests/python/pipeline/test_lua_pipeline.py`, and `tests/python/workspace/test_lua_workspace.py` (100% Python statement coverage across 4,039 statements).
+  - Chained `lotm_lua_tests.exe` into CI OpenCppCoverage, added `lotm.lua` / `lotm lua` CLI smoke tests to wheel and Python 3.13/3.14 `abi3` jobs, shipped `docs/lua-support.md` as a user guide in source distributions, added `docs/api/lua.md` and `examples/demo_lua_workflow.py`, and updated API/CLI/architecture docs.
+
+### Fixed & Hardened
+- Added strong exception safety in `ArchiveEditor.open_ini()` / `open_str()` / `open_lua()` so staged `put_bytes()` overrides are preserved when strict parsing raises an exception, and guarded `ArchiveEditor.apply_stage()` so pass-through stages do not mark unchanged entries dirty.
+- Corrected `docs/sage-engine.md` regarding Lua 4.0 comments (`--` only; Lua 5.0+ `--[[...]]` block comments are incompatible with BFME2 / RotWK).
 
 
 ## [0.8.0] - 2026-12-10
