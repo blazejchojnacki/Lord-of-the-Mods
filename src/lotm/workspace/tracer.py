@@ -21,6 +21,7 @@ from lotm.ini import (
     ScriptNode,
     StatementNode,
 )
+from lotm.lua import DEFAULT_LUA_VERSION, LuaDialectInput
 
 from .index import ConstructDefinition, StrDefinition, WorkspaceIndex
 from .preprocessor import (
@@ -272,6 +273,7 @@ def _ensure_workspace_index(
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
 ) -> WorkspaceIndex:
     """Return an existing `WorkspaceIndex` or build one from `source_or_index`."""
     if isinstance(source_or_index, WorkspaceIndex):
@@ -281,6 +283,7 @@ def _ensure_workspace_index(
         virtual_root=virtual_root,
         strict=strict,
         filter_pattern=filter_pattern,
+        lua_dialect=lua_dialect,
     )
 
 
@@ -589,6 +592,25 @@ def trace_construct_usage(
                 include_scripts=include_scripts,
             )
         )
+
+    if include_scripts:
+        target_cmp = trimmed if case_sensitive else trimmed.lower()
+        for call in index.script_calls:
+            if call.is_embedded:
+                continue
+            for _, arg_val in call.string_args:
+                if (arg_val if case_sensitive else arg_val.lower()) == target_cmp:
+                    refs.append(
+                        ConstructReference(
+                            name=arg_val,
+                            source_entry=call.source_entry,
+                            context="script",
+                            text=f'{call.callee}("{arg_val}")',
+                            property_key=None,
+                            enclosing_construct=None,
+                            block_path=(),
+                        )
+                    )
 
     return ConstructTraceResult(
         target=trimmed,
