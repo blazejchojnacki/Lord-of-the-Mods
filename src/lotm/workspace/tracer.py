@@ -593,6 +593,25 @@ def trace_construct_usage(
             )
         )
 
+    if include_scripts:
+        target_cmp = trimmed if case_sensitive else trimmed.lower()
+        for call in index.script_calls:
+            if call.is_embedded:
+                continue
+            for _, arg_val in call.string_args:
+                if (arg_val if case_sensitive else arg_val.lower()) == target_cmp:
+                    refs.append(
+                        ConstructReference(
+                            name=arg_val,
+                            source_entry=call.source_entry,
+                            context="script",
+                            text=f'{call.callee}("{arg_val}")',
+                            property_key=None,
+                            enclosing_construct=None,
+                            block_path=(),
+                        )
+                    )
+
     return ConstructTraceResult(
         target=trimmed,
         block_class=block_class,

@@ -10,19 +10,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Collection, Mapping
 
 from lotm.ini import (
     AstNode,
     ConstructLevel,
     DefineNode,
+    IncludeNode,
     ScriptNode,
     StatementNode,
 )
 from lotm.lua import (
     DEFAULT_LUA_VERSION,
     LuaDialectInput,
+    LuaError,
     LuaLintOptions,
     SageApiParamKind,
     find_sage_api_function,
@@ -110,15 +111,11 @@ _AUDIO_CONSTRUCT_CLASSES_LOWER: frozenset[str] = frozenset(
         "musictrack",
     }
 )
-_PREV_ASSIGN_RE = re.compile(
-    r"\b(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
-    r"(CurDrawablePrevAnimationState|CurDrawablePrevAnimationStateName)\s*\(\s*\)"
-)
-_DIRECT_ANIM_CMP_RE = re.compile(
-    r"(?:(CurDrawablePrevAnimationState|CurDrawablePrevAnimationStateName)\s*\(\s*\)\s*"
-    r"(?:==|~=)\s*(['\"])([^'\"]+)\2"
-    r"|(['\"])([^'\"]+)\4\s*(?:==|~=)\s*"
-    r"(CurDrawablePrevAnimationState|CurDrawablePrevAnimationStateName)\s*\(\s*\))"
+_PREV_ANIM_CALLEES: frozenset[str] = frozenset(
+    {
+        "CurDrawablePrevAnimationState",
+        "CurDrawablePrevAnimationStateName",
+    }
 )
 
 
@@ -285,33 +282,126 @@ def _collect_missing_construct_references(
     return tuple(missing)
 
 
-def _strip_lua_comments(line: str, *, allow_ini_comments: bool) -> str:
-    """Strip `--`, and optionally `;`/`//`, line comments outside quoted strings."""
-    in_quote: str | None = None
+def _scan_lua_tokens(
+    source: str,
+    *,
+    allow_ini_comments: bool,
+) -> list[tuple[str, str, int, int]]:
+    """Tokenise Lua source into `(kind, value, line, col)` tuples respecting strings, `[[...]]`, and comments."""
+    tokens: list[tuple[str, str, int, int]] = []
     i = 0
-    n = len(line)
+    line = 1
+    col = 1
+    n = len(source)
+
     while i < n:
-        ch = line[i]
-        if in_quote is not None:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == in_quote:
-                in_quote = None
+        ch = source[i]
+        if ch == "\n":
+            line += 1
+            col = 1
             i += 1
             continue
+        if ch in " \t\r\f\v":
+            i += 1
+            col += 1
+            continue
+
+        is_lua_comment = ch == "-" and i + 1 < n and source[i + 1] == "-"
+        is_ini_comment = allow_ini_comments and (
+            ch == ";"
+            or (
+                ch == "/"
+                and i + 1 < n
+                and source[i + 1] == "/"
+                and (i == 0 or source[i - 1] != ":")
+            )
+        )
+        if is_lua_comment or is_ini_comment:
+            while i < n and source[i] != "\n":
+                i += 1
+                col += 1
+            continue
+
         if ch in ("'", '"'):
-            in_quote = ch
+            quote = ch
+            start_line, start_col = line, col
             i += 1
+            col += 1
+            buf: list[str] = []
+            while i < n and source[i] != quote and source[i] != "\n":
+                if source[i] == "\\" and i + 1 < n:
+                    buf.append(source[i + 1])
+                    i += 2
+                    col += 2
+                    continue
+                buf.append(source[i])
+                i += 1
+                col += 1
+            if i < n and source[i] == quote:
+                i += 1
+                col += 1
+            tokens.append(("string", "".join(buf), start_line, start_col))
             continue
-        if ch == "-" and i + 1 < n and line[i + 1] == "-":
-            return line[:i]
-        if allow_ini_comments and (
-            ch == ";" or (ch == "/" and i + 1 < n and line[i + 1] == "/")
-        ):
-            return line[:i]
+
+        if ch == "[" and i + 1 < n and source[i + 1] == "[":
+            start_line, start_col = line, col
+            i += 2
+            col += 2
+            depth = 1
+            buf = []
+            while i < n and depth > 0:
+                if source[i] == "[" and i + 1 < n and source[i + 1] == "[":
+                    depth += 1
+                    buf.append("[[")
+                    i += 2
+                    col += 2
+                elif source[i] == "]" and i + 1 < n and source[i + 1] == "]":
+                    depth -= 1
+                    if depth > 0:
+                        buf.append("]]")
+                    i += 2
+                    col += 2
+                elif source[i] == "\n":
+                    buf.append("\n")
+                    line += 1
+                    col = 1
+                    i += 1
+                else:
+                    buf.append(source[i])
+                    i += 1
+                    col += 1
+            tokens.append(("string", "".join(buf), start_line, start_col))
+            continue
+
+        if ch in ("=", "~") and i + 1 < n and source[i + 1] == "=":
+            tokens.append(("op", source[i : i + 2], line, col))
+            i += 2
+            col += 2
+            continue
+        if ch == "=":
+            tokens.append(("op", "=", line, col))
+            i += 1
+            col += 1
+            continue
+        if ch in ("(", ")", ".", ":"):
+            tokens.append(("punct", ch, line, col))
+            i += 1
+            col += 1
+            continue
+        if _is_ident_start(ch):
+            start_col = col
+            start = i
+            while i < n and _is_ident_char(source[i]):
+                i += 1
+                col += 1
+            tokens.append(("ident", source[start:i], line, start_col))
+            continue
+
+        tokens.append(("other", ch, line, col))
         i += 1
-    return line
+        col += 1
+
+    return tokens
 
 
 def _extract_anim_state_comparisons(
@@ -320,50 +410,108 @@ def _extract_anim_state_comparisons(
     allow_ini_comments: bool,
 ) -> list[tuple[str, str, int, int]]:
     """Extract `(callee, state_name, line_1based, col_1based)` animation-state comparisons."""
+    tokens = _scan_lua_tokens(source, allow_ini_comments=allow_ini_comments)
     results: list[tuple[str, str, int, int]] = []
-    tracked_vars: dict[str, str] = {}
+    scopes: list[dict[str, str]] = [{}]
+    block_stack: list[bool] = []
+    m = len(tokens)
 
-    for line_no, raw_line in enumerate(source.splitlines(), start=1):
-        code = _strip_lua_comments(raw_line, allow_ini_comments=allow_ini_comments)
-        if not code.strip():
+    def _is_member(pos: int) -> bool:
+        return (
+            pos > 0
+            and tokens[pos - 1][0] == "punct"
+            and tokens[pos - 1][1] in (".", ":")
+        )
+
+    def _lookup_var(name: str) -> str | None:
+        for frame in reversed(scopes):
+            if name in frame:
+                return frame[name]
+        return None
+
+    for idx, (kind, val, _, _) in enumerate(tokens):
+        if kind == "ident" and not _is_member(idx):
+            if val == "function":
+                block_stack.append(True)
+                scopes.append({})
+                continue
+            if val in ("if", "do"):
+                block_stack.append(False)
+                continue
+            if val == "end":
+                if block_stack and block_stack.pop() and len(scopes) > 1:
+                    scopes.pop()
+                continue
+            if idx + 1 < m and tokens[idx + 1][:2] == ("op", "="):
+                if (
+                    idx + 4 < m
+                    and tokens[idx + 2][0] == "ident"
+                    and tokens[idx + 2][1] in _PREV_ANIM_CALLEES
+                    and tokens[idx + 3][:2] == ("punct", "(")
+                    and tokens[idx + 4][:2] == ("punct", ")")
+                ):
+                    scopes[-1][val] = tokens[idx + 2][1]
+                else:
+                    scopes[-1].pop(val, None)
+                continue
+
+        if kind != "op" or val not in ("==", "~="):
             continue
 
-        for m in _PREV_ASSIGN_RE.finditer(code):
-            tracked_vars[m.group(1)] = m.group(2)
+        lhs_callee: str | None = None
+        if (
+            idx >= 3
+            and tokens[idx - 1][:2] == ("punct", ")")
+            and tokens[idx - 2][:2] == ("punct", "(")
+            and tokens[idx - 3][0] == "ident"
+            and tokens[idx - 3][1] in _PREV_ANIM_CALLEES
+            and not _is_member(idx - 3)
+        ):
+            lhs_callee = tokens[idx - 3][1]
+        elif idx >= 1 and tokens[idx - 1][0] == "ident" and not _is_member(idx - 1):
+            lhs_callee = _lookup_var(tokens[idx - 1][1])
 
-        for m in _DIRECT_ANIM_CMP_RE.finditer(code):
-            if m.group(1) is not None:
-                results.append((m.group(1), m.group(3), line_no, m.start(3) + 1))
-            else:
-                results.append((m.group(6), m.group(5), line_no, m.start(5) + 1))
+        if lhs_callee is not None and idx + 1 < m and tokens[idx + 1][0] == "string":
+            _, state_val, s_line, s_col = tokens[idx + 1]
+            results.append((lhs_callee, state_val, s_line, s_col))
+            continue
 
-        if tracked_vars:
-            var_alt = "|".join(re.escape(v) for v in tracked_vars)
-            var_cmp_re = re.compile(
-                rf"(?:\b({var_alt})\b\s*(?:==|~=)\s*(['\"])([^'\"]+)\2"
-                rf"|(['\"])([^'\"]+)\4\s*(?:==|~=)\s*\b({var_alt})\b)"
-            )
-            for m in var_cmp_re.finditer(code):
-                if m.group(1) is not None:
-                    results.append(
-                        (tracked_vars[m.group(1)], m.group(3), line_no, m.start(3) + 1)
-                    )
-                else:
-                    results.append(
-                        (tracked_vars[m.group(6)], m.group(5), line_no, m.start(5) + 1)
-                    )
+        if idx >= 1 and tokens[idx - 1][0] == "string":
+            rhs_callee: str | None = None
+            if (
+                idx + 3 < m
+                and tokens[idx + 1][0] == "ident"
+                and tokens[idx + 1][1] in _PREV_ANIM_CALLEES
+                and tokens[idx + 2][:2] == ("punct", "(")
+                and tokens[idx + 3][:2] == ("punct", ")")
+            ):
+                rhs_callee = tokens[idx + 1][1]
+            elif idx + 1 < m and tokens[idx + 1][0] == "ident":
+                rhs_callee = _lookup_var(tokens[idx + 1][1])
+            if rhs_callee is not None:
+                _, state_val, s_line, s_col = tokens[idx - 1]
+                results.append((rhs_callee, state_val, s_line, s_col))
 
     return results
 
 
 def _collect_ini_script_targets(
     index: WorkspaceIndex,
-) -> tuple[set[str], set[str], set[str], set[str]]:
-    """Collect lowercase `(transition_states, anim_states, upgrades, audio_events)` defined in INI/INC."""
+    *,
+    patched_object_names: set[str],
+) -> tuple[
+    set[str],
+    set[str],
+    set[str],
+    set[str],
+    dict[tuple[str, tuple[str, ...]], tuple[set[str], set[str], bool]],
+]:
+    """Collect global and per-`Draw` INI targets for Lua cross-reference checks."""
     transition_states: set[str] = set()
     anim_states: set[str] = set()
     upgrades: set[str] = set()
     audio_events: set[str] = set()
+    draw_scopes: dict[tuple[str, tuple[str, ...]], tuple[set[str], set[str], bool]] = {}
 
     for defn in index.constructs:
         if not defn.name:
@@ -375,17 +523,26 @@ def _collect_ini_script_targets(
                 upgrades.add(name_lower)
             elif cls_lower in _AUDIO_CONSTRUCT_CLASSES_LOWER:
                 audio_events.add(name_lower)
-        if cls_lower == "transitionstate":
-            transition_states.add(name_lower)
-            anim_states.add(name_lower)
-        elif cls_lower in ("animationstate", "idleanimationstate"):
-            anim_states.add(name_lower)
 
-    for doc in index.ini_documents.values():
-        stack: list[tuple[AstNode, str]] = [(item, "") for item in reversed(doc.items)]
+    for entry_key, doc in index.ini_documents.items():
+        doc_is_root = doc.start_level == 0
+        stack: list[
+            tuple[
+                AstNode,
+                tuple[str, ...],
+                str,
+                tuple[str, tuple[str, ...]] | None,
+                bool,
+            ]
+        ] = [(item, (), "", None, False) for item in reversed(doc.items)]
+
         while stack:
-            node, parent_cls_lower = stack.pop()
-            if isinstance(node, StatementNode):
+            node, block_path, parent_cls_lower, draw_key, obj_fallback = stack.pop()
+            if isinstance(node, IncludeNode):
+                if draw_key is not None:
+                    local_trans, local_anims, _ = draw_scopes[draw_key]
+                    draw_scopes[draw_key] = (local_trans, local_anims, True)
+            elif isinstance(node, StatementNode):
                 prop_key, rhs = _split_statement_key_value(node.text)
                 if prop_key is not None and prop_key.lower() == "statename":
                     state_tok = rhs.strip().split()[0] if rhs.strip() else ""
@@ -394,20 +551,79 @@ def _collect_ini_script_targets(
                         anim_states.add(state_lower)
                         if parent_cls_lower == "transitionstate":
                             transition_states.add(state_lower)
+                        if draw_key is not None:
+                            local_trans, local_anims, _ = draw_scopes[draw_key]
+                            local_anims.add(state_lower)
+                            if parent_cls_lower == "transitionstate":
+                                local_trans.add(state_lower)
             elif isinstance(node, ConstructLevel):
                 cls_lower = _normalize_block_class(node.delimiter).lower()
-                for child in reversed(node.items):
-                    stack.append((child, cls_lower))
+                label = _format_block_label(node)
+                child_path = (*block_path, label)
+                next_obj_fallback = obj_fallback
+                if doc_is_root and len(block_path) == 0:
+                    top_name_lower = node.args[0].strip().lower() if node.args else ""
+                    next_obj_fallback = (
+                        cls_lower in _INHERITING_OBJECT_CLASSES_LOWER
+                        or top_name_lower in patched_object_names
+                    )
 
-    return transition_states, anim_states, upgrades, audio_events
+                next_draw_key = draw_key
+                if cls_lower == "draw":
+                    next_draw_key = (entry_key, child_path)
+                    draw_scopes.setdefault(
+                        next_draw_key, (set(), set(), next_obj_fallback)
+                    )
+
+                name_lower = node.args[0].strip().lower() if node.args else ""
+                if name_lower:
+                    if cls_lower == "transitionstate":
+                        transition_states.add(name_lower)
+                        anim_states.add(name_lower)
+                        if next_draw_key is not None:
+                            local_trans, local_anims, _ = draw_scopes[next_draw_key]
+                            local_trans.add(name_lower)
+                            local_anims.add(name_lower)
+                    elif cls_lower in ("animationstate", "idleanimationstate"):
+                        anim_states.add(name_lower)
+                        if next_draw_key is not None:
+                            _, local_anims, _ = draw_scopes[next_draw_key]
+                            local_anims.add(name_lower)
+
+                for child in reversed(node.items):
+                    stack.append(
+                        (child, child_path, cls_lower, next_draw_key, next_obj_fallback)
+                    )
+
+    return transition_states, anim_states, upgrades, audio_events, draw_scopes
+
+
+def _resolve_state_sets(
+    entry_key: str,
+    block_path: tuple[str, ...],
+    draw_scopes: dict[tuple[str, tuple[str, ...]], tuple[set[str], set[str], bool]],
+    global_transitions: set[str],
+    global_anims: set[str],
+) -> tuple[set[str], set[str]]:
+    """Return enclosing `Draw` state sets when self-contained, else workspace-global sets."""
+    for depth in range(len(block_path), 0, -1):
+        scope = draw_scopes.get((entry_key, block_path[:depth]))
+        if scope is not None:
+            local_trans, local_anims, use_global_fallback = scope
+            if not use_global_fallback:
+                return local_trans, local_anims
+            break
+    return global_transitions, global_anims
 
 
 def _collect_missing_script_references(
     index: WorkspaceIndex,
+    *,
+    patched_object_names: set[str],
 ) -> tuple[MissingScriptReference, ...]:
     """Cross-check Lua SAGE API calls and animation-state comparisons against INI definitions."""
-    transition_states, anim_states, upgrades, audio_events = (
-        _collect_ini_script_targets(index)
+    transition_states, anim_states, upgrades, audio_events, draw_scopes = (
+        _collect_ini_script_targets(index, patched_object_names=patched_object_names)
     )
     missing: list[MissingScriptReference] = []
 
@@ -417,7 +633,14 @@ def _collect_missing_script_references(
             continue
         if spec.primary_param_kind == SageApiParamKind.TransitionState:
             expected_kind: ScriptReferenceKind = "TransitionState"
-            defined_set = transition_states
+            scoped_trans, _ = _resolve_state_sets(
+                call.source_entry.key,
+                call.block_path,
+                draw_scopes,
+                transition_states,
+                anim_states,
+            )
+            defined_set = scoped_trans
         elif spec.primary_param_kind == SageApiParamKind.Upgrade:
             expected_kind = "Upgrade"
             defined_set = upgrades
@@ -480,6 +703,13 @@ def _collect_missing_script_references(
             if isinstance(node, ScriptNode):
                 body = "\n".join(node.content)
                 enclosing = block_path[0] if block_path else None
+                _, scoped_anims = _resolve_state_sets(
+                    entry_key,
+                    block_path,
+                    draw_scopes,
+                    transition_states,
+                    anim_states,
+                )
                 for (
                     callee,
                     state_name,
@@ -488,7 +718,7 @@ def _collect_missing_script_references(
                 ) in _extract_anim_state_comparisons(body, allow_ini_comments=True):
                     if state_name.lower() in _NULL_REFERENCE_SENTINELS:
                         continue
-                    if state_name.lower() not in anim_states:
+                    if state_name.lower() not in scoped_anims:
                         missing.append(
                             MissingScriptReference(
                                 expected_kind="AnimationState",
@@ -552,7 +782,11 @@ def _collect_script_diagnostics(
                 if not body.strip():
                     continue
                 enclosing = block_path[0] if block_path else None
-                for diag in lint_lua(body, options=embedded_opts):
+                try:
+                    diags = lint_lua(body, options=embedded_opts)
+                except LuaError:
+                    continue
+                for diag in diags:
                     results.append(
                         ScriptDiagnostic(
                             source_entry=entry,
@@ -604,12 +838,13 @@ def analyze_workspace(
         classes for missing-reference detection. Defaults to
         ``CONSTRUCT_REFERENCE_PROPERTIES``.
     include_scripts : bool, default=True
-        Whether to scan ``BeginScript`` blocks when collecting construct and ``.str``
-        references.
+        Whether to scan standalone ``.lua`` files and ``BeginScript`` blocks for construct/``.str``
+        references, cross-reference checks (``missing_script_references``), and Lua dialect/API
+        diagnostics (``script_diagnostics``).
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root override when building a new index.
     strict : bool, default=False
-        Whether to raise ``IniParseError`` on malformed files when building a new index.
+        Whether to raise ``IniParseError`` / ``StrError`` / ``LuaError`` on malformed files when building a new index.
     filter_pattern : str, default="*"
         Optional glob pattern restricting indexed files when building a new index.
     lua_dialect : LuaDialect | str, default="4.0"
@@ -709,8 +944,15 @@ def analyze_workspace(
     )
 
     # Lua script cross-references and dialect/SAGE API diagnostics
+    patched_object_names = {
+        d.name.lower() for d in duplicate_constructs if d.namespace.lower() == "object"
+    }
     missing_script_references = (
-        _collect_missing_script_references(index) if include_scripts else ()
+        _collect_missing_script_references(
+            index, patched_object_names=patched_object_names
+        )
+        if include_scripts
+        else ()
     )
     script_diagnostics = _collect_script_diagnostics(index) if include_scripts else ()
 

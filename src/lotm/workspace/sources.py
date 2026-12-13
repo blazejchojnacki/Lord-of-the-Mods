@@ -66,7 +66,7 @@ IncludeStatus: TypeAlias = Literal["resolved", "missing", "security_violation"]
 @dataclass(frozen=True)
 class WorkspaceEntry:
     """
-    Immutable descriptor for a configuration or localization file in a workspace or archive set.
+    Immutable descriptor for a configuration, localization, or script file in a workspace or archive set.
 
     Attributes
     ----------
@@ -75,7 +75,7 @@ class WorkspaceEntry:
     path : str
         Display path (workspace-relative POSIX path on disk, or virtual entry path in archives).
     extension : str
-        Normalized lowercase file extension (e.g. ``".ini"``, ``".inc"``, ``".str"``).
+        Normalized lowercase file extension (e.g. ``".ini"``, ``".inc"``, ``".str"``, ``".lua"``).
     disk_path : Path | None
         Canonical on-disk file path when backed by a filesystem directory, else ``None``.
     source_archive : Path | None

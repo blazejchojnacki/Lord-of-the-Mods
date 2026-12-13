@@ -30,7 +30,6 @@ from lotm.lua import (
     lint_lua,
     minify_lua,
     parse_lua,
-    validate_lua,
 )
 from lotm.strings import StrDocument, StrFormatOptions, parse_str
 
@@ -62,13 +61,43 @@ def _resolve_lua_format_options(
         return lua_options
     if ini_options is not None:
         if ini_options.lua_options is not None:
-            return ini_options.lua_options
+            base = ini_options.lua_options
+            return LuaFormatOptions(
+                indent=base.indent,
+                expand_single_line_blocks=base.expand_single_line_blocks,
+                normalize_operator_spacing=base.normalize_operator_spacing,
+                normalize_comments=base.normalize_comments,
+                coalesce_blank_lines=base.coalesce_blank_lines,
+                allow_ini_comments=False,
+                dialect=base.dialect,
+            )
         return LuaFormatOptions(
             indent=ini_options.indent,
             normalize_comments=ini_options.normalize_comments,
             coalesce_blank_lines=ini_options.coalesce_blank_lines,
         )
     return LuaFormatOptions()
+
+
+def _format_lua_with_warnings(
+    entry_name: str,
+    source: str,
+    options: LuaFormatOptions,
+    *,
+    stacklevel: int,
+) -> str:
+    """Format `source` with `options`, emitting `LuaScriptWarning` on error fallback."""
+    result = format_lua_text(source, options=options)
+    if result.had_errors:
+        for diag in result.diagnostics:
+            if diag.severity == "error":
+                warnings.warn(
+                    f"{entry_name}:{diag.line}:{diag.column}: "
+                    f"[{diag.code}] {diag.message}",
+                    LuaScriptWarning,
+                    stacklevel=stacklevel,
+                )
+    return result.formatted_text
 
 
 @runtime_checkable
@@ -246,7 +275,9 @@ class LuaAstStage:
         rendered = (
             doc.print()
             if self.format_options is None
-            else doc.print(self.format_options)
+            else _format_lua_with_warnings(
+                entry_name, doc.source, self.format_options, stacklevel=4
+            )
         )
         encoded, _ = encode_text_with_fallback(
             rendered, doc.source_encoding, context=entry_name, stacklevel=3
@@ -299,22 +330,26 @@ class LuaFormatStage:
             dialect=eff_opts.dialect,
         )
         if self.minify:
-            rendered = minify_lua(
-                doc.source,
-                allow_ini_comments=eff_opts.allow_ini_comments,
-                dialect=eff_opts.dialect,
-            )
-        else:
-            result = format_lua_text(doc.source, options=eff_opts)
-            if result.had_errors:
-                for diag in result.diagnostics:
+            if doc.has_errors:
+                for diag in doc.diagnostics:
                     if diag.severity == "error":
                         warnings.warn(
-                            f"{entry_name}:{diag.line}:{diag.column}: [{diag.code}] {diag.message}",
+                            f"{entry_name}:{diag.line}:{diag.column}: "
+                            f"[{diag.code}] {diag.message}",
                             LuaScriptWarning,
                             stacklevel=3,
                         )
-            rendered = result.formatted_text
+                rendered = doc.source
+            else:
+                rendered = minify_lua(
+                    doc.source,
+                    allow_ini_comments=eff_opts.allow_ini_comments,
+                    dialect=eff_opts.dialect,
+                )
+        else:
+            rendered = _format_lua_with_warnings(
+                entry_name, doc.source, eff_opts, stacklevel=4
+            )
         encoded, _ = encode_text_with_fallback(
             rendered, doc.source_encoding, context=entry_name, stacklevel=3
         )
@@ -374,11 +409,7 @@ class LuaValidateStage:
         diags = (
             lint_lua(doc.source, options=self.lint_options)
             if self.lint_options is not None
-            else validate_lua(
-                doc.source,
-                allow_ini_comments=eff_allow_ini,
-                dialect=eff_dialect,
-            )
+            else list(doc.diagnostics)
         )
         if self.diagnostics is not None:
             self.diagnostics.extend((entry_name, d) for d in diags)

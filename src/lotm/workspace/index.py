@@ -1,6 +1,6 @@
 """
 @file src/lotm/workspace/index.py
-@brief Multi-file and BigOverlay indexer for SAGE INI/INC constructs and STR entries.
+@brief Multi-file and BigOverlay indexer for SAGE INI/INC constructs, STR entries, and Lua scripts.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -222,7 +222,8 @@ class SubObjectReference:
     callee : str
         SAGE engine Lua hook name (e.g. ``"CurDrawableShowSubObject"``).
     action : Literal["show", "hide"]
-        Whether the hook reveals or hides the sub-object.
+        Static direction inferred from the hook name (note: ``ObjectHideSubObjectPermanently``
+        toggles visibility via its boolean 3rd argument at runtime).
     source_entry : WorkspaceEntry
         Workspace or archive entry containing the script call.
     line : int
@@ -304,11 +305,11 @@ def _normalize_block_class(raw_class: str) -> str:
 class WorkspaceIndex:
     """
     Reusable multi-file and ``BigOverlay`` index covering INI constructs, ``#include``/``#define``
-    directives, and ``.str`` localization entries.
+    directives, ``.str`` localization entries, and standalone or embedded Lua scripts.
 
-    Parses each ``.ini``, ``.inc``, and ``.str`` file once via ``WorkspaceSource`` (zero-copy
-    memory mapping on disk and Buffer Protocol ingestion on ``.big`` payloads) and retains the
-    resulting ASTs handle-free for repeated queries and cross-reference tracing.
+    Parses each ``.ini``, ``.inc``, ``.str``, and ``.lua`` file once via ``WorkspaceSource``
+    (zero-copy memory mapping on disk and Buffer Protocol ingestion on ``.big`` payloads) and
+    retains the resulting ASTs handle-free for repeated queries and cross-reference tracing.
 
     Examples
     --------
@@ -474,13 +475,21 @@ class WorkspaceIndex:
                     if not body.strip():
                         continue
                     enclosing = block_path[0] if block_path else None
-                    script_doc = parse_lua_script(
-                        body,
-                        source_name=entry.path,
-                        strict=False,
-                        allow_ini_comments=True,
-                        dialect=lua_dialect,
-                    )
+                    try:
+                        script_doc = parse_lua_script(
+                            body,
+                            source_name=entry.path,
+                            strict=strict,
+                            allow_ini_comments=True,
+                            dialect=lua_dialect,
+                        )
+                    except LuaError as exc:
+                        if strict:
+                            raise
+                        parse_errors.append(
+                            FileIndexError(entry=entry, message=str(exc))
+                        )
+                        continue
                     _extract_script_calls_and_subobjects(
                         script_doc,
                         entry,
@@ -544,17 +553,6 @@ class WorkspaceIndex:
                 continue
 
             lua_documents[lua_entry_meta.key] = lua_doc
-            for diag in lua_doc.diagnostics:
-                if diag.severity == "error":
-                    parse_errors.append(
-                        FileIndexError(
-                            entry=lua_entry_meta,
-                            message=(
-                                f"[{diag.code}] line {diag.line}:{diag.column}: "
-                                f"{diag.message}"
-                            ),
-                        )
-                    )
             _extract_script_calls_and_subobjects(
                 lua_doc,
                 lua_entry_meta,
@@ -637,7 +635,7 @@ class WorkspaceIndex:
 
     @property
     def parse_errors(self) -> tuple[FileIndexError, ...]:
-        """Return all non-fatal parse errors recorded across ``.ini``, ``.inc``, and ``.str`` files."""
+        """Return all non-fatal parse errors recorded across ``.ini``, ``.inc``, ``.str``, and ``.lua`` files."""
         return self._parse_errors
 
     @property
