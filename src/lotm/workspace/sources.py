@@ -30,6 +30,15 @@ from lotm.ini import (
     parse_ini,
     validate_include,
 )
+from lotm.lua import (
+    DEFAULT_LUA_VERSION,
+    LuaDialectInput,
+    LuaDocument,
+    parse_lua,
+)
+from lotm.lua import (
+    SUPPORTED_EXTENSIONS as LUA_EXTENSIONS,
+)
 from lotm.strings import (
     SUPPORTED_EXTENSIONS as STR_EXTENSIONS,
 )
@@ -38,7 +47,11 @@ from lotm.strings import (
     parse_str,
 )
 
-WORKSPACE_EXTENSIONS: tuple[str, ...] = (*INI_EXTENSIONS, *STR_EXTENSIONS)
+WORKSPACE_EXTENSIONS: tuple[str, ...] = (
+    *INI_EXTENSIONS,
+    *STR_EXTENSIONS,
+    *LUA_EXTENSIONS,
+)
 
 WorkspaceInput: TypeAlias = (
     str
@@ -338,7 +351,7 @@ class WorkspaceSource:
 
     @property
     def entries(self) -> tuple[WorkspaceEntry, ...]:
-        """Return all discovered ``.ini``, ``.inc``, and ``.str`` entries in deterministic order."""
+        """Return all discovered ``.ini``, ``.inc``, ``.str``, and ``.lua`` entries in deterministic order."""
         return tuple(self._entries)
 
     def close(self) -> None:
@@ -504,6 +517,50 @@ class WorkspaceSource:
             return parse_str(entry.disk_path, strict=strict)
         raw = self.read_bytes(entry)
         return parse_str(entry.path, strict=strict, file_content=raw)
+
+    def parse_lua(
+        self,
+        entry: WorkspaceEntry,
+        *,
+        strict: bool = False,
+        allow_ini_comments: bool = False,
+        dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
+    ) -> LuaDocument:
+        """
+        Parse a ``.lua`` entry zero-copy into a ``LuaDocument``.
+
+        Parameters
+        ----------
+        entry : WorkspaceEntry
+            Script entry descriptor to parse.
+        strict : bool, default=False
+            Whether to raise ``LuaParseError`` on lexical, structural, or dialect errors.
+        allow_ini_comments : bool, default=False
+            Whether to treat ``;`` and ``//`` outside strings as SAGE INI line comments.
+        dialect : LuaDialect | str, default="4.0"
+            Target Lua version profile.
+
+        Returns
+        -------
+        LuaDocument
+            Parsed Lua script document.
+        """
+        self._ensure_open()
+        if entry.disk_path is not None:
+            return parse_lua(
+                entry.disk_path,
+                strict=strict,
+                allow_ini_comments=allow_ini_comments,
+                dialect=dialect,
+            )
+        raw = self.read_bytes(entry)
+        return parse_lua(
+            entry.path,
+            strict=strict,
+            file_content=raw,
+            allow_ini_comments=allow_ini_comments,
+            dialect=dialect,
+        )
 
     def resolve_include(
         self,

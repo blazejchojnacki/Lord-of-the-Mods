@@ -27,6 +27,12 @@ ConstructRole: TypeAlias = Literal[
     "external_entrypoint",
     "engine_root",
 ]
+ScriptReferenceKind: TypeAlias = Literal[
+    "TransitionState",
+    "AnimationState",
+    "Upgrade",
+    "AudioEvent",
+]
 
 OBJECT_TEMPLATE_CLASSES: frozenset[str] = frozenset(
     {
@@ -375,6 +381,81 @@ class OverlayShadowDiagnostic:
 
 
 @dataclass(frozen=True)
+class MissingScriptReference:
+    """
+    A SAGE Lua hook or animation-state check referencing an INI state, upgrade, or sound
+    that has no matching definition in the indexed workspace.
+
+    Attributes
+    ----------
+    expected_kind : Literal["TransitionState", "AnimationState", "Upgrade", "AudioEvent"]
+        Category of INI construct or state expected by the Lua hook.
+    target_name : str
+        Referenced state, upgrade, or audio event name missing from the workspace.
+    callee : str
+        SAGE engine Lua hook name (e.g. ``"CurDrawableSetTransitionAnimState"``).
+    source_entry : WorkspaceEntry
+        Workspace or archive entry containing the dangling script reference.
+    line : int
+        1-based line number in ``source_entry``.
+    column : int
+        1-based column number in ``source_entry``.
+    enclosing_construct : str | None
+        Top-level enclosing INI construct header label, or ``None`` for standalone ``.lua``.
+    block_path : tuple[str, ...]
+        Enclosing ancestor INI block header labels.
+    """
+
+    expected_kind: ScriptReferenceKind
+    target_name: str
+    callee: str
+    source_entry: WorkspaceEntry
+    line: int
+    column: int = 1
+    enclosing_construct: str | None = None
+    block_path: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ScriptDiagnostic:
+    """
+    A lexical, structural, dialect-compatibility, or SAGE API lint diagnostic originating
+    from a standalone ``.lua`` file or embedded INI ``BeginScript`` block.
+
+    Attributes
+    ----------
+    source_entry : WorkspaceEntry
+        Workspace or archive entry containing the script diagnostic.
+    code : str
+        Machine-readable diagnostic code (e.g. ``"compat-hex-literal"``, ``"sage-api-arity"``).
+    severity : Literal["error", "warning"]
+        Diagnostic severity level.
+    message : str
+        Human-readable diagnostic description.
+    line : int
+        1-based line number in ``source_entry``.
+    column : int
+        1-based column number in ``source_entry``.
+    enclosing_construct : str | None
+        Top-level enclosing INI construct header label, or ``None`` for standalone ``.lua``.
+    block_path : tuple[str, ...]
+        Enclosing ancestor INI block header labels.
+    is_embedded : bool
+        True when originating inside an INI ``BeginScript`` block, False for standalone ``.lua``.
+    """
+
+    source_entry: WorkspaceEntry
+    code: str
+    severity: Literal["error", "warning"]
+    message: str
+    line: int
+    column: int = 1
+    enclosing_construct: str | None = None
+    block_path: tuple[str, ...] = ()
+    is_embedded: bool = False
+
+
+@dataclass(frozen=True)
 class WorkspaceDiagnosticReport:
     """
     Aggregated cross-file diagnostic report produced by ``analyze_workspace``.
@@ -403,6 +484,12 @@ class WorkspaceDiagnosticReport:
         Duplicate ``.str`` localization key declarations with last-wins summary.
     shadowed_entries : tuple[OverlayShadowDiagnostic, ...]
         Overlay entries overriding earlier ``.big`` archive layers.
+    missing_script_references : tuple[MissingScriptReference, ...]
+        Lua script references to undefined ``TransitionState``, ``AnimationState``/``StateName``,
+        ``Upgrade``, or ``AudioEvent``/``Multisound`` INI targets.
+    script_diagnostics : tuple[ScriptDiagnostic, ...]
+        Lexical, dialect-compatibility, and SAGE API lint diagnostics from standalone ``.lua``
+        files and embedded ``BeginScript`` blocks.
     """
 
     parse_errors: tuple[FileIndexError, ...]
@@ -416,15 +503,19 @@ class WorkspaceDiagnosticReport:
     duplicate_defines: tuple[DuplicateDefineDiagnostic, ...]
     duplicate_str_definitions: tuple[DuplicateStrDiagnostic, ...]
     shadowed_entries: tuple[OverlayShadowDiagnostic, ...]
+    missing_script_references: tuple[MissingScriptReference, ...] = ()
+    script_diagnostics: tuple[ScriptDiagnostic, ...] = ()
 
     @property
     def has_errors(self) -> bool:
-        """Return True if parse, include, or missing-reference errors are present."""
+        """Return True if parse, include, missing-reference, or script errors are present."""
         return bool(
             self.parse_errors
             or self.unresolved_includes
             or self.missing_construct_references
             or self.missing_str_references
+            or self.missing_script_references
+            or any(d.severity == "error" for d in self.script_diagnostics)
         )
 
     @property
@@ -447,6 +538,8 @@ class WorkspaceDiagnosticReport:
             + len(self.duplicate_defines)
             + len(self.duplicate_str_definitions)
             + len(self.shadowed_entries)
+            + len(self.missing_script_references)
+            + len(self.script_diagnostics)
         )
 
 

@@ -14,8 +14,20 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Literal
 
-from lotm.ini import AstNode, ConstructFile, ConstructLevel
+from lotm.ini import AstNode, ConstructFile, ConstructLevel, ScriptNode
+from lotm.lua import (
+    DEFAULT_LUA_VERSION,
+    LuaDialect,
+    LuaDialectInput,
+    LuaDocument,
+    LuaError,
+    SageApiParamKind,
+    find_sage_api_function,
+    parse_lua_script,
+    resolve_dialect,
+)
 from lotm.strings import StrDocument, StrEntry, StrError
 
 from .preprocessor import (
@@ -159,6 +171,128 @@ class StrDefinition:
     source_entry: WorkspaceEntry
 
 
+@dataclass(frozen=True)
+class ScriptCallSite:
+    """
+    A Lua function call extracted from a standalone ``.lua`` file or INI ``BeginScript`` block.
+
+    Attributes
+    ----------
+    callee : str
+        Function identifier called (e.g. ``"CurDrawableSetTransitionAnimState"``).
+    arg_count : int
+        Number of positional arguments passed at the call site.
+    string_args : tuple[tuple[int, str], ...]
+        Ordered ``(arg_index, decoded_value)`` pairs for string literal arguments.
+    source_entry : WorkspaceEntry
+        Workspace or archive entry containing the call site.
+    line : int
+        1-based line number in ``source_entry``.
+    column : int
+        1-based column number of the call site.
+    enclosing_construct : str | None
+        Top-level enclosing INI construct header label, or ``None`` for standalone ``.lua``.
+    block_path : tuple[str, ...]
+        Enclosing ancestor INI block header labels (empty tuple for standalone ``.lua``).
+    is_embedded : bool
+        True when extracted from an INI ``BeginScript`` block, False for standalone ``.lua``.
+    """
+
+    callee: str
+    arg_count: int
+    string_args: tuple[tuple[int, str], ...]
+    source_entry: WorkspaceEntry
+    line: int
+    column: int = 1
+    enclosing_construct: str | None = None
+    block_path: tuple[str, ...] = ()
+    is_embedded: bool = False
+
+
+@dataclass(frozen=True)
+class SubObjectReference:
+    """
+    A SAGE W3D sub-object toggle extracted from Lua ``CurDrawable*SubObject*`` or
+    ``Object*SubObject*`` calls for downstream ``.w3d`` hierarchy verification.
+
+    Attributes
+    ----------
+    subobject_name : str
+        Target W3D sub-object mesh or bone identifier (e.g. ``"FORGED_BLADE"``).
+    callee : str
+        SAGE engine Lua hook name (e.g. ``"CurDrawableShowSubObject"``).
+    action : Literal["show", "hide"]
+        Whether the hook reveals or hides the sub-object.
+    source_entry : WorkspaceEntry
+        Workspace or archive entry containing the script call.
+    line : int
+        1-based line number in ``source_entry``.
+    enclosing_construct : str | None
+        Top-level enclosing INI construct header label, or ``None`` for standalone ``.lua``.
+    block_path : tuple[str, ...]
+        Enclosing ancestor INI block header labels.
+    """
+
+    subobject_name: str
+    callee: str
+    action: Literal["show", "hide"]
+    source_entry: WorkspaceEntry
+    line: int
+    enclosing_construct: str | None = None
+    block_path: tuple[str, ...] = ()
+
+
+def _extract_script_calls_and_subobjects(
+    lua_doc: LuaDocument,
+    entry: WorkspaceEntry,
+    *,
+    base_line: int,
+    enclosing_construct: str | None,
+    block_path: tuple[str, ...],
+    is_embedded: bool,
+    calls_out: list[ScriptCallSite],
+    subobjects_out: list[SubObjectReference],
+) -> None:
+    """Append `ScriptCallSite` and `SubObjectReference` records extracted from `lua_doc`."""
+    for call in lua_doc.calls:
+        str_args = tuple((sa.arg_index, sa.value) for sa in call.string_args)
+        call_line = base_line + call.line
+        calls_out.append(
+            ScriptCallSite(
+                callee=call.callee,
+                arg_count=call.arg_count,
+                string_args=str_args,
+                source_entry=entry,
+                line=call_line,
+                column=call.column,
+                enclosing_construct=enclosing_construct,
+                block_path=block_path,
+                is_embedded=is_embedded,
+            )
+        )
+        spec = find_sage_api_function(call.callee)
+        if spec is not None and spec.primary_param_kind == SageApiParamKind.SubObject:
+            arg_val = next(
+                (val for idx, val in str_args if idx == spec.primary_param_index),
+                None,
+            )
+            if arg_val:
+                action: Literal["show", "hide"] = (
+                    "hide" if "hide" in call.callee.lower() else "show"
+                )
+                subobjects_out.append(
+                    SubObjectReference(
+                        subobject_name=arg_val,
+                        callee=call.callee,
+                        action=action,
+                        source_entry=entry,
+                        line=call_line,
+                        enclosing_construct=enclosing_construct,
+                        block_path=block_path,
+                    )
+                )
+
+
 def _normalize_block_class(raw_class: str) -> str:
     """Strip surrounding whitespace and any trailing `=` from a block class string."""
     cleaned = raw_class.strip()
@@ -192,6 +326,10 @@ class WorkspaceIndex:
         constructs: list[ConstructDefinition],
         str_definitions: list[StrDefinition],
         parse_errors: list[FileIndexError],
+        lua_documents: dict[str, LuaDocument] | None = None,
+        script_calls: list[ScriptCallSite] | None = None,
+        subobject_references: list[SubObjectReference] | None = None,
+        lua_dialect: LuaDialect = LuaDialect.Lua40,
     ) -> None:
         self._entries = tuple(entries)
         self._scoped_entries = (
@@ -200,8 +338,14 @@ class WorkspaceIndex:
         self._entries_by_key = {entry.key: entry for entry in entries}
         self._preprocessor = preprocessor
         self._str_documents = str_documents
+        self._lua_documents = {} if lua_documents is None else lua_documents
         self._constructs = tuple(constructs)
         self._str_definitions = tuple(str_definitions)
+        self._script_calls = () if script_calls is None else tuple(script_calls)
+        self._subobject_references = (
+            () if subobject_references is None else tuple(subobject_references)
+        )
+        self._lua_dialect = lua_dialect
         self._parse_errors = tuple(parse_errors)
 
         by_name: dict[str, list[ConstructDefinition]] = defaultdict(list)
@@ -235,9 +379,10 @@ class WorkspaceIndex:
         virtual_root: str | os.PathLike[str] | None = None,
         strict: bool = False,
         filter_pattern: str = "*",
+        lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
     ) -> WorkspaceIndex:
         """
-        Build a ``WorkspaceIndex`` across all matching ``.ini``, ``.inc``, and ``.str`` files.
+        Build a ``WorkspaceIndex`` across all matching ``.ini``, ``.inc``, ``.str``, and ``.lua`` files.
 
         Parameters
         ----------
@@ -248,23 +393,32 @@ class WorkspaceIndex:
             Optional ``#include`` virtual root override (ignored when `source` is already
             a ``WorkspaceSource``).
         strict : bool, default=False
-            If True, raises ``IniParseError`` / ``StrError`` on the first malformed file.
+            If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` on the first malformed file.
             If False, records diagnostics in ``parse_errors`` and continues indexing.
         filter_pattern : str, default="*"
             Optional glob pattern restricting which entries are indexed.
+        lua_dialect : LuaDialect | str, default="4.0"
+            Target Lua version profile used for standalone ``.lua`` files and embedded ``BeginScript`` blocks.
 
         Returns
         -------
         WorkspaceIndex
             Populated cross-file workspace index.
         """
+        resolved_dialect = resolve_dialect(lua_dialect)
         if isinstance(source, WorkspaceSource):
             return cls._build_from_open_source(
-                source, strict=strict, filter_pattern=filter_pattern
+                source,
+                strict=strict,
+                filter_pattern=filter_pattern,
+                lua_dialect=resolved_dialect,
             )
         with WorkspaceSource(source, virtual_root=virtual_root) as ws:
             return cls._build_from_open_source(
-                ws, strict=strict, filter_pattern=filter_pattern
+                ws,
+                strict=strict,
+                filter_pattern=filter_pattern,
+                lua_dialect=resolved_dialect,
             )
 
     @classmethod
@@ -274,8 +428,9 @@ class WorkspaceIndex:
         *,
         strict: bool,
         filter_pattern: str,
+        lua_dialect: LuaDialect,
     ) -> WorkspaceIndex:
-        """Index INI/INC constructs and STR entries in a single pass over `ws`."""
+        """Index INI/INC constructs, STR entries, and Lua scripts in a single pass over `ws`."""
         scoped_entries = ws.list_entries(filter_pattern=filter_pattern)
         preprocessor = PreprocessorIndex.from_source(
             ws, strict=strict, filter_pattern=filter_pattern
@@ -283,6 +438,10 @@ class WorkspaceIndex:
         entries_by_key = {entry.key: entry for entry in ws.entries}
 
         constructs: list[ConstructDefinition] = []
+        script_calls: list[ScriptCallSite] = []
+        subobject_references: list[SubObjectReference] = []
+        parse_errors: list[FileIndexError] = list(preprocessor.parse_errors)
+
         for entry_key, doc in preprocessor.documents.items():
             entry = entries_by_key[entry_key]
             doc_is_root = doc.start_level == 0
@@ -310,10 +469,31 @@ class WorkspaceIndex:
                     child_path = (*block_path, _format_block_label(node))
                     for child in reversed(node.items):
                         stack.append((child, child_path))
+                elif isinstance(node, ScriptNode):
+                    body = "\n".join(node.content)
+                    if not body.strip():
+                        continue
+                    enclosing = block_path[0] if block_path else None
+                    script_doc = parse_lua_script(
+                        body,
+                        source_name=entry.path,
+                        strict=False,
+                        allow_ini_comments=True,
+                        dialect=lua_dialect,
+                    )
+                    _extract_script_calls_and_subobjects(
+                        script_doc,
+                        entry,
+                        base_line=node.source_line,
+                        enclosing_construct=enclosing,
+                        block_path=block_path,
+                        is_embedded=True,
+                        calls_out=script_calls,
+                        subobjects_out=subobject_references,
+                    )
 
         str_documents: dict[str, StrDocument] = {}
         str_definitions: list[StrDefinition] = []
-        parse_errors: list[FileIndexError] = list(preprocessor.parse_errors)
 
         for str_entry_meta in ws.list_entries(
             extensions=(".str",), filter_pattern=filter_pattern
@@ -347,6 +527,45 @@ class WorkspaceIndex:
                         )
                     )
 
+        lua_documents: dict[str, LuaDocument] = {}
+        for lua_entry_meta in ws.list_entries(
+            extensions=(".lua",), filter_pattern=filter_pattern
+        ):
+            try:
+                lua_doc = ws.parse_lua(
+                    lua_entry_meta, strict=strict, dialect=lua_dialect
+                )
+            except LuaError as exc:
+                if strict:
+                    raise
+                parse_errors.append(
+                    FileIndexError(entry=lua_entry_meta, message=str(exc))
+                )
+                continue
+
+            lua_documents[lua_entry_meta.key] = lua_doc
+            for diag in lua_doc.diagnostics:
+                if diag.severity == "error":
+                    parse_errors.append(
+                        FileIndexError(
+                            entry=lua_entry_meta,
+                            message=(
+                                f"[{diag.code}] line {diag.line}:{diag.column}: "
+                                f"{diag.message}"
+                            ),
+                        )
+                    )
+            _extract_script_calls_and_subobjects(
+                lua_doc,
+                lua_entry_meta,
+                base_line=0,
+                enclosing_construct=None,
+                block_path=(),
+                is_embedded=False,
+                calls_out=script_calls,
+                subobjects_out=subobject_references,
+            )
+
         return cls(
             entries=list(ws.entries),
             scoped_entries=scoped_entries,
@@ -355,6 +574,10 @@ class WorkspaceIndex:
             constructs=constructs,
             str_definitions=str_definitions,
             parse_errors=parse_errors,
+            lua_documents=lua_documents,
+            script_calls=script_calls,
+            subobject_references=subobject_references,
+            lua_dialect=lua_dialect,
         )
 
     @property
@@ -383,6 +606,11 @@ class WorkspaceIndex:
         return MappingProxyType(self._str_documents)
 
     @property
+    def lua_documents(self) -> Mapping[str, LuaDocument]:
+        """Return a read-only mapping of normalized entry keys to parsed ``LuaDocument`` instances."""
+        return MappingProxyType(self._lua_documents)
+
+    @property
     def constructs(self) -> tuple[ConstructDefinition, ...]:
         """Return all indexed INI/INC block definitions."""
         return self._constructs
@@ -391,6 +619,21 @@ class WorkspaceIndex:
     def str_definitions(self) -> tuple[StrDefinition, ...]:
         """Return all indexed ``.str`` localization definitions."""
         return self._str_definitions
+
+    @property
+    def script_calls(self) -> tuple[ScriptCallSite, ...]:
+        """Return all extracted Lua call sites across standalone ``.lua`` files and ``BeginScript`` blocks."""
+        return self._script_calls
+
+    @property
+    def subobject_references(self) -> tuple[SubObjectReference, ...]:
+        """Return all extracted SAGE W3D sub-object show/hide targets from Lua scripts."""
+        return self._subobject_references
+
+    @property
+    def lua_dialect(self) -> LuaDialect:
+        """Return the resolved Lua dialect profile used when indexing scripts."""
+        return self._lua_dialect
 
     @property
     def parse_errors(self) -> tuple[FileIndexError, ...]:
@@ -549,6 +792,7 @@ def index_workspace(
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
 ) -> WorkspaceIndex:
     """
     Build a reusable ``WorkspaceIndex`` over a disk workspace, archive, or overlay.
@@ -561,14 +805,17 @@ def index_workspace(
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root directory or virtual archive prefix.
     strict : bool, default=False
-        If True, raises ``IniParseError`` / ``StrError`` on the first malformed file.
+        If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` on the first malformed file.
     filter_pattern : str, default="*"
         Optional glob pattern restricting which entries are indexed.
+    lua_dialect : LuaDialect | str, default="4.0"
+        Target Lua version profile used for standalone ``.lua`` files and embedded ``BeginScript`` blocks.
 
     Returns
     -------
     WorkspaceIndex
-        Populated workspace index covering constructs, preprocessor directives, and ``.str`` keys.
+        Populated workspace index covering constructs, preprocessor directives, ``.str`` keys,
+        and Lua script documents/call sites.
 
     Examples
     --------
@@ -579,4 +826,5 @@ def index_workspace(
         virtual_root=virtual_root,
         strict=strict,
         filter_pattern=filter_pattern,
+        lua_dialect=lua_dialect,
     )

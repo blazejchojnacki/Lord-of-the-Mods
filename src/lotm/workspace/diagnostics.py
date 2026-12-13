@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Collection, Mapping
 
 from lotm.ini import (
@@ -18,6 +19,14 @@ from lotm.ini import (
     DefineNode,
     ScriptNode,
     StatementNode,
+)
+from lotm.lua import (
+    DEFAULT_LUA_VERSION,
+    LuaDialectInput,
+    LuaLintOptions,
+    SageApiParamKind,
+    find_sage_api_function,
+    lint_lua,
 )
 
 from .diagnostic_types import (
@@ -32,10 +41,13 @@ from .diagnostic_types import (
     DuplicateDefineDiagnostic,
     DuplicateStrDiagnostic,
     MissingConstructReference,
+    MissingScriptReference,
     OverlayShadowDiagnostic,
     PatchedChildBlock,
     PatchedProperty,
     PropertyOverride,
+    ScriptDiagnostic,
+    ScriptReferenceKind,
     WorkspaceDiagnosticReport,
     _construct_namespace,
     classify_construct_role,
@@ -75,16 +87,39 @@ __all__ = [
     "DuplicateDefineDiagnostic",
     "DuplicateStrDiagnostic",
     "MissingConstructReference",
+    "MissingScriptReference",
     "OverlayShadowDiagnostic",
     "PatchedChildBlock",
     "PatchedProperty",
     "PropertyOverride",
+    "ScriptDiagnostic",
+    "ScriptReferenceKind",
     "WorkspaceDiagnosticReport",
     "analyze_workspace",
     "classify_construct_role",
 ]
 
 _NULL_REFERENCE_SENTINELS: frozenset[str] = frozenset({"none", "null", "default"})
+_AUDIO_CONSTRUCT_CLASSES_LOWER: frozenset[str] = frozenset(
+    {
+        "audioevent",
+        "multisound",
+        "dialogevent",
+        "streamedsound",
+        "ambientstream",
+        "musictrack",
+    }
+)
+_PREV_ASSIGN_RE = re.compile(
+    r"\b(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+    r"(CurDrawablePrevAnimationState|CurDrawablePrevAnimationStateName)\s*\(\s*\)"
+)
+_DIRECT_ANIM_CMP_RE = re.compile(
+    r"(?:(CurDrawablePrevAnimationState|CurDrawablePrevAnimationStateName)\s*\(\s*\)\s*"
+    r"(?:==|~=)\s*(['\"])([^'\"]+)\2"
+    r"|(['\"])([^'\"]+)\4\s*(?:==|~=)\s*"
+    r"(CurDrawablePrevAnimationState|CurDrawablePrevAnimationStateName)\s*\(\s*\))"
+)
 
 
 def _extract_single_identifier(rhs: str) -> str | None:
@@ -147,6 +182,12 @@ def _collect_referenced_construct_tokens(
                         referenced.add(tok.lower())
                 for child in reversed(node.items):
                     stack.append((child, depth + 1))
+
+    if include_scripts:
+        for call in index.script_calls:
+            for _, arg_val in call.string_args:
+                if arg_val:
+                    referenced.add(arg_val.lower())
 
     return referenced
 
@@ -244,6 +285,295 @@ def _collect_missing_construct_references(
     return tuple(missing)
 
 
+def _strip_lua_comments(line: str, *, allow_ini_comments: bool) -> str:
+    """Strip `--`, and optionally `;`/`//`, line comments outside quoted strings."""
+    in_quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == "-" and i + 1 < n and line[i + 1] == "-":
+            return line[:i]
+        if allow_ini_comments and (
+            ch == ";" or (ch == "/" and i + 1 < n and line[i + 1] == "/")
+        ):
+            return line[:i]
+        i += 1
+    return line
+
+
+def _extract_anim_state_comparisons(
+    source: str,
+    *,
+    allow_ini_comments: bool,
+) -> list[tuple[str, str, int, int]]:
+    """Extract `(callee, state_name, line_1based, col_1based)` animation-state comparisons."""
+    results: list[tuple[str, str, int, int]] = []
+    tracked_vars: dict[str, str] = {}
+
+    for line_no, raw_line in enumerate(source.splitlines(), start=1):
+        code = _strip_lua_comments(raw_line, allow_ini_comments=allow_ini_comments)
+        if not code.strip():
+            continue
+
+        for m in _PREV_ASSIGN_RE.finditer(code):
+            tracked_vars[m.group(1)] = m.group(2)
+
+        for m in _DIRECT_ANIM_CMP_RE.finditer(code):
+            if m.group(1) is not None:
+                results.append((m.group(1), m.group(3), line_no, m.start(3) + 1))
+            else:
+                results.append((m.group(6), m.group(5), line_no, m.start(5) + 1))
+
+        if tracked_vars:
+            var_alt = "|".join(re.escape(v) for v in tracked_vars)
+            var_cmp_re = re.compile(
+                rf"(?:\b({var_alt})\b\s*(?:==|~=)\s*(['\"])([^'\"]+)\2"
+                rf"|(['\"])([^'\"]+)\4\s*(?:==|~=)\s*\b({var_alt})\b)"
+            )
+            for m in var_cmp_re.finditer(code):
+                if m.group(1) is not None:
+                    results.append(
+                        (tracked_vars[m.group(1)], m.group(3), line_no, m.start(3) + 1)
+                    )
+                else:
+                    results.append(
+                        (tracked_vars[m.group(6)], m.group(5), line_no, m.start(5) + 1)
+                    )
+
+    return results
+
+
+def _collect_ini_script_targets(
+    index: WorkspaceIndex,
+) -> tuple[set[str], set[str], set[str], set[str]]:
+    """Collect lowercase `(transition_states, anim_states, upgrades, audio_events)` defined in INI/INC."""
+    transition_states: set[str] = set()
+    anim_states: set[str] = set()
+    upgrades: set[str] = set()
+    audio_events: set[str] = set()
+
+    for defn in index.constructs:
+        if not defn.name:
+            continue
+        cls_lower = defn.block_class.lower()
+        name_lower = defn.name.lower()
+        if defn.is_top_level:
+            if cls_lower == "upgrade":
+                upgrades.add(name_lower)
+            elif cls_lower in _AUDIO_CONSTRUCT_CLASSES_LOWER:
+                audio_events.add(name_lower)
+        if cls_lower == "transitionstate":
+            transition_states.add(name_lower)
+            anim_states.add(name_lower)
+        elif cls_lower in ("animationstate", "idleanimationstate"):
+            anim_states.add(name_lower)
+
+    for doc in index.ini_documents.values():
+        stack: list[tuple[AstNode, str]] = [(item, "") for item in reversed(doc.items)]
+        while stack:
+            node, parent_cls_lower = stack.pop()
+            if isinstance(node, StatementNode):
+                prop_key, rhs = _split_statement_key_value(node.text)
+                if prop_key is not None and prop_key.lower() == "statename":
+                    state_tok = rhs.strip().split()[0] if rhs.strip() else ""
+                    if state_tok:
+                        state_lower = state_tok.lower()
+                        anim_states.add(state_lower)
+                        if parent_cls_lower == "transitionstate":
+                            transition_states.add(state_lower)
+            elif isinstance(node, ConstructLevel):
+                cls_lower = _normalize_block_class(node.delimiter).lower()
+                for child in reversed(node.items):
+                    stack.append((child, cls_lower))
+
+    return transition_states, anim_states, upgrades, audio_events
+
+
+def _collect_missing_script_references(
+    index: WorkspaceIndex,
+) -> tuple[MissingScriptReference, ...]:
+    """Cross-check Lua SAGE API calls and animation-state comparisons against INI definitions."""
+    transition_states, anim_states, upgrades, audio_events = (
+        _collect_ini_script_targets(index)
+    )
+    missing: list[MissingScriptReference] = []
+
+    for call in index.script_calls:
+        spec = find_sage_api_function(call.callee)
+        if spec is None:
+            continue
+        if spec.primary_param_kind == SageApiParamKind.TransitionState:
+            expected_kind: ScriptReferenceKind = "TransitionState"
+            defined_set = transition_states
+        elif spec.primary_param_kind == SageApiParamKind.Upgrade:
+            expected_kind = "Upgrade"
+            defined_set = upgrades
+        elif spec.primary_param_kind == SageApiParamKind.AudioEvent:
+            expected_kind = "AudioEvent"
+            defined_set = audio_events
+        else:
+            continue
+
+        arg_val = next(
+            (val for idx, val in call.string_args if idx == spec.primary_param_index),
+            None,
+        )
+        if not arg_val:
+            continue
+        if arg_val.lower() in _NULL_REFERENCE_SENTINELS:
+            continue
+        if arg_val.lower() not in defined_set:
+            missing.append(
+                MissingScriptReference(
+                    expected_kind=expected_kind,
+                    target_name=arg_val,
+                    callee=call.callee,
+                    source_entry=call.source_entry,
+                    line=call.line,
+                    column=call.column,
+                    enclosing_construct=call.enclosing_construct,
+                    block_path=call.block_path,
+                )
+            )
+
+    for entry_key, lua_doc in index.lua_documents.items():
+        entry = index.get_entry(entry_key)
+        assert entry is not None
+        for callee, state_name, rel_line, col in _extract_anim_state_comparisons(
+            lua_doc.source, allow_ini_comments=False
+        ):
+            if state_name.lower() in _NULL_REFERENCE_SENTINELS:
+                continue
+            if state_name.lower() not in anim_states:
+                missing.append(
+                    MissingScriptReference(
+                        expected_kind="AnimationState",
+                        target_name=state_name,
+                        callee=callee,
+                        source_entry=entry,
+                        line=rel_line,
+                        column=col,
+                    )
+                )
+
+    for entry_key, doc in index.ini_documents.items():
+        entry = index.get_entry(entry_key)
+        assert entry is not None
+        stack: list[tuple[AstNode, tuple[str, ...]]] = [
+            (item, ()) for item in reversed(doc.items)
+        ]
+        while stack:
+            node, block_path = stack.pop()
+            if isinstance(node, ScriptNode):
+                body = "\n".join(node.content)
+                enclosing = block_path[0] if block_path else None
+                for (
+                    callee,
+                    state_name,
+                    rel_line,
+                    col,
+                ) in _extract_anim_state_comparisons(body, allow_ini_comments=True):
+                    if state_name.lower() in _NULL_REFERENCE_SENTINELS:
+                        continue
+                    if state_name.lower() not in anim_states:
+                        missing.append(
+                            MissingScriptReference(
+                                expected_kind="AnimationState",
+                                target_name=state_name,
+                                callee=callee,
+                                source_entry=entry,
+                                line=node.source_line + rel_line,
+                                column=col,
+                                enclosing_construct=enclosing,
+                                block_path=block_path,
+                            )
+                        )
+            elif isinstance(node, ConstructLevel):
+                child_path = (*block_path, _format_block_label(node))
+                for child in reversed(node.items):
+                    stack.append((child, child_path))
+
+    return tuple(missing)
+
+
+def _collect_script_diagnostics(
+    index: WorkspaceIndex,
+) -> tuple[ScriptDiagnostic, ...]:
+    """Run dialect-aware Lua linting across standalone `.lua` files and INI `BeginScript` blocks."""
+    results: list[ScriptDiagnostic] = []
+    standalone_opts = LuaLintOptions(
+        allow_ini_comments=False,
+        dialect=index.lua_dialect,
+    )
+    embedded_opts = LuaLintOptions(
+        allow_ini_comments=True,
+        dialect=index.lua_dialect,
+    )
+
+    for entry_key, lua_doc in index.lua_documents.items():
+        entry = index.get_entry(entry_key)
+        assert entry is not None
+        for diag in lint_lua(lua_doc.source, options=standalone_opts):
+            results.append(
+                ScriptDiagnostic(
+                    source_entry=entry,
+                    code=diag.code,
+                    severity=diag.severity,
+                    message=diag.message,
+                    line=diag.line,
+                    column=diag.column,
+                    is_embedded=False,
+                )
+            )
+
+    for entry_key, doc in index.ini_documents.items():
+        entry = index.get_entry(entry_key)
+        assert entry is not None
+        stack: list[tuple[AstNode, tuple[str, ...]]] = [
+            (item, ()) for item in reversed(doc.items)
+        ]
+        while stack:
+            node, block_path = stack.pop()
+            if isinstance(node, ScriptNode):
+                body = "\n".join(node.content)
+                if not body.strip():
+                    continue
+                enclosing = block_path[0] if block_path else None
+                for diag in lint_lua(body, options=embedded_opts):
+                    results.append(
+                        ScriptDiagnostic(
+                            source_entry=entry,
+                            code=diag.code,
+                            severity=diag.severity,
+                            message=diag.message,
+                            line=node.source_line + diag.line,
+                            column=diag.column,
+                            enclosing_construct=enclosing,
+                            block_path=block_path,
+                            is_embedded=True,
+                        )
+                    )
+            elif isinstance(node, ConstructLevel):
+                child_path = (*block_path, _format_block_label(node))
+                for child in reversed(node.items):
+                    stack.append((child, child_path))
+
+    return tuple(results)
+
+
 def analyze_workspace(
     source_or_index: WorkspaceInput | WorkspaceSource | WorkspaceIndex,
     *,
@@ -254,6 +584,7 @@ def analyze_workspace(
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
 ) -> WorkspaceDiagnosticReport:
     """
     Run orphan, missing-reference, patch-aware duplicate, and overlay diagnostics.
@@ -281,6 +612,8 @@ def analyze_workspace(
         Whether to raise ``IniParseError`` on malformed files when building a new index.
     filter_pattern : str, default="*"
         Optional glob pattern restricting indexed files when building a new index.
+    lua_dialect : LuaDialect | str, default="4.0"
+        Target Lua version profile used when building a new index.
 
     Returns
     -------
@@ -297,6 +630,7 @@ def analyze_workspace(
         virtual_root=virtual_root,
         strict=strict,
         filter_pattern=filter_pattern,
+        lua_dialect=lua_dialect,
     )
 
     # Unresolved and orphan .inc files
@@ -374,6 +708,12 @@ def analyze_workspace(
         if entry.override_count > 0
     )
 
+    # Lua script cross-references and dialect/SAGE API diagnostics
+    missing_script_references = (
+        _collect_missing_script_references(index) if include_scripts else ()
+    )
+    script_diagnostics = _collect_script_diagnostics(index) if include_scripts else ()
+
     return WorkspaceDiagnosticReport(
         parse_errors=index.parse_errors,
         unresolved_includes=unresolved_includes,
@@ -386,4 +726,6 @@ def analyze_workspace(
         duplicate_defines=duplicate_defines,
         duplicate_str_definitions=duplicate_str_definitions,
         shadowed_entries=shadowed_entries,
+        missing_script_references=missing_script_references,
+        script_diagnostics=script_diagnostics,
     )
