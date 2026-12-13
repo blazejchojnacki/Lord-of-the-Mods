@@ -31,6 +31,7 @@ from lotm.lua.parser import (
     DEFAULT_LUA_VERSION,
     LuaError,
     LuaIoError,
+    LuaParseError,
     parse_lua,
     resolve_dialect,
 )
@@ -313,7 +314,7 @@ def _handle_inspect(args: argparse.Namespace) -> int:
     report = inspect_lua(
         args.file,
         strict=args.strict,
-        warn_as_error=args.warn_as_error,
+        warn_as_error=False,
         allow_ini_comments=bool(args.allow_ini_comments),
         dialect=args.lua_version,
     )
@@ -340,6 +341,11 @@ def _handle_inspect(args: argparse.Namespace) -> int:
         print(f"Warnings ({len(report.warnings)}):", file=sys.stderr)
         for warn in report.warnings:
             print(f"  - {warn}", file=sys.stderr)
+
+    if args.warn_as_error and report.warnings:
+        raise LuaParseError(
+            f"Inspect failed: {len(report.warnings)} warning(s) in '{report.file_path}'."
+        )
 
     return EXIT_SUCCESS
 

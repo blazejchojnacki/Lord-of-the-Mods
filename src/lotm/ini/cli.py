@@ -59,6 +59,8 @@ def _options_from_args(args: argparse.Namespace) -> IniFormatOptions:
     format_scripts = bool(args.format_scripts)
     lua_options = (
         LuaFormatOptions(
+            normalize_comments=bool(args.normalize_comments),
+            coalesce_blank_lines=bool(args.coalesce_blank_lines),
             allow_ini_comments=True,
             dialect=dialect,
         )
