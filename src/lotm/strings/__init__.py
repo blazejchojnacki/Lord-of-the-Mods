@@ -7,6 +7,8 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 from lotm._core.strings import (
     DEFAULT_END as DEFAULT_END,
 )

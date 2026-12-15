@@ -15,6 +15,7 @@ from collections.abc import Buffer
 from pathlib import Path
 
 from lotm._core import ini as _ini
+from lotm._core import lua as _lua
 from lotm._io import decode_raw_bytes, write_atomic_text
 
 ConstructFile = _ini.ConstructFile
@@ -22,6 +23,7 @@ IniDiagnostic = _ini.IniDiagnostic
 IniError = _ini.IniError
 IniFormatOptions = _ini.IniFormatOptions
 IniParseError = _ini.IniParseError
+LuaFormatOptions = _lua.LuaFormatOptions
 
 
 def _merge_format_options(
@@ -33,8 +35,15 @@ def _merge_format_options(
     normalize_statement_equals: bool = False,
     normalize_comments: bool = False,
     coalesce_blank_lines: bool = False,
+    format_scripts: bool = False,
+    lua_options: LuaFormatOptions | None = None,
 ) -> IniFormatOptions:
     """OR-merge keyword formatting toggles onto an optional `IniFormatOptions` instance."""
+    effective_lua_options = (
+        lua_options
+        if lua_options is not None
+        else (options.lua_options if options is not None else None)
+    )
     return IniFormatOptions(
         indent=options.indent if options is not None else _ini.LEVEL_INDENT,
         enforce_equals=bool(options.enforce_equals if options is not None else False)
@@ -59,6 +68,9 @@ def _merge_format_options(
             options.coalesce_blank_lines if options is not None else False
         )
         or coalesce_blank_lines,
+        format_scripts=bool(options.format_scripts if options is not None else False)
+        or format_scripts,
+        lua_options=effective_lua_options,
     )
 
 
@@ -89,6 +101,8 @@ def format_ini(
     normalize_statement_equals: bool = False,
     normalize_comments: bool = False,
     coalesce_blank_lines: bool = False,
+    format_scripts: bool = False,
+    lua_options: LuaFormatOptions | None = None,
 ) -> str:
     """
     Parse and format a SAGE .ini or .inc file with configurable serialization rules.
@@ -124,6 +138,11 @@ def format_ini(
         If True, normalizes comment prefixes (`//` or `;`) to canonical `; `.
     coalesce_blank_lines : bool, default=False
         If True, collapses runs of multiple consecutive blank lines into a single blank line.
+    format_scripts : bool, default=False
+        If True, formats embedded `BeginScript`/`EndScript` Lua bodies using `lotm.lua`.
+        Malformed scripts fall back verbatim and emit `LuaScriptWarning`.
+    lua_options : LuaFormatOptions | None, default=None
+        Optional explicit Lua formatter configuration used when `format_scripts=True`.
 
     Returns
     -------
@@ -152,6 +171,8 @@ def format_ini(
         normalize_statement_equals=normalize_statement_equals,
         normalize_comments=normalize_comments,
         coalesce_blank_lines=coalesce_blank_lines,
+        format_scripts=format_scripts,
+        lua_options=lua_options,
     )
     formatted = doc.print(effective_opts)
 
@@ -173,6 +194,8 @@ def check_ini_format(
     normalize_statement_equals: bool = False,
     normalize_comments: bool = False,
     coalesce_blank_lines: bool = False,
+    format_scripts: bool = False,
+    lua_options: LuaFormatOptions | None = None,
 ) -> tuple[bool, str]:
     """
     Check whether a SAGE `.ini` or `.inc` file already matches formatted output and return a unified diff.
@@ -199,6 +222,10 @@ def check_ini_format(
         Normalize comment prefixes to `; `.
     coalesce_blank_lines : bool, default=False
         Collapse runs of consecutive blank lines.
+    format_scripts : bool, default=False
+        Format embedded `BeginScript`/`EndScript` Lua bodies when comparing.
+    lua_options : LuaFormatOptions | None, default=None
+        Optional explicit Lua formatter configuration used when `format_scripts=True`.
 
     Returns
     -------
@@ -225,6 +252,8 @@ def check_ini_format(
         normalize_statement_equals=normalize_statement_equals,
         normalize_comments=normalize_comments,
         coalesce_blank_lines=coalesce_blank_lines,
+        format_scripts=format_scripts,
+        lua_options=lua_options,
     )
     original = _load_original_text(file_path, file_content)
     if original == formatted:
@@ -254,6 +283,8 @@ def repair_ini(
     normalize_statement_equals: bool = False,
     normalize_comments: bool = False,
     coalesce_blank_lines: bool = False,
+    format_scripts: bool = False,
+    lua_options: LuaFormatOptions | None = None,
 ) -> tuple[str, list[IniDiagnostic]]:
     """
     Parse a SAGE `.ini` or `.inc` file, apply non-destructive AST repairs, and serialize the result.
@@ -284,6 +315,10 @@ def repair_ini(
         Normalize comment prefixes to `; `.
     coalesce_blank_lines : bool, default=False
         Collapse runs of consecutive blank lines.
+    format_scripts : bool, default=False
+        Format embedded `BeginScript`/`EndScript` Lua bodies when serialising.
+    lua_options : LuaFormatOptions | None, default=None
+        Optional explicit Lua formatter configuration used when `format_scripts=True`.
 
     Returns
     -------
@@ -308,6 +343,8 @@ def repair_ini(
         normalize_statement_equals=normalize_statement_equals,
         normalize_comments=normalize_comments,
         coalesce_blank_lines=coalesce_blank_lines,
+        format_scripts=format_scripts,
+        lua_options=lua_options,
     )
     formatted = doc.print(effective_opts)
 

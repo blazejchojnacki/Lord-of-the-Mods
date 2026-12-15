@@ -88,16 +88,16 @@ python -m pytest --doctest-modules src/lotm
 ```
 
 ### C++ (Catch2 & OpenCppCoverage)
-Run the native C++ unit tests. CTest is recommended for a quick pass/fail summary across `lotm_big_tests`, `lotm_ini_tests`, and `lotm_strings_tests`:
+Run the native C++ unit tests. CTest is recommended for a quick pass/fail summary across `lotm_big_tests`, `lotm_ini_tests`, `lotm_strings_tests`, and `lotm_lua_tests`:
 ```cmd
 ctest --test-dir build --output-on-failure
 ```
-*(Note: To run specific tests or see detailed assertions, execute the binaries directly: `.\build\tests\lotm_big_tests.exe`, `.\build\tests\lotm_ini_tests.exe`, and `.\build\tests\lotm_strings_tests.exe`)*
+*(Note: To run specific tests or see detailed assertions, execute the binaries directly: `.\build\tests\lotm_big_tests.exe`, `.\build\tests\lotm_ini_tests.exe`, `.\build\tests\lotm_strings_tests.exe`, and `.\build\tests\lotm_lua_tests.exe`)*
 
 **C++ Coverage Generation:**
 To generate the line-by-line HTML coverage report (requires `winget install OpenCppCoverage.OpenCppCoverage`). Ensure the project was compiled with `-DCMAKE_BUILD_TYPE=Debug` so that MSVC outputs PDB symbols for OpenCppCoverage.
 
-Run the BIG and INI suites to export intermediate binary coverage states, then merge with the STR suite to generate the final HTML report:
+Run the BIG, INI, and STR suites to export intermediate binary coverage states, then merge with the LUA suite to generate the final HTML report:
 ```cmd
 OpenCppCoverage.exe --sources "%CD%\src" --sources "%CD%\include" --excluded_sources "%CD%\tests" --export_type binary:big_tests.cov -- "%CD%\build\tests\lotm_big_tests.exe"
 ```
@@ -105,7 +105,10 @@ OpenCppCoverage.exe --sources "%CD%\src" --sources "%CD%\include" --excluded_sou
 OpenCppCoverage.exe --sources "%CD%\src" --sources "%CD%\include" --excluded_sources "%CD%\tests" --input_coverage big_tests.cov --export_type binary:ini_tests.cov -- "%CD%\build\tests\lotm_ini_tests.exe"
 ```
 ```cmd
-OpenCppCoverage.exe --sources "%CD%\src" --sources "%CD%\include" --excluded_sources "%CD%\tests" --input_coverage ini_tests.cov --export_type html:coverage_cpp -- "%CD%\build\tests\lotm_strings_tests.exe"
+OpenCppCoverage.exe --sources "%CD%\src" --sources "%CD%\include" --excluded_sources "%CD%\tests" --input_coverage ini_tests.cov --export_type binary:strings_tests.cov -- "%CD%\build\tests\lotm_strings_tests.exe"
+```
+```cmd
+OpenCppCoverage.exe --sources "%CD%\src" --sources "%CD%\include" --excluded_sources "%CD%\tests" --input_coverage strings_tests.cov --export_type html:coverage_cpp -- "%CD%\build\tests\lotm_lua_tests.exe"
 ```
 ```cmd
 start .\coverage_cpp\index.html
@@ -113,7 +116,7 @@ start .\coverage_cpp\index.html
 
 ## 4. Validating Type Stubs & Strict Typing (Mypy)
 
-Type stubs for the native C++ extension (`src/lotm/_core/__init__.pyi`, `big.pyi`, `ini.pyi`, `strings.pyi`) are maintained directly in the repository to provide precise IDE autocomplete and strict typing. Validate the package, stubs, test suite, example scripts, and developer tools with Mypy (matching CI):
+Type stubs for the native C++ extension (`src/lotm/_core/__init__.pyi`, `big.pyi`, `ini.pyi`, `strings.pyi`, `lua.pyi`) are maintained directly in the repository to provide precise IDE autocomplete and strict typing. Validate the package, stubs, test suite, example scripts, and developer tools with Mypy (matching CI):
 
 ```cmd
 python -m mypy src/lotm tests examples tools
@@ -136,6 +139,7 @@ The resulting package is stored inside the `dist/` directory.
 The build system is organized into decoupled CMake targets:
 - `lotm_core`: Static C++ library providing endian-swapping (`endian.hpp`), UTF-8/glob/NTFS path utilities (`path_utils.hpp`), ASCII helpers (`string_utils.hpp`), `text_utils.hpp`, `StableVector<T>`, `SequenceMixin`, `MMapFile`, `TextEncoding`, `CoreError`, and 32-bit SAGE bounds guards (`sage_limits.hpp`).
 - `lotm_big`: Static C++ library implementing `BigArchive`, `BigPacker`, `BigDiff`, `BigOverlay`, atomic writing (`big_writer.cpp`), and transactional `safe_mode` staging (`big_staging.cpp`).
-- `lotm_ini`: Static C++ library implementing the zero-copy SAGE `.ini` and `.inc` lexer, compile-time `.rodata` schema tables, AST parser, diagnostics/repair engine, iterative serializer, and `#include` virtual chroot validator.
+- `lotm_ini`: Static C++ library implementing the zero-copy SAGE `.ini` and `.inc` lexer, compile-time `.rodata` schema tables, AST parser, diagnostics/repair engine, iterative serializer, `#include` virtual chroot validator, and embedded `BeginScript` Lua integration.
 - `lotm_strings`: Static C++ library implementing the zero-copy SAGE `.str` localization parser, AST, wildcard queries, and `StrFormatOptions` serializer.
+- `lotm_lua`: Static C++ library implementing the zero-copy Lua 4.0 and extensible dialect lexer, iterative structural parser, strict compatibility validator, SAGE API linter, deterministic formatter, minifier, and byte-offset refactoring engine.
 - `_core`: The native Python extension module (`.pyd`) exported via `nanobind` under `lotm._core` (`src/bindings/`).

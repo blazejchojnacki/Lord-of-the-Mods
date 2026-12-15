@@ -12,6 +12,8 @@
 #include "ini/exceptions.hpp"
 #include "ini/schema_rules.hpp"
 
+#include <lua/options.hpp>
+
 #include <core/exceptions.hpp>
 #include <core/sage_limits.hpp>
 #include <core/stable_vector.hpp>
@@ -56,9 +58,12 @@ namespace lotm::ini {
         bool normalize_statement_equals{ false };
         bool normalize_comments{ false };
         bool coalesce_blank_lines{ false };
+        bool format_scripts{ false };
+        std::optional<lotm::lua::LuaFormatOptions> lua_options{ std::nullopt };
 
         /**
-         * @brief Returns a preset enabling all INI/INC style normalization rules.
+         * @brief Returns a preset enabling all INI/INC style normalization rules,
+         *        including embedded BeginScript Lua formatting.
          */
         [[nodiscard]] static IniFormatOptions canonical(
             std::string indent_unit = std::string{ LEVEL_INDENT }
@@ -70,7 +75,9 @@ namespace lotm::ini {
                 true,
                 true,
                 true,
-                true
+                true,
+                true,
+                std::nullopt
             };
         }
 
@@ -374,7 +381,9 @@ namespace lotm::ini {
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const IniFormatOptions& options = {}
+            const IniFormatOptions& options = {},
+            std::string_view source_name = "",
+            std::vector<std::string>* warnings_out = nullptr
         ) const;
 
         [[nodiscard]] bool operator==(const ScriptNode& other) const noexcept {
@@ -549,7 +558,9 @@ namespace lotm::ini {
         [[nodiscard]] std::string print(
             int level = 0,
             std::string_view file_type = ".ini",
-            const IniFormatOptions& options = {}
+            const IniFormatOptions& options = {},
+            std::string_view source_name = "",
+            std::vector<std::string>* warnings_out = nullptr
         ) const;
 
         [[nodiscard]] bool operator==(const ConstructLevel& other) const {

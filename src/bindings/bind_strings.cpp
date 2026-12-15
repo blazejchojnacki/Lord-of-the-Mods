@@ -15,7 +15,6 @@
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
-#include "register.hpp"
 #include "py_utils.hpp"
 #include <core/path_utils.hpp>
 #include <strings/exceptions.hpp>
@@ -332,7 +331,5 @@ namespace lotm::python {
             nb::arg("file_path"),
             "Parses a .str file in non-strict mode and returns any structural or fatal diagnostics");
     }
-
-    static BindingRegistrar strings_registrar(&register_strings_bindings);
 
 } // namespace lotm::python

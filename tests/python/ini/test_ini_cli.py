@@ -537,3 +537,124 @@ def test_ini_cli_inspect_clean_empty_and_malformed_files(
     assert rc_strict_err == umbrella_cli.EXIT_ERROR
     _, stderr_strict = capsys.readouterr()
     assert "Command 'ini inspect' failed:" in stderr_strict
+
+
+def test_ini_cli_check_and_fix_embedded_lua_scripts(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify `lotm ini check` and `lotm ini fix` embedded BeginScript validation, --skip-scripts, --lua-version, --format-scripts, --canonical, and --tidy."""
+    bad_script_ini = tmp_path / "bad_script.ini"
+    bad_script_ini.write_text(
+        "Object GondorSoldier\n"
+        "    BeginScript InitTag\n"
+        "        local x = 0xFF\n"
+        "    EndScript\n"
+        "End\n\n",
+        encoding="utf-8",
+    )
+
+    # Default `lotm ini check` validates embedded BeginScript Lua bodies
+    rc_bad = umbrella_cli.main(
+        ["ini", "check", str(bad_script_ini), "--lua-version", "4.0"]
+    )
+    assert rc_bad == umbrella_cli.EXIT_ERROR
+    _, stderr_bad = capsys.readouterr()
+    assert "[lua-compat-hex-literal]" in stderr_bad
+
+    # --skip-scripts skips embedded Lua validation
+    rc_skip = umbrella_cli.main(["ini", "check", str(bad_script_ini), "--skip-scripts"])
+    assert rc_skip == umbrella_cli.EXIT_SUCCESS
+    stdout_skip, stderr_skip = capsys.readouterr()
+    assert "1 clean, 0 with syntax errors." in stdout_skip
+    assert stderr_skip == ""
+
+    # `lotm ini check --format-scripts` and `--canonical` detect unformatted BeginScript bodies
+    messy_script_ini = tmp_path / "messy_script.ini"
+    messy_raw = (
+        "Object   GondorSoldier\n"
+        "    BeginScript InitTag\n"
+        "        if x==1 then y() end\n"
+        "    EndScript\n"
+        "END\n"
+    )
+    messy_script_ini.write_text(messy_raw, encoding="utf-8")
+
+    rc_fmt_script_chk = umbrella_cli.main(
+        [
+            "ini",
+            "check",
+            str(messy_script_ini),
+            "--format-scripts",
+            "--lua-version",
+            "bfme2",
+            "--diff",
+        ]
+    )
+    assert rc_fmt_script_chk == umbrella_cli.EXIT_ERROR
+    _, stderr_fsc = capsys.readouterr()
+    assert "1 would reformat" in stderr_fsc
+    assert "+        if x == 1 then" in stderr_fsc
+
+    rc_canon_chk = umbrella_cli.main(
+        ["ini", "check", str(messy_script_ini), "--canonical"]
+    )
+    assert rc_canon_chk == umbrella_cli.EXIT_ERROR
+    _, stderr_cc = capsys.readouterr()
+    assert "1 would reformat" in stderr_cc
+
+    # `lotm ini fix --format-scripts` forwards comment/blank-line normalization while preserving INI equals and End tokens
+    fmt_target = tmp_path / "fix_fmt_script.ini"
+    fmt_target.write_text(
+        "Object GondorSoldier\n"
+        "    Damage=50\n"
+        "    BeginScript InitTag\n"
+        "        ;tight comment\n"
+        "\n\n\n"
+        "        if x==1 then y() end\n"
+        "    EndScript\n"
+        "END\n",
+        encoding="utf-8",
+    )
+    rc_fix_fs = umbrella_cli.main(
+        [
+            "ini",
+            "fix",
+            str(fmt_target),
+            "--format-scripts",
+            "--normalize-comments",
+            "--coalesce-blank-lines",
+            "--lua-version",
+            "4.0",
+        ]
+    )
+    assert rc_fix_fs == umbrella_cli.EXIT_SUCCESS
+    capsys.readouterr()
+    fmt_out = fmt_target.read_text(encoding="utf-8")
+    assert "    Damage=50\n" in fmt_out
+    assert "        ; tight comment\n" in fmt_out
+    assert "\n\n\n" not in fmt_out
+    assert "        if x == 1 then\n" in fmt_out
+    assert "            y()\n" in fmt_out
+    assert "END\n" in fmt_out
+
+    # `lotm ini fix --tidy --lua-version 4.0` repairs unclosed blocks AND formats embedded Lua canonically
+    tidy_target = tmp_path / "tidy_script.ini"
+    tidy_target.write_text(
+        "Object   GondorSoldier\n"
+        "    BeginScript InitTag\n"
+        "        ;tight comment\n"
+        "        if x==1 then y() end\n"
+        "    EndScript\n",
+        encoding="utf-8",
+    )
+    rc_tidy = umbrella_cli.main(
+        ["ini", "fix", str(tidy_target), "--tidy", "--lua-version", "4.0"]
+    )
+    assert rc_tidy == umbrella_cli.EXIT_SUCCESS
+    capsys.readouterr()
+    tidy_out = tidy_target.read_text(encoding="utf-8")
+    assert "Object GondorSoldier\n" in tidy_out
+    assert "        ; tight comment\n" in tidy_out
+    assert "        if x == 1 then\n" in tidy_out
+    assert tidy_out.endswith("End\n\n")

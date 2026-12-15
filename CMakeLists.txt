@@ -7,7 +7,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-set(_lotm_fallback_version "0.8.0")
+set(_lotm_fallback_version "0.9.0")
 set(_lotm_pyproject "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml")
 
 if(EXISTS "${_lotm_pyproject}")
@@ -67,6 +67,7 @@ find_package(nanobind CONFIG REQUIRED)
 # # Modular targets: each folder handles its own sources and includes
 add_subdirectory(src/core)
 add_subdirectory(src/big)
+add_subdirectory(src/lua)
 add_subdirectory(src/ini)
 add_subdirectory(src/strings)
 add_subdirectory(src/bindings)

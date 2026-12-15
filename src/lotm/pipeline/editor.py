@@ -14,6 +14,7 @@ import fnmatch
 import hashlib
 import logging
 import os
+import warnings
 from collections.abc import Buffer, Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -25,9 +26,22 @@ from lotm._io import encode_text_with_fallback, write_atomic_bytes
 from lotm.big import pack_to_memory
 from lotm.big._paths import _normalize_entry_path, _to_big_path
 from lotm.ini import ConstructFile, IniFormatOptions, parse_ini
+from lotm.lua import (
+    DEFAULT_LUA_VERSION,
+    LuaDialectInput,
+    LuaDocument,
+    LuaFormatOptions,
+    LuaScriptWarning,
+    parse_lua,
+)
 from lotm.strings import StrDocument, StrFormatOptions, parse_str
 
-from .stages import EntryStage, _resolve_str_format_options
+from .stages import (
+    EntryStage,
+    _format_lua_with_warnings,
+    _resolve_lua_format_options,
+    _resolve_str_format_options,
+)
 
 logger = logging.getLogger("lotm.pipeline.editor")
 
@@ -67,8 +81,9 @@ class _OpenedIniEntry:
     format_options_set: bool = False
     encoding_overridden: bool = False
 
-    def render_text(self) -> str:
+    def render_text(self, *, warn: bool = True) -> str:
         """Serialize the INI/INC AST with active format options."""
+        _ = warn
         if self.format_options is None:
             return self.doc.print()
         return self.doc.print(self.format_options)
@@ -88,11 +103,37 @@ class _OpenedStrEntry:
     format_options_set: bool = False
     encoding_overridden: bool = False
 
-    def render_text(self) -> str:
+    def render_text(self, *, warn: bool = True) -> str:
         """Serialize the STR AST with active format options."""
+        _ = warn
         if self.format_options is None:
             return self.doc.print()
         return self.doc.print(self.format_options)
+
+
+@dataclass
+class _OpenedLuaEntry:
+    """Cached `.lua` document state with lightweight BLAKE2b dirty-tracking metadata."""
+
+    canon_name: str
+    doc: LuaDocument
+    format_options: LuaFormatOptions | None
+    encoding: str
+    initial_raw_hash: bytes | None
+    initial_print_hash: bytes | None
+    from_raw_override: bool = False
+    format_options_set: bool = False
+    encoding_overridden: bool = False
+
+    def render_text(self, *, warn: bool = True) -> str:
+        """Serialise the Lua document with active format options."""
+        if self.format_options is None:
+            return self.doc.print()
+        if not warn:
+            return self.doc.print(self.format_options)
+        return _format_lua_with_warnings(
+            self.canon_name, self.doc.source, self.format_options, stacklevel=5
+        )
 
 
 @dataclass
@@ -131,14 +172,17 @@ def _matches_glob(entry_name: str, pattern: str | None) -> bool:
 
 
 def _render_ast_bytes(
-    state: _OpenedIniEntry | _OpenedStrEntry,
+    state: _OpenedIniEntry | _OpenedStrEntry | _OpenedLuaEntry,
     *,
     warn: bool = True,
 ) -> bytes:
     """Serialize an opened AST entry using its active format options and encoding."""
-    rendered = state.render_text()
     if not warn:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", LuaScriptWarning)
+            rendered = state.render_text(warn=False)
         return _encode_quiet(rendered, state.encoding)
+    rendered = state.render_text(warn=True)
     payload, _ = encode_text_with_fallback(
         rendered,
         state.encoding,
@@ -150,12 +194,13 @@ def _render_ast_bytes(
 
 class ArchiveEditor:
     """
-    Zero-copy archive session bridging `lotm.big` payloads with `lotm.ini` and `lotm.strings` ASTs.
+    Zero-copy archive session bridging `lotm.big` payloads with `lotm.ini`, `lotm.strings`,
+    and `lotm.lua` documents.
 
     Supports opening from a `.big` file path (managed automatically via context
     manager or `close()`) or borrowing an existing open `BigArchive` or `BigOverlay`.
-    Opening an entry via `open_ini()` or `open_str()` caches the AST without marking it
-    modified until it is mutated, explicitly formatted, or re-encoded.
+    Opening an entry via `open_ini()`, `open_str()`, or `open_lua()` caches the document
+    without marking it modified until it is mutated, explicitly formatted, or re-encoded.
 
     Parameters
     ----------
@@ -176,6 +221,7 @@ class ArchiveEditor:
         self._base_entries_by_key: dict[str, tuple[str, int]] = {}
         self._ini_asts: dict[str, _OpenedIniEntry] = {}
         self._str_asts: dict[str, _OpenedStrEntry] = {}
+        self._lua_asts: dict[str, _OpenedLuaEntry] = {}
         self._raw_overrides: dict[str, tuple[str, bytes]] = {}
         self._removed_keys: set[str] = set()
 
@@ -239,7 +285,7 @@ class ArchiveEditor:
     def _is_ast_dirty(
         self,
         key: str,
-        state: _OpenedIniEntry | _OpenedStrEntry,
+        state: _OpenedIniEntry | _OpenedStrEntry | _OpenedLuaEntry,
     ) -> bool:
         """Return True if an opened AST entry diverges from its source archive payload."""
         if state.from_raw_override or key not in self._base_entries_by_key:
@@ -259,9 +305,12 @@ class ArchiveEditor:
         for key, ini_state in self._ini_asts.items():
             if self._is_ast_dirty(key, ini_state):
                 return True
+        for key, str_state in self._str_asts.items():
+            if self._is_ast_dirty(key, str_state):
+                return True
         return any(
-            self._is_ast_dirty(key, str_state)
-            for key, str_state in self._str_asts.items()
+            self._is_ast_dirty(key, lua_state)
+            for key, lua_state in self._lua_asts.items()
         )
 
     @property
@@ -275,6 +324,9 @@ class ArchiveEditor:
         for key, str_state in self._str_asts.items():
             if self._is_ast_dirty(key, str_state):
                 staged.add(str_state.canon_name)
+        for key, lua_state in self._lua_asts.items():
+            if self._is_ast_dirty(key, lua_state):
+                staged.add(lua_state.canon_name)
         for canon_name, _ in self._raw_overrides.values():
             staged.add(canon_name)
         for key in self._removed_keys:
@@ -292,6 +344,8 @@ class ArchiveEditor:
             return self._is_ast_dirty(key, self._ini_asts[key])
         if key in self._str_asts:
             return self._is_ast_dirty(key, self._str_asts[key])
+        if key in self._lua_asts:
+            return self._is_ast_dirty(key, self._lua_asts[key])
         return False
 
     def discard(self, entry_name: str) -> bool:
@@ -309,11 +363,13 @@ class ArchiveEditor:
         existed = (
             key in self._ini_asts
             or key in self._str_asts
+            or key in self._lua_asts
             or key in self._raw_overrides
             or key in self._removed_keys
         )
         self._ini_asts.pop(key, None)
         self._str_asts.pop(key, None)
+        self._lua_asts.pop(key, None)
         self._raw_overrides.pop(key, None)
         self._removed_keys.discard(key)
         return existed
@@ -323,24 +379,25 @@ class ArchiveEditor:
         self._ensure_open()
         self._ini_asts.clear()
         self._str_asts.clear()
+        self._lua_asts.clear()
         self._raw_overrides.clear()
         self._removed_keys.clear()
 
     def set_format_options(
         self,
         entry_name: str,
-        options: IniFormatOptions | StrFormatOptions | None,
+        options: IniFormatOptions | StrFormatOptions | LuaFormatOptions | None,
     ) -> None:
         """
-        Attach or clear serialization options for a `.ini`, `.inc`, or `.str` entry.
+        Attach or clear serialization options for a `.ini`, `.inc`, `.str`, or `.lua` entry.
 
         Parameters
         ----------
         entry_name : str
-            Virtual path to the configuration or localization entry.
-        options : IniFormatOptions | StrFormatOptions | None
-            `IniFormatOptions` for `.ini`/`.inc`, `StrFormatOptions` for `.str`, or `None`
-            to clear explicit formatting options.
+            Virtual path to the configuration, localization, or script entry.
+        options : IniFormatOptions | StrFormatOptions | LuaFormatOptions | None
+            `IniFormatOptions` for `.ini`/`.inc`, `StrFormatOptions` for `.str`,
+            `LuaFormatOptions` for `.lua`, or `None` to clear explicit formatting options.
         """
         self._ensure_open()
         key = _normalize_entry_path(entry_name)
@@ -352,6 +409,15 @@ class ArchiveEditor:
             str_state = self._str_asts[key]
             str_state.format_options = options
             str_state.format_options_set = options is not None
+            return
+        if key.endswith(".lua"):
+            if options is not None and not isinstance(options, LuaFormatOptions):
+                raise TypeError("Expected LuaFormatOptions or None for .lua entries.")
+            if key not in self._lua_asts:
+                self.open_lua(entry_name)
+            lua_state = self._lua_asts[key]
+            lua_state.format_options = options
+            lua_state.format_options_set = options is not None
             return
         if key.endswith((".ini", ".inc")):
             if options is not None and not isinstance(options, IniFormatOptions):
@@ -365,17 +431,17 @@ class ArchiveEditor:
             ini_state.format_options_set = options is not None
             return
         raise ValueError(
-            f"Format options are only supported for .ini, .inc, and .str entries: {entry_name}"
+            f"Format options are only supported for .ini, .inc, .str, and .lua entries: {entry_name}"
         )
 
     def set_encoding(self, entry_name: str, encoding: str) -> None:
         """
-        Override the output character encoding for a `.ini`, `.inc`, or `.str` entry.
+        Override the output character encoding for a `.ini`, `.inc`, `.str`, or `.lua` entry.
 
         Parameters
         ----------
         entry_name : str
-            Virtual path to the configuration or localization entry.
+            Virtual path to the configuration, localization, or script entry.
         encoding : str
             Python codec name (e.g. ``"utf-8"``, ``"utf-8-sig"``, ``"cp1252"``,
             ``"utf-16-le"``).
@@ -390,6 +456,13 @@ class ArchiveEditor:
             str_state.encoding = canonical
             str_state.encoding_overridden = canonical != str_state.doc.source_encoding
             return
+        if key.endswith(".lua"):
+            if key not in self._lua_asts:
+                self.open_lua(entry_name)
+            lua_state = self._lua_asts[key]
+            lua_state.encoding = canonical
+            lua_state.encoding_overridden = canonical != lua_state.doc.source_encoding
+            return
         if key.endswith((".ini", ".inc")):
             if key not in self._ini_asts:
                 self.open_ini(entry_name)
@@ -398,15 +471,16 @@ class ArchiveEditor:
             ini_state.encoding_overridden = canonical != ini_state.doc.source_encoding
             return
         raise ValueError(
-            f"Encoding overrides are only supported for .ini, .inc, and .str entries: {entry_name}"
+            f"Encoding overrides are only supported for .ini, .inc, .str, and .lua entries: {entry_name}"
         )
 
     def preview_entry_bytes(self, entry_name: str) -> bytes:
         """
         Render the effective bytes that will be written for `entry_name`.
 
-        Uses active format options and encoding when the entry has pending edits,
-        emitting a `UserWarning` if characters fall back to UTF-8.
+        Uses active format options and encoding when the entry has pending edits or
+        explicit format options, emitting `UserWarning` on UTF-8 encoding fallback and
+        `LuaScriptWarning` on malformed Lua formatting fallback.
         """
         self._ensure_open()
         key = _normalize_entry_path(entry_name)
@@ -414,16 +488,12 @@ class ArchiveEditor:
             raise _big.BigArchiveError(
                 f"Entry '{entry_name}' has been marked for removal."
             )
-        if key in self._ini_asts:
-            ini_state = self._ini_asts[key]
-            if self._is_ast_dirty(key, ini_state):
-                return _render_ast_bytes(ini_state, warn=True)
-            return self._read_source_bytes(entry_name)[1]
-        if key in self._str_asts:
-            str_state = self._str_asts[key]
-            if self._is_ast_dirty(key, str_state):
-                return _render_ast_bytes(str_state, warn=True)
-            return self._read_source_bytes(entry_name)[1]
+        for ast_cache in (self._ini_asts, self._str_asts, self._lua_asts):
+            if key in ast_cache:
+                state = ast_cache[key]
+                if state.format_options_set or self._is_ast_dirty(key, state):
+                    return _render_ast_bytes(state, warn=True)
+                return self._read_source_bytes(entry_name)[1]
         if key in self._raw_overrides:
             return self._raw_overrides[key][1]
         return self._read_source_bytes(entry_name)[1]
@@ -438,6 +508,7 @@ class ArchiveEditor:
         staged_names: list[tuple[str, str]] = [
             *((k, v.canon_name) for k, v in self._ini_asts.items()),
             *((k, v.canon_name) for k, v in self._str_asts.items()),
+            *((k, v.canon_name) for k, v in self._lua_asts.items()),
             *((k, v[0]) for k, v in self._raw_overrides.items()),
         ]
         for key, canon_name in staged_names:
@@ -454,6 +525,10 @@ class ArchiveEditor:
             str_state = self._str_asts[key]
             if self._is_ast_dirty(key, str_state):
                 return str_state.canon_name, _render_ast_bytes(str_state, warn=True)
+        if key in self._lua_asts:
+            lua_state = self._lua_asts[key]
+            if self._is_ast_dirty(key, lua_state):
+                return lua_state.canon_name, _render_ast_bytes(lua_state, warn=True)
         if key in self._raw_overrides:
             return self._raw_overrides[key]
         return self._read_source_bytes(entry_name)
@@ -472,8 +547,9 @@ class ArchiveEditor:
             return self._ini_asts[key].doc
 
         if key in self._raw_overrides:
-            canon_name, raw_buf = self._raw_overrides.pop(key)
+            canon_name, raw_buf = self._raw_overrides[key]
             doc = parse_ini(canon_name, strict=strict, file_content=raw_buf)
+            self._raw_overrides.pop(key, None)
             state = _OpenedIniEntry(
                 canon_name=canon_name,
                 doc=doc,
@@ -514,8 +590,9 @@ class ArchiveEditor:
             return self._str_asts[key].doc
 
         if key in self._raw_overrides:
-            canon_name, raw_buf = self._raw_overrides.pop(key)
+            canon_name, raw_buf = self._raw_overrides[key]
             doc = parse_str(canon_name, strict=strict, file_content=raw_buf)
+            self._raw_overrides.pop(key, None)
             state = _OpenedStrEntry(
                 canon_name=canon_name,
                 doc=doc,
@@ -539,6 +616,71 @@ class ArchiveEditor:
             )
 
         self._str_asts[key] = state
+        self._removed_keys.discard(key)
+        return doc
+
+    def open_lua(
+        self,
+        entry_name: str,
+        *,
+        strict: bool = False,
+        allow_ini_comments: bool = False,
+        dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
+    ) -> LuaDocument:
+        """
+        Parse a `.lua` archive entry zero-copy into a cached `LuaDocument`.
+
+        Subsequent calls for the same case-insensitive entry path return the same
+        mutable `LuaDocument` instance until committed or discarded. Opening an entry
+        does not mark it modified until mutated, formatted, or re-encoded.
+        """
+        self._ensure_open()
+        key = _normalize_entry_path(entry_name)
+        if key in self._lua_asts:
+            cached = self._lua_asts[key]
+            if strict and cached.doc.has_errors:
+                cached.doc.reparse(strict=True)
+            return cached.doc
+
+        if key in self._raw_overrides:
+            canon_name, raw_buf = self._raw_overrides[key]
+            doc = parse_lua(
+                canon_name,
+                strict=strict,
+                file_content=raw_buf,
+                allow_ini_comments=allow_ini_comments,
+                dialect=dialect,
+            )
+            self._raw_overrides.pop(key, None)
+            state = _OpenedLuaEntry(
+                canon_name=canon_name,
+                doc=doc,
+                format_options=None,
+                encoding=doc.source_encoding,
+                initial_raw_hash=None,
+                initial_print_hash=None,
+                from_raw_override=True,
+            )
+        else:
+            canon_name, raw_buf = self._read_source_bytes(entry_name)
+            doc = parse_lua(
+                canon_name,
+                strict=strict,
+                file_content=raw_buf,
+                allow_ini_comments=allow_ini_comments,
+                dialect=dialect,
+            )
+            state = _OpenedLuaEntry(
+                canon_name=canon_name,
+                doc=doc,
+                format_options=None,
+                encoding=doc.source_encoding,
+                initial_raw_hash=_digest_bytes(raw_buf),
+                initial_print_hash=_digest_bytes(doc.print().encode("utf-8")),
+                from_raw_override=False,
+            )
+
+        self._lua_asts[key] = state
         self._removed_keys.discard(key)
         return doc
 
@@ -576,6 +718,30 @@ class ArchiveEditor:
             state.format_options_set = True
         return doc
 
+    def edit_lua(
+        self,
+        entry_name: str,
+        mutator: Callable[[LuaDocument], None],
+        *,
+        strict: bool = False,
+        format_options: LuaFormatOptions | None = None,
+        allow_ini_comments: bool = False,
+        dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
+    ) -> LuaDocument:
+        """Open a `.lua` entry document, run `mutator(doc)` in-place, and record format options."""
+        doc = self.open_lua(
+            entry_name,
+            strict=strict,
+            allow_ini_comments=allow_ini_comments,
+            dialect=dialect,
+        )
+        mutator(doc)
+        if format_options is not None:
+            state = self._lua_asts[_normalize_entry_path(entry_name)]
+            state.format_options = format_options
+            state.format_options_set = True
+        return doc
+
     def format_entries(
         self,
         filter_pattern: str = "*",
@@ -583,11 +749,13 @@ class ArchiveEditor:
         strict: bool = False,
         options: IniFormatOptions | None = None,
         str_options: StrFormatOptions | None = None,
+        lua_options: LuaFormatOptions | None = None,
     ) -> list[str]:
-        """Load and apply formatting options to all matching `.ini`, `.inc`, and `.str` entries."""
+        """Load and apply formatting options to all matching `.ini`, `.inc`, `.str`, and `.lua` entries."""
         self._ensure_open()
         ini_opts = options if options is not None else IniFormatOptions()
         effective_str_opts = _resolve_str_format_options(options, str_options)
+        effective_lua_opts = _resolve_lua_format_options(options, lua_options)
         formatted_names: list[str] = []
 
         for key, entry_name in self._iter_active_entries():
@@ -600,6 +768,17 @@ class ArchiveEditor:
                 str_state.format_options = effective_str_opts
                 str_state.format_options_set = True
                 formatted_names.append(str_state.canon_name)
+            elif key.endswith(".lua"):
+                self.open_lua(
+                    entry_name,
+                    strict=strict,
+                    allow_ini_comments=effective_lua_opts.allow_ini_comments,
+                    dialect=effective_lua_opts.dialect,
+                )
+                lua_state = self._lua_asts[key]
+                lua_state.format_options = effective_lua_opts
+                lua_state.format_options_set = True
+                formatted_names.append(lua_state.canon_name)
             elif key.endswith((".ini", ".inc")):
                 self.open_ini(entry_name, strict=strict)
                 ini_state = self._ini_asts[key]
@@ -624,7 +803,8 @@ class ArchiveEditor:
 
             canon_name, raw_buf = self._read_current_bytes(key, entry_name)
             transformed = stage.apply(canon_name, raw_buf, strict=strict)
-            self.put_bytes(canon_name, transformed)
+            if transformed != raw_buf:
+                self.put_bytes(canon_name, transformed)
             applied.append(canon_name)
 
         return applied
@@ -638,6 +818,7 @@ class ArchiveEditor:
         key = _normalize_entry_path(canon_name)
         self._ini_asts.pop(key, None)
         self._str_asts.pop(key, None)
+        self._lua_asts.pop(key, None)
         self._removed_keys.discard(key)
         self._raw_overrides[key] = (canon_name, bytes(data))
 
@@ -649,14 +830,44 @@ class ArchiveEditor:
             key in self._base_entries_by_key
             or key in self._ini_asts
             or key in self._str_asts
+            or key in self._lua_asts
             or key in self._raw_overrides
         ) and key not in self._removed_keys
         self._ini_asts.pop(key, None)
         self._str_asts.pop(key, None)
+        self._lua_asts.pop(key, None)
         self._raw_overrides.pop(key, None)
         if key in self._base_entries_by_key:
             self._removed_keys.add(key)
         return existed
+
+    def _collect_ast_entry(
+        self,
+        key: str,
+        state: _OpenedIniEntry | _OpenedStrEntry | _OpenedLuaEntry,
+        staged_by_key: dict[str, tuple[str, bytes]],
+        modified: list[str],
+        added: list[str],
+    ) -> None:
+        """Render and record a dirty AST entry while emitting format warnings on explicit options."""
+        if state.format_options_set:
+            payload = _render_ast_bytes(state, warn=True)
+            is_dirty = (
+                state.from_raw_override
+                or key not in self._base_entries_by_key
+                or _digest_bytes(payload) != state.initial_raw_hash
+            )
+            if not is_dirty:
+                return
+        else:
+            if not self._is_ast_dirty(key, state):
+                return
+            payload = _render_ast_bytes(state, warn=True)
+        staged_by_key[key] = (state.canon_name, payload)
+        if key in self._base_entries_by_key:
+            modified.append(state.canon_name)
+        else:
+            added.append(state.canon_name)
 
     def _collect_staged_payloads(
         self,
@@ -668,24 +879,13 @@ class ArchiveEditor:
         added: list[str] = []
 
         for key, ini_state in self._ini_asts.items():
-            if not self._is_ast_dirty(key, ini_state):
-                continue
-            payload = _render_ast_bytes(ini_state, warn=True)
-            staged_by_key[key] = (ini_state.canon_name, payload)
-            if key in self._base_entries_by_key:
-                modified.append(ini_state.canon_name)
-            else:
-                added.append(ini_state.canon_name)
+            self._collect_ast_entry(key, ini_state, staged_by_key, modified, added)
 
         for key, str_state in self._str_asts.items():
-            if not self._is_ast_dirty(key, str_state):
-                continue
-            payload = _render_ast_bytes(str_state, warn=True)
-            staged_by_key[key] = (str_state.canon_name, payload)
-            if key in self._base_entries_by_key:
-                modified.append(str_state.canon_name)
-            else:
-                added.append(str_state.canon_name)
+            self._collect_ast_entry(key, str_state, staged_by_key, modified, added)
+
+        for key, lua_state in self._lua_asts.items():
+            self._collect_ast_entry(key, lua_state, staged_by_key, modified, added)
 
         for key, (canon_name, buf) in self._raw_overrides.items():
             staged_by_key[key] = (canon_name, buf)
@@ -866,6 +1066,7 @@ def transform_archive(
     filter_pattern: str | None = None,
     format_options: IniFormatOptions | None = None,
     str_format_options: StrFormatOptions | None = None,
+    lua_format_options: LuaFormatOptions | None = None,
     strict: bool = False,
     patch_only: bool = False,
     progress_callback: Callable[[_big.ProgressReport], bool | None] | None = None,
@@ -888,11 +1089,13 @@ def transform_archive(
         Optional glob pattern for batch formatting or `EntryStage` application.
     format_options : IniFormatOptions | None, default=None
         Optional `IniFormatOptions` applied during INI/INC AST serialization (and projected
-        onto `.str` entries when `str_format_options` is `None`).
+        onto `.str` and `.lua` entries when dedicated options are `None`).
     str_format_options : StrFormatOptions | None, default=None
         Optional `StrFormatOptions` applied during `.str` AST serialization.
+    lua_format_options : LuaFormatOptions | None, default=None
+        Optional `LuaFormatOptions` applied during `.lua` document serialisation.
     strict : bool, default=False
-        Whether to enforce strict structural parsing on `.ini`/`.inc`/`.str` entries.
+        Whether to enforce strict structural parsing on `.ini`/`.inc`/`.str`/`.lua` entries.
     patch_only : bool, default=False
         If True, serializes only modified and added entries into a delta patch `.big`.
     progress_callback : Callable[[ProgressReport], bool | None] | None, default=None
@@ -921,15 +1124,19 @@ def transform_archive(
                 strict=strict,
                 options=format_options,
                 str_options=str_format_options,
+                lua_options=lua_format_options,
             )
         elif (
-            format_options is not None or str_format_options is not None
+            format_options is not None
+            or str_format_options is not None
+            or lua_format_options is not None
         ) and not transforms:
             editor.format_entries(
                 "*",
                 strict=strict,
                 options=format_options,
                 str_options=str_format_options,
+                lua_options=lua_format_options,
             )
 
         if output_file is not None:

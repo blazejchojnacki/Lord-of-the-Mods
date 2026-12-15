@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lotm import ini
+from lotm import ini, lua
 from lotm.ini.diagnostics import _discover_scan_targets
 
 
@@ -255,3 +255,47 @@ def test_discover_scan_targets_recursive_and_non_recursive(tmp_path: Path) -> No
 
     recursive = _discover_scan_targets(root, recursive=True)
     assert recursive == sorted([top_ini, top_inc, nested_ini, nested_inc])
+
+
+def test_validate_ini_and_construct_file_validate_embedded_lua_scripts() -> None:
+    """Verify validate_scripts=True default, validate_scripts=False opt-out, and lua_dialect in ConstructFile.validate and validate_ini."""
+    ini_with_bad_lua = (
+        "Object GondorHero\n"
+        "    BeginScript InitTag\n"
+        "        ; SAGE INI comment is allowed in BeginScript\n"
+        "        local function helper()\n"
+        "            return 0xFF\n"
+        "        end\n"
+        "    EndScript\n"
+        "End\n"
+    )
+    doc = ini.parse_ini("hero.ini", strict=True, file_content=ini_with_bad_lua)
+
+    # Default validate_scripts=True reports lua-* compatibility errors with file-relative line numbers
+    default_diags = doc.validate()
+    assert default_diags == ini.validate_ini("hero.ini", file_content=ini_with_bad_lua)
+    lua_codes = [d.code for d in default_diags]
+    assert "lua-compat-local-function" in lua_codes
+    assert "lua-compat-hex-literal" in lua_codes
+    assert all(d.severity == "error" for d in default_diags)
+    assert all(d.line >= 4 for d in default_diags)
+
+    # Custom lua_dialect accepts enum or alias string and rejects unsupported dialects
+    alias_diags = ini.validate_ini(
+        "hero.ini", file_content=ini_with_bad_lua, lua_dialect="bfme2"
+    )
+    assert alias_diags == doc.validate(lua_dialect=lua.LuaDialect.Lua40)
+
+    with pytest.raises(lua.LuaParseError, match="Unsupported Lua version/dialect"):
+        ini.validate_ini("hero.ini", file_content=ini_with_bad_lua, lua_dialect="5.3")
+    with pytest.raises(lua.LuaParseError, match="Unsupported Lua version/dialect"):
+        doc.validate(lua_dialect="5.3")
+
+    # validate_scripts=False skips embedded BeginScript Lua validation
+    assert doc.validate(validate_scripts=False) == []
+    assert (
+        ini.validate_ini(
+            "hero.ini", file_content=ini_with_bad_lua, validate_scripts=False
+        )
+        == []
+    )

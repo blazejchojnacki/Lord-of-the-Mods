@@ -220,6 +220,44 @@ namespace lotm::ini {
             return matched_result;
         }
 
+        void dedent_script_content(std::vector<std::string>& lines) {
+            std::optional<std::string_view> common_prefix;
+            for (const std::string& line : lines) {
+                if (line.empty()) {
+                    continue;
+                }
+                std::size_t ws = 0;
+                while (ws < line.size() && (line[ws] == ' ' || line[ws] == '\t')) {
+                    ++ws;
+                }
+                const std::string_view leading = std::string_view{ line }.substr(0, ws);
+                if (!common_prefix.has_value()) {
+                    common_prefix = leading;
+                }
+                else {
+                    const std::size_t max_len = (std::min)(common_prefix->size(), leading.size());
+                    std::size_t matched = 0;
+                    while (matched < max_len && (*common_prefix)[matched] == leading[matched]) {
+                        ++matched;
+                    }
+                    common_prefix = common_prefix->substr(0, matched);
+                }
+                if (common_prefix->empty()) {
+                    break;
+                }
+            }
+
+            if (!common_prefix.has_value() || common_prefix->empty()) {
+                return;
+            }
+            const std::size_t strip_len = common_prefix->size();
+            for (std::string& line : lines) {
+                if (!line.empty() && line.size() >= strip_len) {
+                    line.erase(0, strip_len);
+                }
+            }
+        }
+
     } // namespace
 
     std::pair<std::optional<DelimiterGroup>, int> recognize_structure(
@@ -377,6 +415,13 @@ namespace lotm::ini {
 
         flush_pending_comment(pending_comment);
 
+        // Finalize relative indentation for any unclosed ScriptNode remaining on the stack at EOF
+        for (const ContextFrame& frame : context_stack_) {
+            if (auto* script_ptr = std::get_if<ScriptNode*>(&frame.node)) {
+                dedent_script_content((*script_ptr)->content);
+            }
+        }
+
         if (current_level != start_level) {
             std::string err_msg = "Unexpected EOF in " + name + ": unclosed block(s) remain (current_level " +
                 std::to_string(current_level) + " != start_level " + std::to_string(start_level) + ").";
@@ -435,6 +480,7 @@ namespace lotm::ini {
         if (auto* script_ptr = std::get_if<ScriptNode*>(&context_stack_.back().node)) {
             ScriptNode* active_script = *script_ptr;
             if (!lexed.words.empty() && detail::iequals_ascii(lexed.words[0], "endscript")) {
+                dedent_script_content(active_script->content);
                 active_script->end_token = detail::join_views(lexed.words);
                 active_script->end_comment = lexed.comment;
                 active_script->source_end_line = line_num;
@@ -442,7 +488,7 @@ namespace lotm::ini {
                 --current_level;
             }
             else {
-                active_script->content.emplace_back(detail::trim_view(raw_line));
+                active_script->content.emplace_back(lotm::core::rstrip_view(raw_line));
             }
             return;
         }

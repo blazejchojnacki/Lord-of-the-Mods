@@ -37,6 +37,12 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
+      - name: Verify Tag Matches pyproject.toml Version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          python -c "import os, tomllib; from pathlib import Path; tag = os.environ['GITHUB_REF_NAME']; ver = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']; expected = f'v{ver}'; assert tag == expected, f'Tag {tag!r} does not match pyproject.toml version {expected!r}'"
+
       - name: Install Build Dependencies
         run: |
           python -m pip install --upgrade pip
@@ -46,7 +52,42 @@ jobs:
         run: python -m build --sdist --wheel
 
       - name: Validate Package Metadata
-        run: twine check dist/*
+        run: twine check --strict dist/*
+
+      - name: Test Built Wheel in Isolated Environment
+        shell: pwsh
+        run: |
+          $wheel = (Get-Item dist/*.whl).FullName
+          $isolatedRoot = Join-Path $env:RUNNER_TEMP "wheel-verify"
+          $venvDir = Join-Path $isolatedRoot "venv"
+          $workDir = Join-Path $isolatedRoot "work"
+
+          if (Test-Path $isolatedRoot) {
+            Remove-Item -Recurse -Force $isolatedRoot
+          }
+          New-Item -ItemType Directory -Path $workDir | Out-Null
+
+          python -m venv $venvDir
+          $venvPython = Join-Path $venvDir "Scripts\python.exe"
+          $venvLotm = Join-Path $venvDir "Scripts\lotm.exe"
+          $venvLotmBig = Join-Path $venvDir "Scripts\lotm-big.exe"
+
+          & $venvPython -m pip install --upgrade pip
+          & $venvPython -m pip install $wheel
+
+          Push-Location $workDir
+          try {
+            & $venvLotm --version
+            & $venvLotm --help | Out-Null
+            & $venvLotm lua --help | Out-Null
+            & $venvLotmBig --help | Out-Null
+            & $venvPython -m lotm --help | Out-Null
+            & $venvPython -c "import lotm, lotm.big, lotm.ini, lotm.lua, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+          }
+          finally {
+            Pop-Location
+            Remove-Item -Recurse -Force $isolatedRoot -ErrorAction SilentlyContinue
+          }
 
       - name: Upload Distribution Artifacts
         uses: actions/upload-artifact@v4
@@ -57,6 +98,7 @@ jobs:
 
   publish-release:
     name: Publish to PyPI and Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build-distributions
     runs-on: ubuntu-latest
     environment:

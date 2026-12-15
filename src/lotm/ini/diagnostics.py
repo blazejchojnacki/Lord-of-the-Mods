@@ -16,8 +16,12 @@ from pathlib import Path
 from typing import Literal, TypeAlias
 
 from lotm._core import ini as _ini
+from lotm._core import lua as _lua
 
 from .parser import SUPPORTED_EXTENSIONS, AstNode, parse_ini
+
+DEFAULT_LUA_VERSION = _lua.DEFAULT_LUA_VERSION
+LuaDialectInput: TypeAlias = _lua.LuaDialect | str
 
 ConstructFile = _ini.ConstructFile
 ConstructLevel = _ini.ConstructLevel
@@ -266,6 +270,8 @@ def validate_ini(
     file_path: str | os.PathLike[str],
     *,
     file_content: str | Buffer | None = None,
+    validate_scripts: bool = True,
+    lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
 ) -> list[IniDiagnostic]:
     """
     Parse a SAGE `.ini` or `.inc` file in non-strict mode and run iterative AST validation.
@@ -276,6 +282,12 @@ def validate_ini(
         Source configuration file path.
     file_content : str | Buffer | None, default=None
         Optional in-memory string or binary buffer protocol object.
+    validate_scripts : bool, default=True
+        If True (the default), validates embedded `BeginScript`/`EndScript` Lua bodies
+        under `lua_dialect` and emits `lua-*` diagnostics alongside INI diagnostics.
+        Pass `False` to skip script validation.
+    lua_dialect : LuaDialect | str, default="4.0"
+        Target Lua version profile used when `validate_scripts=True`.
 
     Returns
     -------
@@ -290,6 +302,8 @@ def validate_ini(
         If file size, nesting depth, or 32-bit SAGE buffer limits are exceeded.
     IniParseError
         If the file extension is unsupported.
+    LuaParseError
+        If `lua_dialect` is not a recognised Lua dialect version.
 
     Examples
     --------
@@ -298,4 +312,4 @@ def validate_ini(
     ['unclosed-block']
     """
     doc = parse_ini(file_path, strict=False, file_content=file_content)
-    return doc.validate()
+    return doc.validate(validate_scripts=validate_scripts, lua_dialect=lua_dialect)

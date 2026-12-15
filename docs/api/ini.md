@@ -1,7 +1,7 @@
 # Lord-of-the-Mods
 # `lotm.ini` — SAGE Configuration API
 
-[← Back to Python API Reference](../python-api.md) | [INI Parser & AST Architecture](../ini-parser.md) | [`lotm.strings`](strings.md)
+[← Back to Python API Reference](../python-api.md) | [INI Parser & AST Architecture](../ini-parser.md) | [`lotm.lua`](lua.md) | [`lotm.strings`](strings.md)
 
 The `lotm.ini` package provides a native C++20 AST parser, iterative serializer, formatter, post-mutation validator, and non-destructive repair engine for SAGE `.ini` and `.inc` files. All public symbols from `lotm.ini.parser`, `lotm.ini.formatter`, and `lotm.ini.diagnostics` are re-exported directly under `lotm.ini`. For `.str` localization files, see [`lotm.strings`](strings.md).
 
@@ -14,6 +14,7 @@ The `lotm.ini` package provides a native C++20 AST parser, iterative serializer,
 * **`SAGE_MAX_BLOCK_NAME_LEN`**: Legacy 32-bit SAGE block property/delimiter/name byte limit (`256`).
 * **`SAGE_MAX_IDENTIFIER_LEN`**: Legacy 32-bit SAGE header argument byte limit (`512`).
 * **`SUPPORTED_EXTENSIONS`**: Tuple of supported extensions (`(".ini", ".inc")`).
+* **`LuaScriptWarning`** (`UserWarning` subclass, re-exported from `lotm.lua`): Emitted when `format_scripts=True` encounters a malformed embedded `BeginScript` Lua body and falls back to its verbatim content.
 * **Exception Hierarchy** (all inherit from `IniError(ValueError)`):
   * **`IniError`**: Base exception for all `lotm.ini` operations.
   * **`IniParseError`**: Invalid file extension, strict delimiter/nesting/EOF errors, invalid `start_level`/`active_group`, or missing `#include` targets.
@@ -86,13 +87,15 @@ Serialization and style normalization configuration for `.ini` and `.inc` files 
 * **`normalize_statement_equals: bool = False`** — Normalize spacing around `=` in key-value statements to `Key = Value`.
 * **`normalize_comments: bool = False`** — Normalize comment prefixes (`//` or `;`) to canonical `; `.
 * **`coalesce_blank_lines: bool = False`** — Collapse runs of multiple consecutive blank lines into a single blank line.
-* **`IniFormatOptions.canonical(*, indent: str = "    ") -> IniFormatOptions`** — Preset factory enabling all INI/INC style normalization rules at once.
+* **`format_scripts: bool = False`** — Opt-in formatting of embedded `BeginScript ... EndScript` Lua bodies via `lotm.lua`. Malformed scripts fall back verbatim and emit `LuaScriptWarning`.
+* **`lua_options: LuaFormatOptions | None = None`** — Optional explicit Lua formatter configuration used when `format_scripts=True` (when `None`, inherits `indent`, `normalize_comments`, and `coalesce_blank_lines` from `IniFormatOptions` with `allow_ini_comments=True`).
+* **`IniFormatOptions.canonical(*, indent: str = "    ") -> IniFormatOptions`** — Preset factory enabling all INI/INC style normalization rules at once (including `format_scripts=True`).
 
 ### `IniDiagnostic` & `DiagnosticSeverity`
 Structured diagnostic returned by `ConstructFile.validate()`, `ConstructFile.repair()`, `validate_ini()`, and `repair_ini()`:
 * **`DiagnosticSeverity`**: `Literal["error", "warning"]` type alias.
 * **`IniDiagnostic`**: Read-only object exposing `.message` (`str`), `.severity` (`DiagnosticSeverity`), `.line` (`int`, 1-based or `0` for synthetic nodes), `.column` (`int`), and `.code` (`str`), plus `==` and `repr()`.
-* **Diagnostic codes:** `"unclosed-block"`, `"stray-end"`, `"depth-exceeded"`, `"bounds-exceeded"`, `"invalid-nesting"` (`"error"`), and `"missing-equals"`, `"unexpected-equals"`, `"arity-mismatch"` (`"warning"`).
+* **Diagnostic codes:** `"unclosed-block"`, `"stray-end"`, `"depth-exceeded"`, `"bounds-exceeded"`, `"invalid-nesting"`, `"lua-*"` (embedded `BeginScript` lexical, structural, and dialect-compatibility errors when `validate_scripts=True`) (`"error"`), and `"missing-equals"`, `"unexpected-equals"`, `"arity-mismatch"` (`"warning"`).
 
 ---
 
@@ -139,18 +142,20 @@ def format_ini(
     normalize_statement_equals: bool = False,
     normalize_comments: bool = False,
     coalesce_blank_lines: bool = False,
+    format_scripts: bool = False,
+    lua_options: LuaFormatOptions | None = None,
 ) -> str
 ```
-Parses and iteratively serializes a `.ini` or `.inc` file. Individual boolean flags are OR-merged onto `options` when both are provided. When `output_path` is specified, writes atomically via a temporary sibling file (`.lotm_tmp`), `os.fsync`, and `os.replace`, preserving the detected `source_encoding` by default (or using `encoding` if provided) and emitting a `UserWarning` before falling back to UTF-8 if characters cannot be encoded in the target legacy codec.
+Parses and iteratively serializes a `.ini` or `.inc` file. Individual boolean flags are OR-merged onto `options` when both are provided (`lua_options` overrides `options.lua_options` when given). When `output_path` is specified, writes atomically via a temporary sibling file (`.lotm_tmp`), `os.fsync`, and `os.replace`, preserving the detected `source_encoding` by default (or using `encoding` if provided) and emitting a `UserWarning` before falling back to UTF-8 if characters cannot be encoded in the target legacy codec.
 
-### `check_ini_format(file_path, *, strict=False, file_content=None, options=None, ...) -> tuple[bool, str]`
+### `check_ini_format(file_path, *, strict=False, file_content=None, options=None, format_scripts=False, lua_options=None, ...) -> tuple[bool, str]`
 Checks whether a `.ini` or `.inc` file already matches formatted output without modifying disk, returning `(is_formatted, unified_diff)`.
 
-### `repair_ini(file_path, output_path=None, *, unsafe=False, file_content=None, options=None, encoding=None, ...) -> tuple[str, list[IniDiagnostic]]`
+### `repair_ini(file_path, output_path=None, *, unsafe=False, file_content=None, options=None, encoding=None, format_scripts=False, lua_options=None, ...) -> tuple[str, list[IniDiagnostic]]`
 Parses a `.ini` or `.inc` file in lenient mode, applies `ConstructFile.repair(unsafe=unsafe)`, serializes the repaired AST, writes atomically when `output_path` is provided (preserving `source_encoding` unless `encoding` is set), and returns `(repaired_text, applied_repairs)`.
 
-### `validate_ini(file_path, *, file_content=None) -> list[IniDiagnostic]`
-Parses a `.ini` or `.inc` file in lenient mode and runs iterative AST validation (`ConstructFile.validate()`), returning all `IniDiagnostic` findings in document order.
+### `validate_ini(file_path, *, file_content=None, validate_scripts=True, lua_dialect="4.0") -> list[IniDiagnostic]`
+Parses a `.ini` or `.inc` file in lenient mode and runs iterative AST validation (`ConstructFile.validate(validate_scripts=validate_scripts, lua_dialect=lua_dialect)`), returning all `IniDiagnostic` findings in document order. Embedded `BeginScript` Lua bodies are validated by default under `lua_dialect`; pass `validate_scripts=False` to opt out.
 
 ### `scan_ini(target_path, *, strict=False, include_warnings=False, warn_as_error=False) -> dict[Path, list[str]]`
 Scans a single file or recursively scans a directory tree for `.ini` and `.inc` structural errors (and optional style warnings when `include_warnings=True`), returning `{file_path: [diagnostic_messages...]}`. Raises `IniIoError` if `target_path` does not exist, `IniError` if `strict=True` encounters errors, or `IniParseError` if `warn_as_error=True` encounters style warnings.
@@ -206,9 +211,9 @@ All container nodes (`ConstructFile`, `ConstructLevel`) implement `len()`, index
 * **`move_to(node, destination, index=None) -> None`**: Transfers ownership of any `AstNode` from `self`'s subtree into `destination` (`ConstructFile` or `ConstructLevel`) at `index` (default `None` appends at the end; integer indices follow `list.insert()` clamping) without copying or retiring nodes, preserving live Python proxy identity. Raises `ValueError` if `node` does not belong to `self` or if moving a `ConstructLevel` into itself or one of its descendants.
 
 ### AST Node Types
-* **`ConstructFile`**: Root document container exposing `.name`, `.source_encoding` (read-only detected codec name), `.delimiters` (`list[DelimiterGroup]`), `.active_group` (`int | None`), `.start_level`, `.strict`, `.file_content`, `.items`, `.current_level`, `.errors`, `.warnings`, `.clone()`, `.construct(preserve_metadata=False)`, `.construct_with_metadata()`, `.validate() -> list[IniDiagnostic]`, `.repair(unsafe=False) -> list[IniDiagnostic]`, and `.print(options=None)`. Caller-supplied `DelimiterGroup`s stay isolated from built-in tables during parsing.
+* **`ConstructFile`**: Root document container exposing `.name`, `.source_encoding` (read-only detected codec name), `.delimiters` (`list[DelimiterGroup]`), `.active_group` (`int | None`), `.start_level`, `.strict`, `.file_content`, `.items`, `.current_level`, `.errors`, `.warnings`, `.clone()`, `.construct(preserve_metadata=False)`, `.construct_with_metadata()`, `.validate(validate_scripts=True, lua_dialect="4.0") -> list[IniDiagnostic]`, `.repair(unsafe=False) -> list[IniDiagnostic]`, and `.print(options=None)`. Caller-supplied `DelimiterGroup`s stay isolated from built-in tables during parsing.
 * **`ConstructLevel`**: Nested block node (`property`, `delimiter`, `has_equals`, `args`, `comment`, `header_comment`, `end_token`, `end_comment`, `expects_equals`, read-only `expected_arity`, read-only `source_line`, read-only `source_end_line`, `items`) exposing `.clone()` and `.print(level=0, file_type=".ini", options=None)`.
-* **`ScriptNode`**: Opaque `BeginScript ... EndScript` container (`name`, `identifier`, `comment`, `header_comment`, `end_token`, `end_comment`, `content`, read-only `source_line`, read-only `source_end_line`) exposing `.print(level=0, file_type=".ini", options=None)`.
+* **`ScriptNode`**: Embedded `BeginScript ... EndScript` container (`name`, `identifier`, `comment`, `header_comment`, `end_token`, `end_comment`, `content` with common-prefix dedent preserving relative indentation, read-only `source_line`, read-only `source_end_line`) exposing `.print(level=0, file_type=".ini", options=None)` (formats Lua bodies when `options.format_scripts=True`, emitting `LuaScriptWarning` on fallback).
 * **`IncludeNode`**: Lossless `#include` directive (`raw_path`, `comment`, `.clean_path`, read-only `source_line`).
 * **`DefineNode`**: Preprocessor `#define` macro directive (`text`, `comment`, read-only `source_line`).
 * **`StatementNode`**: Key-value assignment or value line (`text`, `comment`, read-only zero-copy `.key`, `.value`, `.has_equals`, and `source_line`).

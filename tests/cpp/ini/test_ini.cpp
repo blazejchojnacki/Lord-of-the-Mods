@@ -858,3 +858,211 @@ TEST_CASE("Base-level group fallback skips already-tested built-in groups cleanl
     ConstructFile reparsed{ "fallback_multi.ini", true, printed };
     CHECK(reparsed.print() == printed);
 }
+
+TEST_CASE("INI ScriptNode relative indentation dedenting and lossless roundtrip", "[ini][parser][script][dedent]") {
+    SECTION("Multi-line indented Lua strips shared leading spaces or tabs and roundtrips losslessly") {
+        const std::string spaces_ini =
+            "Object HeroUnit\n"
+            "    Draw = W3DScriptedModelDraw ModuleTag_Draw\n"
+            "        AnimationState = MOVING\n"
+            "            BeginScript\n"
+            "                if Prev == \"A\" then\n"
+            "                    CurDrawableShowSubObject(\"AXE\")\n"
+            "                end\n"
+            "            EndScript\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+
+        ConstructFile spaces_cf{ "spaces_script.ini", true, spaces_ini };
+        CHECK(spaces_cf.errors.empty());
+        const ConstructLevel* anim = spaces_cf.find_block("AnimationState", { "MOVING" }, std::nullopt, true);
+        REQUIRE(anim != nullptr);
+        REQUIRE(anim->size() == 1);
+        const auto& scr_spaces = std::get<ScriptNode>((*anim)[0]);
+        CHECK(scr_spaces.content == std::vector<std::string>{
+            "if Prev == \"A\" then",
+            "    CurDrawableShowSubObject(\"AXE\")",
+            "end"
+        });
+
+        const std::string printed_spaces = spaces_cf.print();
+        CHECK(printed_spaces == spaces_ini + "\n");
+        ConstructFile reparsed_spaces{ "spaces_script.ini", true, printed_spaces };
+        CHECK(reparsed_spaces.print() == printed_spaces);
+
+        const std::string tabs_ini =
+            "Object HeroUnit\n"
+            "\tBeginScript\n"
+            "\t\tif Prev == \"A\" then\n"
+            "\t\t\tCurDrawableShowSubObject(\"AXE\")\n"
+            "\t\tend\n"
+            "\tEndScript\n"
+            "End\n";
+
+        ConstructFile tabs_cf{ "tabs_script.ini", true, tabs_ini };
+        CHECK(tabs_cf.errors.empty());
+        const ConstructLevel* tab_obj = tabs_cf.find_block("Object", { "HeroUnit" });
+        REQUIRE(tab_obj != nullptr);
+        REQUIRE(tab_obj->size() == 1);
+        const auto& scr_tabs = std::get<ScriptNode>((*tab_obj)[0]);
+        CHECK(scr_tabs.content == std::vector<std::string>{
+            "if Prev == \"A\" then",
+            "\tCurDrawableShowSubObject(\"AXE\")",
+            "end"
+        });
+
+        IniFormatOptions tab_opts;
+        tab_opts.indent = "\t";
+        CHECK(tabs_cf.print(tab_opts) == tabs_ini + "\n");
+    }
+
+    SECTION("Column-0 comment line mixed with indented lines leaves common prefix empty without corruption") {
+        const std::string col0_first_ini =
+            "Object Col0First\n"
+            "    BeginScript\n"
+            "; col0\n"
+            "        x = 1\n"
+            "        if x == 1 then\n"
+            "            y()\n"
+            "        end\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile cf1{ "col0_first.ini", true, col0_first_ini };
+        CHECK(cf1.errors.empty());
+        const auto& obj1 = std::get<ConstructLevel>(cf1[0]);
+        const auto& scr1 = std::get<ScriptNode>(obj1[0]);
+        CHECK(scr1.content == std::vector<std::string>{
+            "; col0",
+            "        x = 1",
+            "        if x == 1 then",
+            "            y()",
+            "        end"
+        });
+
+        const std::string col0_later_ini =
+            "Object Col0Later\n"
+            "    BeginScript\n"
+            "        x = 1\n"
+            "; col0\n"
+            "        y = 2\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile cf2{ "col0_later.ini", true, col0_later_ini };
+        CHECK(cf2.errors.empty());
+        const auto& obj2 = std::get<ConstructLevel>(cf2[0]);
+        const auto& scr2 = std::get<ScriptNode>(obj2[0]);
+        CHECK(scr2.content == std::vector<std::string>{
+            "        x = 1",
+            "; col0",
+            "        y = 2"
+        });
+    }
+
+    SECTION("Blank and whitespace-only lines become empty strings without collapsing common prefix") {
+        const std::string blanks_ini =
+            "Object BlankLines\n"
+            "    BeginScript\n"
+            "        if Prev == \"A\" then   \n"
+            "\n"
+            "    \n"
+            "        \t  \n"
+            "            CurDrawableShowSubObject(\"AXE\")\n"
+            "        end\n"
+            "    EndScript\n"
+            "    BeginScript AllBlank\n"
+            "\n"
+            "    \n"
+            "\t\n"
+            "    EndScript\n"
+            "    BeginScript Empty\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile cf{ "blanks.ini", true, blanks_ini };
+        CHECK(cf.errors.empty());
+        const auto& obj = std::get<ConstructLevel>(cf[0]);
+        REQUIRE(obj.size() == 3);
+
+        const auto& scr = std::get<ScriptNode>(obj[0]);
+        CHECK(scr.content == std::vector<std::string>{
+            "if Prev == \"A\" then",
+            "",
+            "",
+            "",
+            "    CurDrawableShowSubObject(\"AXE\")",
+            "end"
+        });
+
+        const auto& all_blank = std::get<ScriptNode>(obj[1]);
+        CHECK(all_blank.content == std::vector<std::string>{ "", "", "" });
+
+        const auto& empty_scr = std::get<ScriptNode>(obj[2]);
+        CHECK(empty_scr.content.empty());
+    }
+
+    SECTION("Unclosed BeginScript at EOF still dedents relative inner indentation cleanly") {
+        const std::string unclosed_ini =
+            "Object A\n"
+            "    BeginScript\n"
+            "        if x then\n"
+            "            y()\n"
+            "        end\n";
+
+        ConstructFile cf{ "unclosed_script.ini", false, unclosed_ini };
+        REQUIRE(cf.errors.size() == 1);
+        CHECK(cf.errors[0].find("unclosed block(s) remain") != std::string::npos);
+
+        REQUIRE(cf.size() == 1);
+        const auto& obj = std::get<ConstructLevel>(cf[0]);
+        REQUIRE(obj.size() == 1);
+        const auto& scr = std::get<ScriptNode>(obj[0]);
+        CHECK(scr.end_token.empty());
+        CHECK(scr.source_end_line == 0);
+        CHECK(scr.content == std::vector<std::string>{
+            "if x then",
+            "    y()",
+            "end"
+        });
+    }
+
+    SECTION("Mixed tab and space prefixes shrink cleanly to shared prefix without underflow") {
+        const std::string partial_shared_ini =
+            "Object MixedPartial\n"
+            "    BeginScript\n"
+            "    \tif x then\n"
+            "        y()\n"
+            "    end\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile partial_cf{ "mixed_partial.ini", true, partial_shared_ini };
+        CHECK(partial_cf.errors.empty());
+        const auto& partial_scr = std::get<ScriptNode>(std::get<ConstructLevel>(partial_cf[0])[0]);
+        CHECK(partial_scr.content == std::vector<std::string>{
+            "\tif x then",
+            "    y()",
+            "end"
+        });
+
+        const std::string disjoint_ini =
+            "Object MixedDisjoint\n"
+            "    BeginScript\n"
+            "\tif x then\n"
+            "    y()\n"
+            "\tend\n"
+            "    EndScript\n"
+            "End\n";
+
+        ConstructFile disjoint_cf{ "mixed_disjoint.ini", true, disjoint_ini };
+        CHECK(disjoint_cf.errors.empty());
+        const auto& disjoint_scr = std::get<ScriptNode>(std::get<ConstructLevel>(disjoint_cf[0])[0]);
+        CHECK(disjoint_scr.content == std::vector<std::string>{
+            "\tif x then",
+            "    y()",
+            "\tend"
+        });
+    }
+}

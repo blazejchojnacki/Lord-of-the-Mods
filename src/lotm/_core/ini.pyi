@@ -14,6 +14,14 @@ from collections.abc import Buffer, Iterator, Sequence
 from pathlib import Path
 from typing import Literal, Self, TypeAlias, overload
 
+from .lua import (
+    LuaDialectInput,
+    LuaFormatOptions,
+)
+from .lua import (
+    LuaScriptWarning as LuaScriptWarning,
+)
+
 LEVEL_INDENT: str
 DEFAULT_END: str
 MAX_INI_DEPTH: int
@@ -100,6 +108,8 @@ class IniFormatOptions:
     normalize_statement_equals: bool
     normalize_comments: bool
     coalesce_blank_lines: bool
+    format_scripts: bool
+    lua_options: LuaFormatOptions | None
     def __init__(
         self,
         indent: str = "    ",
@@ -109,6 +119,8 @@ class IniFormatOptions:
         normalize_statement_equals: bool = False,
         normalize_comments: bool = False,
         coalesce_blank_lines: bool = False,
+        format_scripts: bool = False,
+        lua_options: LuaFormatOptions | None = None,
     ) -> None: ...
     @staticmethod
     def canonical(*, indent: str = "    ") -> IniFormatOptions: ...
@@ -343,7 +355,11 @@ class ConstructFile:
     def __setitem__(self, index: int, item: AstNode) -> None: ...
     def __delitem__(self, index: int) -> None: ...
     def __iter__(self) -> Iterator[AstNode]: ...
-    def validate(self) -> list[IniDiagnostic]: ...
+    def validate(
+        self,
+        validate_scripts: bool = True,
+        lua_dialect: LuaDialectInput = ...,
+    ) -> list[IniDiagnostic]: ...
     def repair(self, unsafe: bool = False) -> list[IniDiagnostic]: ...
     def print(self, options: IniFormatOptions | None = None) -> str: ...
     def __eq__(self, other: object) -> bool: ...
