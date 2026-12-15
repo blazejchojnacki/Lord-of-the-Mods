@@ -31,9 +31,9 @@ By default, `lotm.lua` targets **Lua 4.0 (4.0.1)** — the runtime embedded in E
 ### `LuaDialect`, `LuaDialectInfo` & `LuaDialectInput`
 * **`LuaDialect`**: Enum of registered Lua version profiles (`LuaDialect.Lua40`).
 * **`LuaDialectInput`**: `LuaDialect | str` type alias accepted by all dialect-aware APIs.
-* **`LuaDialectInfo`**: Read-only profile descriptor exposing `.id`, `.version` (`"4.0"`), `.display_name`, `.supports_block_comments`, `.supports_long_bracket_equals`, `.supports_length_operator`, `.supports_modulo_operator`, `.supports_vararg_expression`, `.supports_generic_for`, `.supports_goto`, `.supports_local_function`, `.supports_hex_literals`, `.supports_floor_division`, `.supports_upvalue_percent`, and `.boolean_literals_are_keywords`.
+* **`LuaDialectInfo`**: Read-only profile descriptor exposing `.id` (`LuaDialect`), `.version` (`"4.0"`), `.display_name`, and `.aliases` (`list[str]`).
 * **`available_dialects() -> list[LuaDialectInfo]`**: Returns all compiled Lua dialect profiles.
-* **`resolve_dialect(version: LuaDialect | str) -> LuaDialect`**: Resolves canonical versions and case-insensitive aliases (`"4.0"`, `"4.0.1"`, `"lua40"`, `"bfme2"`, `"rotwk"`, `"sage"`); raises `LuaParseError` on unknown identifiers.
+* **`resolve_dialect(version: LuaDialect | str) -> LuaDialect`**: Resolves canonical versions and case-insensitive aliases (`"4.0"`, `"4.0.1"`, `"lua40"`, `"bfme"`, `"bfme2"`, `"rotwk"`); raises `LuaParseError` on unknown identifiers.
 
 ### `SageApiParamKind` & `SageApiSpec`
 * **`SageApiParamKind`**: Enum describing the semantic category of a SAGE hook's primary string argument (`Any`, `AnimState`, `TransitionState`, `SubObject`, `Upgrade`, `AudioEvent`, `ModelCondition`, `ObjectStatus`, `SpecialPower`, `WeaponName`, `ScriptAction`, `ScriptCondition`, `StringLiteral`).
@@ -74,7 +74,7 @@ Static analysis configuration for `lint_lua()`:
 ### `LuaDiagnostic` & `DiagnosticSeverity`
 * **`DiagnosticSeverity`**: `Literal["error", "warning"]` type alias.
 * **`LuaDiagnostic`**: Read-only diagnostic exposing `.message`, `.severity`, `.line` (1-based), `.column` (1-based), and `.code`.
-  * Strict dialect-compatibility errors under Lua 4.0 include `compat-block-comment`, `compat-long-bracket-equals`, `compat-length-operator`, `compat-modulo-operator`, `compat-vararg-expr`, `compat-generic-for`, `compat-goto`, `compat-local-function`, `compat-hex-literal`, `compat-floor-division`, and `compat-c-operator`.
+  * Strict dialect-compatibility errors under Lua 4.0 include `compat-block-comment`, `compat-long-bracket`, `compat-length-operator`, `compat-modulo-operator`, `compat-vararg-expression`, `compat-generic-for`, `compat-table-for`, `compat-upvalue-percent`, `compat-local-function`, `compat-hex-literal`, `compat-floor-division`, `compat-goto`, and `compat-c-operator`.
   * Static lint warnings include `sage-api-arity`, `sage-api-arg-type`, `unused-local`, `shadowed-local`, `unreachable-code`, and `unknown-global`.
 
 ---
@@ -89,10 +89,10 @@ Parses an inline Lua script string (such as an INI `BeginScript` body), defaulti
 
 ### `LuaDocument` & Metadata Records
 * **`LuaDocument`**: Mutable document exposing `.name`, `.source` (writable — refreshes metadata on assignment), `.source_encoding`, `.allow_ini_comments`, `.dialect`, `.functions: list[LuaFunctionInfo]`, `.calls: list[LuaCallSite]`, `.locals: list[LuaLocalInfo]`, `.globals: list[str]`, `.diagnostics: list[LuaDiagnostic]`, `.has_errors: bool`, `.clone()`, `.set_source(new_source, strict=False)`, `.reparse(strict=False)`, `.print(options=None)`, and `==`.
-* **`LuaFunctionInfo`**: `.name`, `.parameters`, `.is_local`, `.is_method`, `.line`, `.end_line`.
-* **`LuaLocalInfo`**: `.name`, `.line`, `.column`, `.scope_depth`.
-* **`LuaCallSite`**: `.callee`, `.arg_count`, `.string_args: list[LuaStringArg]`, `.line`, `.column`.
-* **`LuaStringArg`**: `.arg_index`, `.value`, `.line`, `.column`, `.byte_offset`, `.byte_length`, `.quote_style`.
+* **`LuaFunctionInfo`**: `.name`, `.params`, `.is_local`, `.is_vararg`, `.start_line`, `.end_line`.
+* **`LuaLocalInfo`**: `.name`, `.line`, `.column`, `.scope_depth`, `.is_param`.
+* **`LuaCallSite`**: `.callee`, `.arg_count`, `.string_args: list[LuaStringArg]`, `.line`, `.column`, `.byte_offset`, `.byte_length`.
+* **`LuaStringArg`**: `.arg_index`, `.value`, `.line`, `.column`, `.byte_offset`, `.byte_length`.
 * **`LuaParser`**: Low-level static parser exposing `parse_file(...)` and `parse_string(...)`.
 
 ---
@@ -118,7 +118,7 @@ Runs fast lexical, structural, and strict dialect-compatibility validation.
 Runs full validation plus static SAGE API, local-scope, unreachable-code, and optional unknown-global checks.
 
 ### `inspect_lua(file_path, *, strict=False, warn_as_error=False, file_content=None, allow_ini_comments=False, dialect="4.0") -> LuaInspectionReport`
-Returns an immutable `LuaInspectionReport` (`file_path`, `source_encoding`, `dialect`, `functions`, `call_count`, `sage_api_calls`, `errors`, `warnings`).
+Returns an immutable `LuaInspectionReport` (`file_path`, `source_encoding`, `dialect`, `functions`, `call_count`, `sage_api_calls`, `globals`, `errors`, `warnings`).
 
 ### `rename_string_argument(source, function_names, old_value, new_value, *, allow_ini_comments=False, dialect="4.0") -> str`
 Byte-offset-accurate string literal replacement inside targeted function calls (accepts a single function name or sequence of names), preserving quote delimiters (`"..."`, `'...'`, `[[...]]`), comments, and unrelated strings.

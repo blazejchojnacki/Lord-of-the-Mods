@@ -48,7 +48,7 @@ Unified read-only context manager over a directory, single `.big` file, open `Bi
 * Raises `FileNotFoundError` for missing paths or explicit disk `virtual_root`, `ValueError` for an empty archive sequence, and `BigArchiveError` if a borrowed handle is closed.
 * **Properties & Lifecycle**: `.entries -> tuple[WorkspaceEntry, ...]`, `.virtual_root -> Path | str`, `.is_archive -> bool`, `.closed -> bool`, `.close() -> None`, context manager (`with WorkspaceSource(...) as ws:`).
 * **Methods**:
-  * `list_entries(*, extensions=SUPPORTED_EXTENSIONS, filter_pattern="*") -> list[WorkspaceEntry]`
+  * `list_entries(*, extensions=WORKSPACE_EXTENSIONS, filter_pattern="*") -> list[WorkspaceEntry]`
   * `resolve_entry_path(target: str | os.PathLike[str]) -> WorkspaceEntry | None`
   * `read_bytes(entry: WorkspaceEntry) -> bytes`
   * `parse_ini(entry: WorkspaceEntry, *, strict: bool = False) -> ConstructFile`

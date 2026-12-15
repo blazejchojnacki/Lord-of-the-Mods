@@ -237,7 +237,7 @@ lotm lua check "mod_workspace/data/scripts" --syntax --lint --format --canonical
 * `--format`: Check whether files match formatted output via `check_lua_format()`.
 * `--diff`: Display unified diffs for files needing formatting (implies `--format`).
 * `-o`, `--output`: Optional destination file path to write the check report atomically.
-* `--lua-version`: Target Lua dialect version (default: `4.0`, aliases: `4.0.1`, `lua40`, `bfme2`, `rotwk`, `sage`).
+* `--lua-version`: Target Lua dialect version (default: `4.0`, aliases: `4.0.1`, `lua40`, `bfme`, `bfme2`, `rotwk`).
 * `--allow-ini-comments`: Treat `;` and `//` outside strings as SAGE INI line comments.
 * `--no-expand-blocks`: Preserve valid single-line control blocks on one line instead of expanding.
 * `--no-operator-spacing`: Preserve original horizontal spacing around operators and punctuation.
