@@ -353,7 +353,27 @@ def _handle_inspect(args: argparse.Namespace) -> int:
 def register_subparser(
     parent_subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> argparse.ArgumentParser:
-    """Register the `lua` domain subparser (`check`, `fix`, `inspect`) under `lotm`."""
+    """
+    Register the `lua` domain subtree (`check`, `fix`, `inspect`) on the umbrella CLI parser.
+
+    Parameters
+    ----------
+    parent_subparsers : argparse._SubParsersAction[argparse.ArgumentParser]
+        Top-level subparsers action from `lotm.cli`.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Configured `lua` domain subparser with `check`, `fix`, and `inspect` commands.
+
+    Examples
+    --------
+    >>> parser = argparse.ArgumentParser(prog="lotm")
+    >>> subparsers = parser.add_subparsers(dest="domain", required=True)
+    >>> lua_sub = register_subparser(subparsers)
+    >>> lua_sub.prog
+    'lotm lua'
+    """
     lua_parser = parent_subparsers.add_parser(
         "lua",
         help="Check, fix, format, minify, and inspect SAGE .lua script files.",

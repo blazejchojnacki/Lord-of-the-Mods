@@ -12,11 +12,11 @@ from __future__ import annotations
 import logging
 from importlib.metadata import version
 
+from . import big, ini, lua, pipeline, strings, workspace
+
 # Prevent "No handler found" warnings for users who don't configure logging
 logging.getLogger("lotm").addHandler(logging.NullHandler())
 
 __version__ = version("lord-of-the-mods")
-
-from . import big, ini, lua, pipeline, strings, workspace
 
 __all__ = ["__version__", "big", "ini", "lua", "pipeline", "strings", "workspace"]
