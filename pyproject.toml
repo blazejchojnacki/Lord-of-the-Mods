@@ -25,6 +25,9 @@ keywords = [
     "sage-engine",
     "lotr",
     "big4",
+    "ini",
+    "lua",
+    "str",
     "modding"
 ]
 classifiers = [
@@ -86,3 +89,6 @@ testpaths = ["tests/python"]
 [tool.ruff.lint]
 # Keep explicit TypeAlias annotations for consistent typing across runtime modules and _core/*.pyi stubs.
 ignore = ["UP040"]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/ini_schema_analyzer.py" = ["E402"]
