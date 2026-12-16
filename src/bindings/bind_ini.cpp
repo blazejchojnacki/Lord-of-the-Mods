@@ -255,6 +255,8 @@ namespace lotm::python {
         nb::exception<lotm::ini::IniAmbiguousMatchError>(sub, "IniAmbiguousMatchError", exc_ini);
 
         sub.attr("LuaScriptWarning") = nb::borrow<nb::object>(get_or_create_lua_script_warning());
+        sub.attr("EncodeResult") = m.attr("EncodeResult");
+        sub.attr("EncodingError") = m.attr("EncodingError");
 
         nb::enum_<lotm::ini::Arity>(sub, "Arity", "Expected argument count constraint for a block header delimiter rule")
             .value("Zero", lotm::ini::Arity::Zero, "Expects 0 header arguments")
@@ -399,7 +401,8 @@ namespace lotm::python {
                 bool normalize_comments,
                 bool coalesce_blank_lines,
                 bool format_scripts,
-                std::optional<lotm::lua::LuaFormatOptions> lua_options) {
+                std::optional<lotm::lua::LuaFormatOptions> lua_options,
+                bool preserve_trailing_newline) {
                     new (t) lotm::ini::IniFormatOptions{
                         std::move(indent),
                         enforce_equals,
@@ -409,7 +412,8 @@ namespace lotm::python {
                         normalize_comments,
                         coalesce_blank_lines,
                         format_scripts,
-                        std::move(lua_options)
+                        std::move(lua_options),
+                        preserve_trailing_newline
                     };
                 },
                 nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
@@ -420,7 +424,8 @@ namespace lotm::python {
                 nb::arg("normalize_comments") = false,
                 nb::arg("coalesce_blank_lines") = false,
                 nb::arg("format_scripts") = false,
-                nb::arg("lua_options") = nb::none())
+                nb::arg("lua_options") = nb::none(),
+                nb::arg("preserve_trailing_newline") = false)
             .def_static("canonical", &lotm::ini::IniFormatOptions::canonical,
                 nb::kw_only(),
                 nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
@@ -442,6 +447,8 @@ namespace lotm::python {
                 "Format embedded BeginScript Lua bodies using lotm.lua")
             .def_rw("lua_options", &lotm::ini::IniFormatOptions::lua_options,
                 "Optional LuaFormatOptions override for embedded BeginScript formatting (None inherits INI indent, comment, and blank-line settings)")
+            .def_rw("preserve_trailing_newline", &lotm::ini::IniFormatOptions::preserve_trailing_newline,
+                "Preserve original EOF trailing-newline state instead of emitting an extra blank line at EOF")
             .def("__eq__", [](const lotm::ini::IniFormatOptions& self, const lotm::ini::IniFormatOptions& other) {
             return self == other;
                 })
@@ -453,7 +460,8 @@ namespace lotm::python {
                 " normalize_statement_equals=" + std::string{ b(self.normalize_statement_equals) } +
                 " normalize_comments=" + std::string{ b(self.normalize_comments) } +
                 " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } +
-                " format_scripts=" + std::string{ b(self.format_scripts) } + ">";
+                " format_scripts=" + std::string{ b(self.format_scripts) } +
+                " preserve_trailing_newline=" + std::string{ b(self.preserve_trailing_newline) } + ">";
                 });
 
         nb::class_<lotm::ini::IniDiagnostic>(sub, "IniDiagnostic",
@@ -794,6 +802,13 @@ namespace lotm::python {
             .def_prop_ro("source_encoding",
                 [](const lotm::ini::ConstructFile& self) { return self.source_encoding; },
                 "Detected character encoding of the parsed source ('utf-8', 'utf-8-sig', 'cp1252', 'utf-16-le', 'utf-16-be')")
+            .def_prop_ro("source_line_ending",
+                [](const lotm::ini::ConstructFile& self) {
+                    return std::string{ lotm::core::line_ending_str(self.source_line_ending) };
+                },
+                "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
+            .def_ro("has_bom", &lotm::ini::ConstructFile::has_bom,
+                "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
             .def_rw("delimiters", &lotm::ini::ConstructFile::delimiters, "Active and observed schema delimiter groups")
             .def_rw("active_group", &lotm::ini::ConstructFile::active_group,
                 "Index of the currently active DelimiterGroup in delimiters, or None")
@@ -861,6 +876,36 @@ namespace lotm::python {
                 },
                 nb::arg("options") = nb::none(),
                 "Iteratively serializes the document back into formatted configuration text")
+            .def("to_bytes", [](const lotm::ini::ConstructFile& self,
+                const std::optional<lotm::ini::IniFormatOptions>& options,
+                std::optional<std::string_view> encoding,
+                std::optional<std::string_view> line_ending,
+                bool strict_encoding,
+                bool preserve_trailing_newline) {
+                    const auto parsed_le = parse_py_line_ending(line_ending);
+                    std::vector<std::string> script_warnings;
+                    lotm::core::EncodeResult result;
+                    {
+                        nb::gil_scoped_release release;
+                        result = self.to_bytes(
+                            options,
+                            encoding,
+                            parsed_le,
+                            strict_encoding,
+                            preserve_trailing_newline,
+                            &script_warnings
+                        );
+                    }
+                    emit_lua_warnings(script_warnings, 1);
+                    return result;
+                },
+                nb::arg("options") = nb::none(),
+                nb::kw_only(),
+                nb::arg("encoding") = nb::none(),
+                nb::arg("line_ending") = nb::none(),
+                nb::arg("strict_encoding") = true,
+                nb::arg("preserve_trailing_newline") = true,
+                "Serializes and encodes the configuration file into raw bytes preserving source encoding, BOM, and line endings")
             .def("__eq__", [](const lotm::ini::ConstructFile& self, const lotm::ini::ConstructFile& other) {
             return self == other;
                 })

@@ -33,6 +33,8 @@ def test_public_ini_exports_all_symbols() -> None:
         "SUPPORTED_EXTENSIONS",
         "Arity",
         "DiagnosticSeverity",
+        "EncodeResult",
+        "EncodingError",
         "IniDiagnostic",
         "IniError",
         "IniParseError",
@@ -79,6 +81,9 @@ def test_public_ini_exports_all_symbols() -> None:
         assert getattr(ini, reexported) is getattr(_core.ini, reexported)
 
     assert ini.IniDiagnostic is _core.ini.IniDiagnostic
+    assert ini.EncodeResult is lotm.EncodeResult
+    assert ini.EncodingError is lotm.EncodingError
+    assert issubclass(ini.EncodingError, ValueError)
     assert ini.LuaScriptWarning is _core.ini.LuaScriptWarning
     assert ini.LuaScriptWarning is _core.lua.LuaScriptWarning
     assert issubclass(ini.LuaScriptWarning, UserWarning)

@@ -71,6 +71,9 @@ def _merge_format_options(
         format_scripts=bool(options.format_scripts if options is not None else False)
         or format_scripts,
         lua_options=effective_lua_options,
+        preserve_trailing_newline=bool(
+            options.preserve_trailing_newline if options is not None else False
+        ),
     )
 
 

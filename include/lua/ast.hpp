@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <core/encoding.hpp>
 #include <lua/dialect.hpp>
 #include <lua/exceptions.hpp>
 #include <lua/lexer.hpp>
@@ -92,6 +93,9 @@ namespace lotm::lua {
         std::string name{};
         std::string source{};
         std::string source_encoding{ "utf-8" };
+        lotm::core::LineEnding source_line_ending{ lotm::core::LineEnding::Lf };
+        bool has_bom{ false };
+        bool has_trailing_newline{ true };
         LuaDialectId dialect{ DEFAULT_LUA_DIALECT };
         bool allow_ini_comments{ false };
         std::vector<LuaFunctionInfo> functions{};
@@ -127,6 +131,17 @@ namespace lotm::lua {
          * @brief Returns `source` verbatim when `options` is omitted, or formats using `options`.
          */
         [[nodiscard]] std::string print(const std::optional<LuaFormatOptions>& options = std::nullopt) const;
+
+        /**
+         * @brief Serializes and encodes the Lua document into raw bytes preserving source encoding, BOM, and line endings.
+         */
+        [[nodiscard]] lotm::core::EncodeResult to_bytes(
+            const std::optional<LuaFormatOptions>& options = std::nullopt,
+            std::optional<std::string_view> encoding = std::nullopt,
+            std::optional<lotm::core::LineEnding> line_ending = std::nullopt,
+            bool strict_encoding = true,
+            bool preserve_trailing_newline = true
+        ) const;
 
         [[nodiscard]] bool operator==(const LuaDocument&) const = default;
     };

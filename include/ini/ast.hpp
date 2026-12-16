@@ -60,6 +60,7 @@ namespace lotm::ini {
         bool coalesce_blank_lines{ false };
         bool format_scripts{ false };
         std::optional<lotm::lua::LuaFormatOptions> lua_options{ std::nullopt };
+        bool preserve_trailing_newline{ false };
 
         /**
          * @brief Returns a preset enabling all INI/INC style normalization rules,
@@ -77,7 +78,8 @@ namespace lotm::ini {
                 true,
                 true,
                 true,
-                std::nullopt
+                std::nullopt,
+                false
             };
         }
 

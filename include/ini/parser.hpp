@@ -74,6 +74,9 @@ namespace lotm::ini {
     public:
         std::string name{};
         std::string source_encoding{ "utf-8" };
+        lotm::core::LineEnding source_line_ending{ lotm::core::LineEnding::Lf };
+        bool has_bom{ false };
+        bool has_trailing_newline{ true };
         std::vector<DelimiterGroup> delimiters{};
         std::optional<std::size_t> active_group{};
         int start_level{ 0 };
@@ -106,6 +109,9 @@ namespace lotm::ini {
             ConstructFile copy;
             copy.name = name;
             copy.source_encoding = source_encoding;
+            copy.source_line_ending = source_line_ending;
+            copy.has_bom = has_bom;
+            copy.has_trailing_newline = has_trailing_newline;
             copy.delimiters = delimiters;
             copy.active_group = active_group;
             copy.start_level = start_level;
@@ -233,6 +239,15 @@ namespace lotm::ini {
             std::vector<std::string>* warnings_out = nullptr
         ) const;
 
+        [[nodiscard]] lotm::core::EncodeResult to_bytes(
+            const std::optional<IniFormatOptions>& options = std::nullopt,
+            std::optional<std::string_view> encoding = std::nullopt,
+            std::optional<lotm::core::LineEnding> line_ending = std::nullopt,
+            bool strict_encoding = true,
+            bool preserve_trailing_newline = true,
+            std::vector<std::string>* warnings_out = nullptr
+        ) const;
+
         [[nodiscard]] bool operator==(const ConstructFile& other) const noexcept {
             return name == other.name &&
                 items == other.items;
@@ -275,7 +290,7 @@ namespace lotm::ini {
         void construct_from_utf8_view(
             std::string_view content_view,
             bool preserve_metadata = false,
-            lotm::core::TextEncoding detected_encoding = lotm::core::TextEncoding::Utf8
+            const lotm::core::SourceTextMetadata& source_meta = {}
         );
         void append_to_active_context(AstNode node);
         void flush_pending_comment(PendingComment& pending_comment);

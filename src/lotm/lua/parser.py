@@ -22,6 +22,8 @@ LEVEL_INDENT = _lua.LEVEL_INDENT
 MAX_LUA_DEPTH = _lua.MAX_LUA_DEPTH
 MAX_LUA_SCRIPT_SIZE = _lua.MAX_LUA_SCRIPT_SIZE
 
+EncodeResult = _lua.EncodeResult
+EncodingError = _lua.EncodingError
 LuaCallSite = _lua.LuaCallSite
 LuaDialect = _lua.LuaDialect
 LuaDialectInfo = _lua.LuaDialectInfo

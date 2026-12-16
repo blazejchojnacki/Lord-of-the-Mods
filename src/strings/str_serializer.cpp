@@ -116,7 +116,9 @@ namespace lotm::strings {
         std::string output;
         const std::string_view indent_unit = options.indent;
 
-        for (const auto& entry : entries) {
+        const std::size_t entry_count = entries.size();
+        for (std::size_t idx = 0; idx < entry_count; ++idx) {
+            const auto& entry = entries[idx];
             std::visit([&](const auto& concrete) {
                 using NodeT = std::decay_t<decltype(concrete)>;
                 if constexpr (std::is_same_v<NodeT, StrEntry>) {
@@ -140,13 +142,46 @@ namespace lotm::strings {
                     );
                 }
                 }, entry);
-            output.push_back('\n');
+            const bool is_last = (idx + 1 == entry_count);
+            if (!(options.preserve_trailing_newline && is_last)) {
+                output.push_back('\n');
+            }
         }
 
         if (options.coalesce_blank_lines) {
-            return collapse_triple_newlines(output);
+            output = collapse_triple_newlines(output);
+        }
+        if (options.preserve_trailing_newline && !has_trailing_newline && output.ends_with('\n')) {
+            output.pop_back();
         }
         return output;
+    }
+
+    lotm::core::EncodeResult StrDocument::to_bytes(
+        const std::optional<StrFormatOptions>& options,
+        std::optional<std::string_view> encoding,
+        std::optional<lotm::core::LineEnding> line_ending,
+        bool strict_encoding,
+        bool preserve_trailing_newline
+    ) const {
+        StrFormatOptions opts = options.value_or(StrFormatOptions{});
+        opts.preserve_trailing_newline = preserve_trailing_newline;
+        const std::string rendered = print(opts);
+
+        lotm::core::SourceTextMetadata meta{};
+        meta.encoding = lotm::core::parse_encoding_name(source_encoding).value_or(lotm::core::TextEncoding::Utf8);
+        meta.line_ending = source_line_ending;
+        meta.has_bom = has_bom;
+        meta.has_trailing_newline = has_trailing_newline;
+
+        return lotm::core::encode_text(
+            rendered,
+            meta,
+            encoding,
+            line_ending,
+            strict_encoding,
+            name
+        );
     }
 
 } // namespace lotm::strings

@@ -311,9 +311,9 @@ namespace lotm::ini {
                 buffer.size()
             );
             std::string transcoded;
-            lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
-            const std::string_view utf8_view = detail::prepare_utf8_view(raw_view, transcoded, &detected);
-            construct_from_utf8_view(utf8_view, false, detected);
+            lotm::core::SourceTextMetadata source_meta{};
+            const std::string_view utf8_view = detail::prepare_utf8_view(raw_view, transcoded, nullptr, &source_meta);
+            construct_from_utf8_view(utf8_view, false, source_meta);
         }
     }
 
@@ -324,15 +324,15 @@ namespace lotm::ini {
 
         if (file_content.has_value()) {
             std::string transcoded;
-            lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
-            const std::string_view utf8_view = detail::prepare_utf8_view(*file_content, transcoded, &detected);
+            lotm::core::SourceTextMetadata source_meta{};
+            const std::string_view utf8_view = detail::prepare_utf8_view(*file_content, transcoded, nullptr, &source_meta);
             if (!transcoded.empty()) {
                 *file_content = std::move(transcoded);
             }
             else if (utf8_view.size() != file_content->size()) {
                 *file_content = std::string{ utf8_view };
             }
-            construct_from_utf8_view(*file_content, preserve_metadata, detected);
+            construct_from_utf8_view(*file_content, preserve_metadata, source_meta);
             return;
         }
 
@@ -343,9 +343,9 @@ namespace lotm::ini {
 
         detail::MMapFile mmap{ fs_path };
         std::string transcoded;
-        lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
-        const std::string_view utf8_view = detail::prepare_utf8_view(mmap.view(), transcoded, &detected);
-        construct_from_utf8_view(utf8_view, preserve_metadata, detected);
+        lotm::core::SourceTextMetadata source_meta{};
+        const std::string_view utf8_view = detail::prepare_utf8_view(mmap.view(), transcoded, nullptr, &source_meta);
+        construct_from_utf8_view(utf8_view, preserve_metadata, source_meta);
     }
 
     void ConstructFile::construct_with_metadata() {
@@ -355,7 +355,7 @@ namespace lotm::ini {
     void ConstructFile::construct_from_utf8_view(
         std::string_view content_view,
         bool preserve_metadata,
-        lotm::core::TextEncoding detected_encoding
+        const lotm::core::SourceTextMetadata& source_meta
     ) {
         struct TransientStateGuard {
             ConstructFile& self;
@@ -365,7 +365,10 @@ namespace lotm::ini {
             }
         } state_guard{ *this };
 
-        source_encoding = std::string{ lotm::core::encoding_name(detected_encoding) };
+        source_encoding = std::string{ lotm::core::encoding_name(source_meta.encoding) };
+        source_line_ending = source_meta.line_ending;
+        has_bom = source_meta.has_bom;
+        has_trailing_newline = source_meta.has_trailing_newline;
         items.clear();
         errors.clear();
         warnings.clear();

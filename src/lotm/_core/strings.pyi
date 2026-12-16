@@ -11,6 +11,16 @@ import os
 from collections.abc import Buffer, Iterator, Sequence
 from typing import Self, TypeAlias, overload
 
+from . import (
+    EncodeResult as EncodeResult,
+)
+from . import (
+    EncodingError as EncodingError,
+)
+from . import (
+    LineEndingLiteral as LineEndingLiteral,
+)
+
 LEVEL_INDENT: str
 DEFAULT_END: str
 MAX_STR_FILE_SIZE: int
@@ -29,6 +39,7 @@ class StrFormatOptions:
     normalize_header_spacing: bool
     normalize_comments: bool
     coalesce_blank_lines: bool
+    preserve_trailing_newline: bool
     def __init__(
         self,
         indent: str = "    ",
@@ -36,6 +47,7 @@ class StrFormatOptions:
         normalize_header_spacing: bool = False,
         normalize_comments: bool = False,
         coalesce_blank_lines: bool = False,
+        preserve_trailing_newline: bool = False,
     ) -> None: ...
     @staticmethod
     def canonical(*, indent: str = "    ") -> StrFormatOptions: ...
@@ -102,6 +114,10 @@ class StrDocument:
     ) -> None: ...
     @property
     def source_encoding(self) -> str: ...
+    @property
+    def source_line_ending(self) -> LineEndingLiteral: ...
+    @property
+    def has_bom(self) -> bool: ...
     def append(self, entry: StrDocEntry) -> None: ...
     def insert(self, index: int, entry: StrDocEntry) -> None: ...
     def pop(self, index: int = -1) -> StrDocEntry: ...
@@ -130,6 +146,15 @@ class StrDocument:
     @overload
     def remove(self, targets: Sequence[StrDocEntry]) -> int: ...
     def print(self, options: StrFormatOptions | None = None) -> str: ...
+    def to_bytes(
+        self,
+        options: StrFormatOptions | None = None,
+        *,
+        encoding: str | None = None,
+        line_ending: LineEndingLiteral | None = None,
+        strict_encoding: bool = True,
+        preserve_trailing_newline: bool = True,
+    ) -> EncodeResult: ...
     def __eq__(self, other: object) -> bool: ...
 
 class StrParser:

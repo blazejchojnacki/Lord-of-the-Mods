@@ -47,11 +47,12 @@ namespace lotm::ini::detail {
     [[nodiscard]] inline std::string_view prepare_utf8_view(
         std::string_view raw_view,
         std::string& transcoded_storage,
-        lotm::core::TextEncoding* detected_encoding = nullptr
+        lotm::core::TextEncoding* detected_encoding = nullptr,
+        lotm::core::SourceTextMetadata* detected_metadata = nullptr
     ) {
         try {
             return lotm::core::prepare_utf8_view(
-                raw_view, transcoded_storage, MAX_INI_FILE_SIZE, detected_encoding
+                raw_view, transcoded_storage, MAX_INI_FILE_SIZE, detected_encoding, detected_metadata
             );
         }
         catch (const lotm::core::FileSizeLimitError& err) {

@@ -47,6 +47,9 @@ namespace lotm::python {
         nb::exception<lotm::strings::StrSecurityError>(sub, "StrSecurityError", exc_str);
         nb::exception<lotm::strings::StrAmbiguousMatchError>(sub, "StrAmbiguousMatchError", exc_str);
 
+        sub.attr("EncodeResult") = m.attr("EncodeResult");
+        sub.attr("EncodingError") = m.attr("EncodingError");
+
         sub.attr("LEVEL_INDENT") = std::string{ lotm::strings::LEVEL_INDENT };
         sub.attr("DEFAULT_END") = std::string{ lotm::strings::DEFAULT_END };
         sub.attr("MAX_STR_FILE_SIZE") = lotm::strings::MAX_STR_FILE_SIZE;
@@ -61,20 +64,23 @@ namespace lotm::python {
                 bool normalize_end_tokens,
                 bool normalize_header_spacing,
                 bool normalize_comments,
-                bool coalesce_blank_lines) {
+                bool coalesce_blank_lines,
+                bool preserve_trailing_newline) {
                     new (t) lotm::strings::StrFormatOptions{
                         std::move(indent),
                         normalize_end_tokens,
                         normalize_header_spacing,
                         normalize_comments,
-                        coalesce_blank_lines
+                        coalesce_blank_lines,
+                        preserve_trailing_newline
                     };
                 },
                 nb::arg("indent") = std::string{ lotm::strings::LEVEL_INDENT },
                 nb::arg("normalize_end_tokens") = false,
                 nb::arg("normalize_header_spacing") = false,
                 nb::arg("normalize_comments") = false,
-                nb::arg("coalesce_blank_lines") = false)
+                nb::arg("coalesce_blank_lines") = false,
+                nb::arg("preserve_trailing_newline") = false)
             .def_static("canonical", &lotm::strings::StrFormatOptions::canonical,
                 nb::kw_only(),
                 nb::arg("indent") = std::string{ lotm::strings::LEVEL_INDENT },
@@ -88,6 +94,8 @@ namespace lotm::python {
                 "Normalize comment prefixes ('//' or ';') to canonical '; '")
             .def_rw("coalesce_blank_lines", &lotm::strings::StrFormatOptions::coalesce_blank_lines,
                 "Collapse runs of multiple consecutive blank lines into a single blank line")
+            .def_rw("preserve_trailing_newline", &lotm::strings::StrFormatOptions::preserve_trailing_newline,
+                "Preserve original EOF trailing-newline state instead of emitting an extra blank line at EOF")
             .def("__eq__", [](const lotm::strings::StrFormatOptions& self, const lotm::strings::StrFormatOptions& other) {
             return self == other;
                 })
@@ -96,7 +104,8 @@ namespace lotm::python {
             return "<StrFormatOptions normalize_end_tokens=" + std::string{ b(self.normalize_end_tokens) } +
                 " normalize_header_spacing=" + std::string{ b(self.normalize_header_spacing) } +
                 " normalize_comments=" + std::string{ b(self.normalize_comments) } +
-                " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } + ">";
+                " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } +
+                " preserve_trailing_newline=" + std::string{ b(self.preserve_trailing_newline) } + ">";
                 });
 
         nb::class_<lotm::strings::CommentNode>(sub, "CommentNode", "Represents a standalone or entry-internal comment")
@@ -202,6 +211,13 @@ namespace lotm::python {
             .def_prop_ro("source_encoding",
                 [](const lotm::strings::StrDocument& self) { return self.source_encoding; },
                 "Detected character encoding of the parsed source ('utf-8', 'utf-8-sig', 'cp1252', 'utf-16-le', 'utf-16-be')")
+            .def_prop_ro("source_line_ending",
+                [](const lotm::strings::StrDocument& self) {
+                    return std::string{ lotm::core::line_ending_str(self.source_line_ending) };
+                },
+                "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
+            .def_ro("has_bom", &lotm::strings::StrDocument::has_bom,
+                "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
             .def_rw("errors", &lotm::strings::StrDocument::errors, "Non-strict parsing warnings and errors");
 
         bind_sequence_protocol<
@@ -295,6 +311,29 @@ namespace lotm::python {
                 },
                 nb::arg("options") = nb::none(),
                 "Serializes the entire .str document")
+            .def("to_bytes", [](const lotm::strings::StrDocument& self,
+                const std::optional<lotm::strings::StrFormatOptions>& options,
+                std::optional<std::string_view> encoding,
+                std::optional<std::string_view> line_ending,
+                bool strict_encoding,
+                bool preserve_trailing_newline) {
+                    const auto parsed_le = parse_py_line_ending(line_ending);
+                    nb::gil_scoped_release release;
+                    return self.to_bytes(
+                        options,
+                        encoding,
+                        parsed_le,
+                        strict_encoding,
+                        preserve_trailing_newline
+                    );
+                },
+                nb::arg("options") = nb::none(),
+                nb::kw_only(),
+                nb::arg("encoding") = nb::none(),
+                nb::arg("line_ending") = nb::none(),
+                nb::arg("strict_encoding") = true,
+                nb::arg("preserve_trailing_newline") = true,
+                "Serializes and encodes the .str document into raw bytes preserving source encoding, BOM, and line endings")
             .def("__eq__", [](const lotm::strings::StrDocument& self, const lotm::strings::StrDocument& other) {
             return self == other;
                 })

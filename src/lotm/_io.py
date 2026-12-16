@@ -15,6 +15,8 @@ import tempfile
 import warnings
 from pathlib import Path
 
+from lotm import _core
+
 
 def decode_raw_bytes(raw: bytes) -> str:
     """Decode raw bytes (UTF-8-SIG, UTF-16LE/BE BOM, UTF-8, or CP1252) with normalized LF endings."""
@@ -44,22 +46,15 @@ def encode_text_with_fallback(
     stacklevel: int = 2,
 ) -> tuple[bytes, str]:
     """Encode `text` using `encoding` (preserving BOMs), warning and falling back to UTF-8 on unencodable chars."""
-    canonical = codecs.lookup(encoding).name
-    try:
-        if canonical == "utf-16-le":
-            return codecs.BOM_UTF16_LE + text.encode("utf-16-le"), canonical
-        if canonical == "utf-16-be":
-            return codecs.BOM_UTF16_BE + text.encode("utf-16-be"), canonical
-        return text.encode(canonical), canonical
-    except UnicodeEncodeError as exc:
-        target_note = f" for '{context}'" if context else ""
-        warnings.warn(
-            f"Cannot encode text{target_note} using '{canonical}' ({exc.reason}); "
-            "falling back to 'utf-8'.",
-            UserWarning,
-            stacklevel=stacklevel,
-        )
-        return text.encode("utf-8"), "utf-8"
+    result = _core.encode_text(
+        text,
+        encoding=encoding,
+        strict_encoding=False,
+        context=context,
+    )
+    if result.warning is not None:
+        warnings.warn(result.warning, UserWarning, stacklevel=stacklevel)
+    return result.data, result.encoding
 
 
 def write_atomic_bytes(

@@ -124,11 +124,14 @@ namespace lotm::strings {
             std::string_view file_path,
             std::string_view content_view,
             bool strict,
-            lotm::core::TextEncoding detected_encoding
+            const lotm::core::SourceTextMetadata& source_meta
         ) {
             StrDocument doc;
             doc.name = std::string{ file_path };
-            doc.source_encoding = std::string{ lotm::core::encoding_name(detected_encoding) };
+            doc.source_encoding = std::string{ lotm::core::encoding_name(source_meta.encoding) };
+            doc.source_line_ending = source_meta.line_ending;
+            doc.has_bom = source_meta.has_bom;
+            doc.has_trailing_newline = source_meta.has_trailing_newline;
 
             std::optional<StrEntry> active_entry = std::nullopt;
             std::string last_comment;
@@ -364,17 +367,17 @@ namespace lotm::strings {
 
         std::string transcoded_buffer;
         std::string_view content_view;
-        lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
+        lotm::core::SourceTextMetadata source_meta{};
         try {
             content_view = lotm::core::prepare_utf8_view(
-                raw_view, transcoded_buffer, MAX_STR_FILE_SIZE, &detected
+                raw_view, transcoded_buffer, MAX_STR_FILE_SIZE, nullptr, &source_meta
             );
         }
         catch (const lotm::core::FileSizeLimitError& err) {
             throw StrSecurityError(err.what());
         }
 
-        return parse_utf8_view(file_path, content_view, strict, detected);
+        return parse_utf8_view(file_path, content_view, strict, source_meta);
     }
 
     StrDocument StrParser::parse_buffer(
