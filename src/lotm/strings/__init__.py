@@ -40,6 +40,9 @@ from lotm._core.strings import (
     StrAmbiguousMatchError as StrAmbiguousMatchError,
 )
 from lotm._core.strings import (
+    StrDiagnostic as StrDiagnostic,
+)
+from lotm._core.strings import (
     StrDocument as StrDocument,
 )
 from lotm._core.strings import (
@@ -108,6 +111,7 @@ __all__ = [
     "StatementNode",
     "StrAmbiguousMatchError",
     "StrChildNode",
+    "StrDiagnostic",
     "StrDocEntry",
     "StrDocument",
     "StrEntry",
