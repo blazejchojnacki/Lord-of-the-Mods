@@ -52,6 +52,15 @@ namespace lotm::big::detail {
         const ProgressCallback& progress_callback
     );
 
+    // Streams a single entry payload directly to destination_file (atomically via sibling temp file when atomic=true)
+    uint64_t extract_single_entry_to_file(
+        std::ifstream& file,
+        const BigEntry& entry,
+        const std::filesystem::path& destination_file,
+        const ProgressCallback& progress_callback,
+        bool atomic
+    );
+
     // Creates output_dir (and any missing ancestors) while recording newly created directories
     [[nodiscard]] std::vector<std::filesystem::path> create_output_dir_tracked(
         const std::filesystem::path& output_dir

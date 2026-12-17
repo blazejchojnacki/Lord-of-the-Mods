@@ -960,3 +960,417 @@ TEST_CASE("BigArchive Bounded Prefix Reads and Exact Entry Filters", "[big_unpac
         REQUIRE_THROWS_AS(bomb.validate_extraction_quota_exact(all_names), BigSecurityError);
     }
 }
+
+TEST_CASE("BigArchive Offset-Based Bounded Reads", "[big_unpack][bounded][offset]") {
+    ScopedTempEnv env;
+
+    const std::string payload = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    env.write_big_file("BIG4", {
+        { "data\\chunked.bin", payload },
+        { "data\\empty.bin", "" }
+        });
+
+    BigArchive archive(env.test_file);
+    const auto& entry = archive.resolve("DATA/CHUNKED.BIN");
+
+    SECTION("Positive scenario: offset=0 full read, bounded read, and clamping") {
+        const auto full_by_name = archive.read_entry("data/chunked.bin", std::nullopt, 0);
+        REQUIRE(std::string(full_by_name.begin(), full_by_name.end()) == payload);
+
+        const auto full_by_entry = archive.read_entry(entry, std::nullopt, 0);
+        REQUIRE(std::string(full_by_entry.begin(), full_by_entry.end()) == payload);
+
+        const auto bounded = archive.read_entry("data/chunked.bin", 10, 0);
+        REQUIRE(std::string(bounded.begin(), bounded.end()) == payload.substr(0, 10));
+
+        const auto mid_slice = archive.read_entry(entry, 8, 10);
+        REQUIRE(std::string(mid_slice.begin(), mid_slice.end()) == payload.substr(10, 8));
+
+        const auto clamped = archive.read_entry("data/chunked.bin", 500, payload.size() - 5);
+        REQUIRE(std::string(clamped.begin(), clamped.end()) == payload.substr(payload.size() - 5));
+
+        const auto at_eof = archive.read_entry(entry, 16, payload.size());
+        REQUIRE(at_eof.empty());
+
+        const auto at_eof_unbounded = archive.read_entry("data/chunked.bin", std::nullopt, payload.size());
+        REQUIRE(at_eof_unbounded.empty());
+
+        const auto zero_max = archive.read_entry(entry, 0, 12);
+        REQUIRE(zero_max.empty());
+
+        const auto empty_at_zero = archive.read_entry("data/empty.bin", 10, 0);
+        REQUIRE(empty_at_zero.empty());
+    }
+
+    SECTION("Positive scenario: Pagination loop reconstructs full payload across fixed-size chunks") {
+        constexpr std::size_t chunk_size = 7;
+        std::string reconstructed;
+        std::size_t offset = 0;
+
+        while (offset < entry.size) {
+            const auto chunk = archive.read_entry(entry, chunk_size, offset);
+            REQUIRE_FALSE(chunk.empty());
+            REQUIRE(chunk.size() <= chunk_size);
+            reconstructed.append(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+            offset += chunk.size();
+        }
+
+        REQUIRE(offset == entry.size);
+        REQUIRE(reconstructed == payload);
+        REQUIRE(archive.read_entry(entry, chunk_size, offset).empty());
+
+        std::string into_reconstructed;
+        offset = 0;
+        while (offset < entry.size) {
+            std::vector<uint8_t> tmp;
+            archive.read_entry_into(
+                entry,
+                [&tmp](std::size_t sz) -> uint8_t* {
+                    tmp.resize(sz);
+                    return tmp.data();
+                },
+                11,
+                offset
+            );
+            REQUIRE_FALSE(tmp.empty());
+            into_reconstructed.append(reinterpret_cast<const char*>(tmp.data()), tmp.size());
+            offset += tmp.size();
+        }
+
+        REQUIRE(into_reconstructed == payload);
+    }
+
+    SECTION("Negative scenarios: Out-of-range offset, closed archive, bad_alloc, and truncated bounds") {
+        REQUIRE_THROWS_AS(archive.read_entry("data/chunked.bin", 4, payload.size() + 1), std::invalid_argument);
+        REQUIRE_THROWS_AS(archive.read_entry(entry, std::nullopt, payload.size() + 1), std::invalid_argument);
+        REQUIRE_THROWS_AS(archive.read_entry("data/empty.bin", 1, 1), std::invalid_argument);
+        REQUIRE_THROWS_AS(
+            archive.read_entry_into(
+                entry,
+                [](std::size_t) -> uint8_t* { return nullptr; },
+                4,
+                5
+            ),
+            std::bad_alloc
+        );
+
+        // Truncate payload underneath the archive to verify bounds validation with non-zero offset
+        const auto orig_size = std::filesystem::file_size(env.test_file);
+        std::filesystem::resize_file(env.test_file, orig_size - 10);
+        REQUIRE_THROWS_AS(archive.read_entry(entry, 4, 2), BigFormatError);
+
+        archive.close();
+        REQUIRE_THROWS_AS(archive.read_entry("data/chunked.bin", 4, 2), BigArchiveError);
+        REQUIRE_THROWS_AS(archive.read_entry(entry, 4, 2), BigArchiveError);
+        REQUIRE_THROWS_AS(
+            archive.read_entry_into(
+                entry,
+                [](std::size_t) -> uint8_t* { return nullptr; },
+                4,
+                2
+            ),
+            BigArchiveError
+        );
+    }
+}
+
+TEST_CASE("BigArchive Single-Entry Extraction to File", "[big_unpack][extract_file]") {
+    ScopedTempEnv env;
+
+    std::string large_payload(2 * 1024 * 1024 + 131072, '\0');
+    for (std::size_t i = 0; i < large_payload.size(); ++i) {
+        large_payload[i] = static_cast<char>('A' + (i % 26));
+    }
+
+    env.write_big_file("BIG4", {
+        { "data\\small.ini", "Damage=42" },
+        { "data\\large.bin", large_payload },
+        { "data\\empty.txt", "" }
+        });
+
+    auto read_file_str = [](const std::filesystem::path& p) -> std::string {
+        std::ifstream in(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+
+    auto count_lotm_tmp = [](const std::filesystem::path& dir) -> std::size_t {
+        std::size_t count = 0;
+        for (const auto& item : std::filesystem::directory_iterator(dir)) {
+            if (item.path().extension() == ".lotm_tmp") {
+                ++count;
+            }
+        }
+        return count;
+        };
+
+    BigArchive archive(env.test_file);
+    const auto& large_entry = archive.resolve("data/large.bin");
+    std::filesystem::create_directories(env.out_dir);
+
+    SECTION("Positive scenario: atomic and non-atomic extraction for normal, multi-chunk, 0-byte, and overwrite") {
+        for (bool atomic : { true, false }) {
+            const auto sub = env.out_dir / (atomic ? "atomic" : "direct");
+            std::filesystem::create_directories(sub);
+
+            const auto small_dest = sub / "small.ini";
+            REQUIRE(archive.extract_entry_to_file("DATA/SMALL.INI", small_dest, {}, atomic) == 9);
+            REQUIRE(read_file_str(small_dest) == "Damage=42");
+
+            // Overwrite existing file
+            std::ofstream(small_dest, std::ios::binary) << "OLD_CONTENT_LONGER_THAN_NEW";
+            REQUIRE(archive.extract_entry_to_file("data/small.ini", small_dest, {}, atomic) == 9);
+            REQUIRE(read_file_str(small_dest) == "Damage=42");
+
+            // Multi-chunk extraction via BigEntry overload
+            const auto large_dest = sub / "large.bin";
+            REQUIRE(
+                archive.extract_entry_to_file(large_entry, large_dest, {}, atomic) ==
+                large_payload.size()
+            );
+            REQUIRE(read_file_str(large_dest) == large_payload);
+
+            // Zero-byte entry
+            const auto empty_dest = sub / "empty.txt";
+            REQUIRE(archive.extract_entry_to_file("data/empty.txt", empty_dest, {}, atomic) == 0);
+            REQUIRE(std::filesystem::exists(empty_dest));
+            REQUIRE(std::filesystem::file_size(empty_dest) == 0);
+
+            REQUIRE(count_lotm_tmp(sub) == 0);
+        }
+    }
+
+    SECTION("Positive scenario: Progress callback telemetry for multi-chunk and 0-byte entries") {
+        std::vector<ProgressReport> reports;
+        const auto large_dest = env.out_dir / "telemetry_large.bin";
+        const uint64_t written = archive.extract_entry_to_file(
+            "data/large.bin",
+            large_dest,
+            [&reports](const ProgressReport& report) -> bool {
+                reports.push_back(report);
+                return true;
+            },
+            true
+        );
+
+        REQUIRE(written == large_payload.size());
+        REQUIRE(reports.size() >= 3);
+        uint64_t prev_bytes = 0;
+        for (const auto& r : reports) {
+            REQUIRE(r.entry_name == large_entry.name);
+            REQUIRE(r.file_size == large_payload.size());
+            REQUIRE(r.total_archive_size == large_payload.size());
+            REQUIRE(r.bytes_transferred == r.total_bytes_transferred);
+            REQUIRE(r.bytes_transferred > prev_bytes);
+            prev_bytes = r.bytes_transferred;
+        }
+        REQUIRE(reports.back().bytes_transferred == large_payload.size());
+
+        std::vector<ProgressReport> empty_reports;
+        const auto empty_dest = env.out_dir / "telemetry_empty.txt";
+        REQUIRE(
+            archive.extract_entry_to_file(
+                "data/empty.txt",
+                empty_dest,
+                [&empty_reports](const ProgressReport& report) -> bool {
+                    empty_reports.push_back(report);
+                    return true;
+                },
+                true
+            ) == 0
+        );
+        REQUIRE(empty_reports.size() == 1);
+        REQUIRE(empty_reports[0].bytes_transferred == 0);
+        REQUIRE(empty_reports[0].file_size == 0);
+        REQUIRE(empty_reports[0].total_bytes_transferred == 0);
+        REQUIRE(empty_reports[0].total_archive_size == 0);
+        REQUIRE(count_lotm_tmp(env.out_dir) == 0);
+    }
+
+    SECTION("Negative scenario: Cooperative cancellation preserves atomic targets and removes non-atomic partials") {
+        // Atomic cancellation on multi-chunk preserves pre-existing destination and removes temp file
+        const auto atomic_dest = env.out_dir / "atomic_cancel.bin";
+        std::ofstream(atomic_dest, std::ios::binary) << "KEEP_ORIGINAL";
+        int calls = 0;
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file(
+                large_entry,
+                atomic_dest,
+                [&calls](const ProgressReport&) -> bool { return ++calls < 2; },
+                true
+            ),
+            BigCancelledError
+        );
+        REQUIRE(read_file_str(atomic_dest) == "KEEP_ORIGINAL");
+        REQUIRE(count_lotm_tmp(env.out_dir) == 0);
+
+        // Atomic cancellation on 0-byte entry preserves pre-existing destination
+        const auto atomic_empty = env.out_dir / "atomic_empty_cancel.txt";
+        std::ofstream(atomic_empty, std::ios::binary) << "KEEP_EMPTY_TARGET";
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file(
+                "data/empty.txt",
+                atomic_empty,
+                [](const ProgressReport&) -> bool { return false; },
+                true
+            ),
+            BigCancelledError
+        );
+        REQUIRE(read_file_str(atomic_empty) == "KEEP_EMPTY_TARGET");
+        REQUIRE(count_lotm_tmp(env.out_dir) == 0);
+
+        // Non-atomic cancellation removes partial file on multi-chunk and 0-byte entries
+        const auto direct_dest = env.out_dir / "direct_cancel.bin";
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file(
+                large_entry,
+                direct_dest,
+                [](const ProgressReport&) -> bool { return false; },
+                false
+            ),
+            BigCancelledError
+        );
+        REQUIRE_FALSE(std::filesystem::exists(direct_dest));
+
+        const auto direct_empty = env.out_dir / "direct_empty_cancel.txt";
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file(
+                "data/empty.txt",
+                direct_empty,
+                [](const ProgressReport&) -> bool { return false; },
+                false
+            ),
+            BigCancelledError
+        );
+        REQUIRE_FALSE(std::filesystem::exists(direct_empty));
+    }
+
+    SECTION("Negative scenarios: Validation, self-overwrite, symlink, lock, bounds, and closed guards") {
+        // Missing entry
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/missing.ini", env.out_dir / "out.ini"),
+            BigEntryNotFoundError
+        );
+
+        // Empty destination, trailing slash, '.', '..'
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", std::filesystem::path{}),
+            std::invalid_argument
+        );
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.out_dir / ""),
+            std::invalid_argument
+        );
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.out_dir / "."),
+            std::invalid_argument
+        );
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.out_dir / ".."),
+            std::invalid_argument
+        );
+
+        // Existing directory destination
+        const auto existing_dir = env.out_dir / "existing_dir";
+        std::filesystem::create_directories(existing_dir);
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", existing_dir),
+            std::invalid_argument
+        );
+
+        // Missing parent directory and file-as-parent directory
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.out_dir / "no_such_dir" / "out.ini"),
+            std::invalid_argument
+        );
+        const auto file_parent = env.out_dir / "regular_file";
+        std::ofstream(file_parent, std::ios::binary) << "not a dir";
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", file_parent / "out.ini"),
+            std::invalid_argument
+        );
+
+        // Self-overwrite rejection preserves archive integrity
+        const auto archive_size_before = std::filesystem::file_size(env.test_file);
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.test_file, {}, true),
+            std::invalid_argument
+        );
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.test_file, {}, false),
+            std::invalid_argument
+        );
+        REQUIRE(std::filesystem::file_size(env.test_file) == archive_size_before);
+
+        // Symlink destination rejection (when Windows privileges permit symlink creation)
+        const auto symlink_target = env.out_dir / "real_target.txt";
+        std::ofstream(symlink_target, std::ios::binary) << "REAL";
+        const auto symlink_dest = env.out_dir / "dest_link.txt";
+        std::error_code sym_ec;
+        std::filesystem::create_symlink(symlink_target, symlink_dest, sym_ec);
+        if (!sym_ec) {
+            REQUIRE_THROWS_AS(
+                archive.extract_entry_to_file("data/small.ini", symlink_dest, {}, true),
+                BigSecurityError
+            );
+            REQUIRE(read_file_str(symlink_target) == "REAL");
+        }
+
+        // Exclusive Windows lock on existing destination triggers BigArchiveError and cleans up temp file
+        const auto locked_dest = env.out_dir / "locked_dest.ini";
+        std::ofstream(locked_dest, std::ios::binary) << "LOCKED_ORIGINAL";
+        {
+            lotm::big::testing::ScopedExclusiveFileLock dest_lock(locked_dest);
+            REQUIRE(dest_lock.is_locked());
+            REQUIRE_THROWS_AS(
+                archive.extract_entry_to_file("data/small.ini", locked_dest, {}, true),
+                BigArchiveError
+            );
+            REQUIRE_THROWS_AS(
+                archive.extract_entry_to_file("data/small.ini", locked_dest, {}, false),
+                BigArchiveError
+            );
+        }
+        REQUIRE(read_file_str(locked_dest) == "LOCKED_ORIGINAL");
+        REQUIRE(count_lotm_tmp(env.out_dir) == 0);
+
+        // Locked source archive triggers BigArchiveError on ifstream open
+        {
+            lotm::big::testing::ScopedExclusiveFileLock src_lock(env.test_file);
+            REQUIRE(src_lock.is_locked());
+            REQUIRE_THROWS_AS(
+                archive.extract_entry_to_file("data/small.ini", env.out_dir / "never.ini"),
+                BigArchiveError
+            );
+        }
+
+        // Truncated archive bounds trigger BigFormatError
+        BigEntry oob_entry{ 99999999u, 16u, "oob.bin" };
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file(oob_entry, env.out_dir / "oob.bin"),
+            BigFormatError
+        );
+        std::filesystem::resize_file(env.test_file, archive_size_before - 1024);
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file(large_entry, env.out_dir / "trunc.bin"),
+            BigFormatError
+        );
+
+        // Deleted source archive triggers file_size error -> BigArchiveError
+        std::filesystem::remove(env.test_file);
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.out_dir / "deleted.ini"),
+            BigArchiveError
+        );
+
+        // Closed archive guards
+        archive.close();
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file("data/small.ini", env.out_dir / "closed1.ini"),
+            BigArchiveError
+        );
+        REQUIRE_THROWS_AS(
+            archive.extract_entry_to_file(large_entry, env.out_dir / "closed2.bin"),
+            BigArchiveError
+        );
+    }
+}

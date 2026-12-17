@@ -78,8 +78,20 @@ class BigArchive:
     ) -> None: ...
     def resolve(self, entry_name: str) -> BigEntry: ...
     def read_entry(
-        self, entry: str | BigEntry, max_bytes: int | None = None
+        self,
+        entry: str | BigEntry,
+        max_bytes: int | None = None,
+        *,
+        offset: int = 0,
     ) -> bytes: ...
+    def extract_entry_to_file(
+        self,
+        entry_name: str | BigEntry,
+        destination_file: str | os.PathLike[str],
+        *,
+        progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+        atomic: bool = True,
+    ) -> int: ...
     def stream_entry(
         self,
         entry: str | BigEntry,
@@ -253,7 +265,21 @@ class BigOverlay:
         create_directories: bool = True,
         safe_mode: bool = False,
     ) -> None: ...
-    def read_entry(self, entry_name: str, max_bytes: int | None = None) -> bytes: ...
+    def read_entry(
+        self,
+        entry_name: str,
+        max_bytes: int | None = None,
+        *,
+        offset: int = 0,
+    ) -> bytes: ...
+    def extract_entry_to_file(
+        self,
+        entry_name: str,
+        destination_file: str | os.PathLike[str],
+        *,
+        progress_callback: Callable[[ProgressReport], bool | None] | None = None,
+        atomic: bool = True,
+    ) -> int: ...
     def stream_entry(
         self, entry_name: str, chunk_callback: Callable[[memoryview], bool | None]
     ) -> None: ...
