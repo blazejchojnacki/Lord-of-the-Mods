@@ -131,7 +131,7 @@ def test_ini_allowed_child_specs_and_validate_move() -> None:
     root_err = doc.validate_move(draw, doc)
     assert root_err is not None and "root level" in root_err
 
-    other_doc = ini.ConstructFile("other.ini")
+    other_doc = ini.parse_ini("other.ini", file_content="")
     foreign_err = doc.validate_move(hero_a, other_doc)
     assert foreign_err is not None and "does not belong" in foreign_err
 
