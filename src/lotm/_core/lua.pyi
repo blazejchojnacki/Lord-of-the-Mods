@@ -265,6 +265,8 @@ class LuaParser:
         file_content: str | None = None,
         allow_ini_comments: bool = False,
         dialect: LuaDialectInput = ...,
+        *,
+        max_bytes: int | None = None,
     ) -> LuaDocument: ...
     @staticmethod
     def parse_string(
@@ -281,6 +283,8 @@ def parse_lua_buffer(
     strict: bool = False,
     allow_ini_comments: bool = False,
     dialect: LuaDialectInput = ...,
+    *,
+    max_bytes: int | None = None,
 ) -> LuaDocument: ...
 def available_dialects() -> list[LuaDialectInfo]: ...
 def resolve_dialect(dialect: LuaDialectInput) -> LuaDialect: ...

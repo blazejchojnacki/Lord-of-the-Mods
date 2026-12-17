@@ -156,7 +156,8 @@ namespace lotm::lua {
             bool strict = false,
             std::optional<std::string_view> file_content = std::nullopt,
             bool allow_ini_comments = false,
-            LuaDialectId dialect = DEFAULT_LUA_DIALECT
+            LuaDialectId dialect = DEFAULT_LUA_DIALECT,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         [[nodiscard]] static LuaDocument parse_buffer(
@@ -164,7 +165,8 @@ namespace lotm::lua {
             std::span<const std::uint8_t> buffer,
             bool strict = false,
             bool allow_ini_comments = false,
-            LuaDialectId dialect = DEFAULT_LUA_DIALECT
+            LuaDialectId dialect = DEFAULT_LUA_DIALECT,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         [[nodiscard]] static LuaDocument parse_string(

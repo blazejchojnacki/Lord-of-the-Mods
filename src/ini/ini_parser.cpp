@@ -285,20 +285,22 @@ namespace lotm::ini {
     ConstructFile::ConstructFile(
         std::string file_name,
         bool is_strict,
-        std::optional<std::string> content
+        std::optional<std::string> content,
+        std::optional<std::size_t> max_bytes
     )
         : name(std::move(file_name)),
         strict(is_strict),
         file_content(std::move(content)) {
         if (!name.empty()) {
-            construct();
+            construct(false, max_bytes);
         }
     }
 
     ConstructFile::ConstructFile(
         std::string file_name,
         bool is_strict,
-        std::span<const uint8_t> buffer
+        std::span<const uint8_t> buffer,
+        std::optional<std::size_t> max_bytes
     )
         : name(std::move(file_name)),
         strict(is_strict) {
@@ -312,12 +314,12 @@ namespace lotm::ini {
             );
             std::string transcoded;
             lotm::core::SourceTextMetadata source_meta{};
-            const std::string_view utf8_view = detail::prepare_utf8_view(raw_view, transcoded, nullptr, &source_meta);
+            const std::string_view utf8_view = detail::prepare_utf8_view(raw_view, transcoded, nullptr, &source_meta, max_bytes);
             construct_from_utf8_view(utf8_view, false, source_meta);
         }
     }
 
-    void ConstructFile::construct(bool preserve_metadata) {
+    void ConstructFile::construct(bool preserve_metadata, std::optional<std::size_t> max_bytes) {
         if (!detail::is_supported_config_ext(name)) {
             throw IniParseError("file " + name + " invalid.");
         }
@@ -325,7 +327,7 @@ namespace lotm::ini {
         if (file_content.has_value()) {
             std::string transcoded;
             lotm::core::SourceTextMetadata source_meta{};
-            const std::string_view utf8_view = detail::prepare_utf8_view(*file_content, transcoded, nullptr, &source_meta);
+            const std::string_view utf8_view = detail::prepare_utf8_view(*file_content, transcoded, nullptr, &source_meta, max_bytes);
             if (!transcoded.empty()) {
                 *file_content = std::move(transcoded);
             }
@@ -341,15 +343,15 @@ namespace lotm::ini {
             throw IniIoError("INI/INC file not found: " + name);
         }
 
-        detail::MMapFile mmap{ fs_path };
+        detail::MMapFile mmap{ fs_path, max_bytes };
         std::string transcoded;
         lotm::core::SourceTextMetadata source_meta{};
-        const std::string_view utf8_view = detail::prepare_utf8_view(mmap.view(), transcoded, nullptr, &source_meta);
+        const std::string_view utf8_view = detail::prepare_utf8_view(mmap.view(), transcoded, nullptr, &source_meta, max_bytes);
         construct_from_utf8_view(utf8_view, preserve_metadata, source_meta);
     }
 
-    void ConstructFile::construct_with_metadata() {
-        construct(true);
+    void ConstructFile::construct_with_metadata(std::optional<std::size_t> max_bytes) {
+        construct(true, max_bytes);
     }
 
     void ConstructFile::construct_from_utf8_view(

@@ -257,6 +257,8 @@ namespace lotm::ini {
         std::size_t source_line{ 0 };
         std::size_t source_end_line{ 0 };
 
+        [[nodiscard]] CommentNode clone() const { return *this; }
+
         [[nodiscard]] bool operator==(const CommentNode& other) const noexcept {
             return text == other.text;
         }
@@ -269,6 +271,19 @@ namespace lotm::ini {
         std::string text{};
         std::string comment{};
         std::size_t source_line{ 0 };
+
+        [[nodiscard]] StatementNode clone() const { return *this; }
+
+        /**
+         * @brief Mutates key and value in-place while preserving separator style when `has_equals` is omitted.
+         * @throws std::invalid_argument If `key` is empty, contains whitespace/`=`/newlines, or `value` contains newlines.
+         * @throws IniSecurityError If `key` exceeds SAGE_MAX_IDENTIFIER_LEN.
+         */
+        void set_key_value(
+            std::string_view key,
+            std::string_view value,
+            std::optional<bool> has_equals = std::nullopt
+        );
 
         [[nodiscard]] std::string_view key() const noexcept {
             if (const auto parsed = detail::parse_statement_key_value(text)) {
@@ -304,6 +319,8 @@ namespace lotm::ini {
         std::string comment{};
         std::size_t source_line{ 0 };
 
+        [[nodiscard]] IncludeNode clone() const { return *this; }
+
         /**
          * @brief Returns normalized path with surrounding whitespace/quotes stripped and forward slashes.
          */
@@ -335,6 +352,8 @@ namespace lotm::ini {
         std::string text{};
         std::string comment{};
         std::size_t source_line{ 0 };
+
+        [[nodiscard]] DefineNode clone() const { return *this; }
 
         [[nodiscard]] bool operator==(const DefineNode& other) const noexcept {
             return text == other.text && comment == other.comment;
@@ -379,6 +398,22 @@ namespace lotm::ini {
             source_end_line(src_end_line) {
             validate_sage_bounds(name, identifier);
         }
+
+        [[nodiscard]] ScriptNode clone() const { return *this; }
+
+        /**
+         * @brief Atomically validates 32-bit SAGE bounds and updates one or more ScriptNode fields in-place.
+         * @throws IniSecurityError If the resulting name or identifier exceeds SAGE bounds (no fields modified).
+         */
+        void update(
+            std::optional<std::string> new_name = std::nullopt,
+            std::optional<std::string> new_identifier = std::nullopt,
+            std::optional<std::string> new_comment = std::nullopt,
+            std::optional<std::string> new_header_comment = std::nullopt,
+            std::optional<std::string> new_end_token = std::nullopt,
+            std::optional<std::string> new_end_comment = std::nullopt,
+            std::optional<std::vector<std::string>> new_content = std::nullopt
+        );
 
         [[nodiscard]] std::string print(
             int level = 0,
@@ -455,6 +490,23 @@ namespace lotm::ini {
         ConstructLevel& operator=(ConstructLevel&&) noexcept;
 
         [[nodiscard]] ConstructLevel clone() const { return *this; }
+
+        /**
+         * @brief Atomically validates 32-bit SAGE bounds and updates one or more ConstructLevel fields in-place.
+         * @throws IniSecurityError If the resulting property, delimiter, or args exceed SAGE bounds (no fields modified).
+         */
+        void update(
+            std::optional<std::string> new_delimiter = std::nullopt,
+            std::optional<std::vector<std::string>> new_args = std::nullopt,
+            std::optional<std::string> new_property = std::nullopt,
+            std::optional<bool> new_has_equals = std::nullopt,
+            std::optional<std::string> new_comment = std::nullopt,
+            std::optional<std::string> new_header_comment = std::nullopt,
+            std::optional<std::string> new_end_token = std::nullopt,
+            std::optional<std::string> new_end_comment = std::nullopt,
+            std::optional<bool> new_expects_equals = std::nullopt,
+            std::optional<Arity> new_expected_arity = std::nullopt
+        );
 
         [[nodiscard]] ConstructLevel* find_block(
             std::string_view target_delimiter,
