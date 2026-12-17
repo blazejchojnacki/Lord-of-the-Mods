@@ -1382,3 +1382,122 @@ TEST_CASE("INI Diagnostics: ConstructFile::validate() embedded BeginScript Lua v
         CHECK(cf_named.validate(false).empty());
     }
 }
+
+TEST_CASE("DelimiterGroup::allowed_child_specs and ConstructFile::validate_move", "[ini][schema][validate_move]") {
+    SECTION("allowed_child_specs returns structured metadata including optional wrappers and StructuredValue") {
+        const DelimiterGroup custom(
+            {
+                { "Object" },
+                { "AddModule", "ReplaceModule" },
+                { "Draw =", "= OVERRIDE" }
+            },
+            { 1 },
+            "CustomObject"
+        );
+
+        const auto root_specs = custom.allowed_child_specs();
+        REQUIRE(root_specs.size() == 1);
+        CHECK(root_specs[0].raw_token == "Object");
+        CHECK(root_specs[0].delimiter == "Object");
+        CHECK_FALSE(root_specs[0].expects_equals);
+        CHECK_FALSE(root_specs[0].is_structured_value);
+        CHECK_FALSE(root_specs[0].is_optional_wrapper);
+
+        // From Object, optional wrappers AND fallthrough Draw / = OVERRIDE are returned
+        const auto obj_specs = custom.allowed_child_specs("Object");
+        REQUIRE(obj_specs.size() == 4);
+        CHECK(obj_specs[0].delimiter == "AddModule");
+        CHECK(obj_specs[0].is_optional_wrapper);
+        CHECK(obj_specs[2].raw_token == "Draw =");
+        CHECK(obj_specs[2].delimiter == "Draw");
+        CHECK(obj_specs[2].expects_equals);
+        CHECK_FALSE(obj_specs[2].is_structured_value);
+        CHECK_FALSE(obj_specs[2].is_optional_wrapper);
+        CHECK(obj_specs[3].raw_token == "= OVERRIDE");
+        CHECK(obj_specs[3].delimiter == "OVERRIDE");
+        CHECK(obj_specs[3].expects_equals);
+        CHECK(obj_specs[3].is_structured_value);
+
+        // From optional wrapper AddModule, only level 2 (non-optional) is allowed (no stacking)
+        const auto wrap_specs = custom.allowed_child_specs("AddModule", 1);
+        REQUIRE(wrap_specs.size() == 2);
+        CHECK(wrap_specs[0].delimiter == "Draw");
+        CHECK(wrap_specs[1].delimiter == "OVERRIDE");
+
+        // Invalid or out-of-range queries return empty
+        CHECK(custom.allowed_child_specs("Bad == =").empty());
+        CHECK(custom.allowed_child_specs("Object", 99).empty());
+        CHECK(DelimiterGroup{}.allowed_child_specs().empty());
+    }
+
+    SECTION("ConstructFile::validate_move enforces ownership, cycles, schema, optional wrappers, ScriptNode, and MAX_INI_DEPTH") {
+        const std::string ini_src =
+            "Object HeroA\n"
+            "    AddModule\n"
+            "        Draw = W3DScriptedModelDraw TagA\n"
+            "            BeginScript\n"
+            "                x = 1\n"
+            "            EndScript\n"
+            "        End\n"
+            "    End\n"
+            "End\n"
+            "Object HeroB\n"
+            "    ReplaceModule\n"
+            "        Body = ActiveBody TagB\n"
+            "        End\n"
+            "    End\n"
+            "End\n";
+
+        ConstructFile doc{ "object.ini", true, ini_src };
+        ConstructLevel* hero_a = doc.find_block("Object", { "HeroA" });
+        ConstructLevel* hero_b = doc.find_block("Object", { "HeroB" });
+        REQUIRE(hero_a != nullptr);
+        REQUIRE(hero_b != nullptr);
+
+        ConstructLevel* add_mod = hero_a->find_block("AddModule");
+        ConstructLevel* rep_mod = hero_b->find_block("ReplaceModule");
+        ConstructLevel* draw = add_mod->find_block("Draw");
+        REQUIRE(add_mod != nullptr);
+        REQUIRE(rep_mod != nullptr);
+        REQUIRE(draw != nullptr);
+
+        // Valid move: Draw from AddModule into HeroB directly or into ReplaceModule
+        CHECK_FALSE(doc.validate_move(draw, hero_b).has_value());
+        CHECK_FALSE(doc.validate_move(draw, rep_mod).has_value());
+
+        // Null / foreign source or target rejected
+        CHECK(doc.validate_move(nullptr, hero_b).has_value());
+        ConstructLevel foreign{ "Object", { "Ghost" } };
+        CHECK(doc.validate_move(&foreign, hero_b).has_value());
+        CHECK(doc.validate_move(draw, &foreign).has_value());
+
+        // Cycle rejection: moving HeroA into itself or descendant Draw
+        const auto self_cycle = doc.validate_move(hero_a, hero_a);
+        REQUIRE(self_cycle.has_value());
+        CHECK(self_cycle->find("itself or one of its descendants") != std::string::npos);
+        CHECK(doc.validate_move(hero_a, draw).has_value());
+
+        // Non-stackable optional wrapper rejection: AddModule into ReplaceModule
+        const auto stack_err = doc.validate_move(add_mod, rep_mod);
+        REQUIRE(stack_err.has_value());
+        CHECK(stack_err->find("optional wrapper") != std::string::npos);
+
+        // Schema root rejection: Draw cannot move to file root
+        const auto root_err = doc.validate_move(draw, nullptr);
+        REQUIRE(root_err.has_value());
+        CHECK(root_err->find("not allowed at root level") != std::string::npos);
+
+        // Depth limit rejection for ScriptNode and ConstructLevel
+        ConstructFile deep_doc;
+        deep_doc.name = "deep.inc";
+        deep_doc.start_level = static_cast<int>(MAX_INI_DEPTH - 1);
+        ConstructLevel outer{ "Block", {}, "", false, "", "", "End" };
+        ScriptNode script{ "BeginScript" };
+        deep_doc.append(std::move(outer));
+        deep_doc.append(std::move(script));
+        const ConstructLevel* outer_ptr = &std::get<ConstructLevel>(deep_doc[0]);
+        const ScriptNode* script_ptr = &std::get<ScriptNode>(deep_doc[1]);
+        CHECK_FALSE(deep_doc.validate_move(script_ptr, nullptr).has_value());
+        CHECK(deep_doc.validate_move(script_ptr, outer_ptr).has_value());
+    }
+}

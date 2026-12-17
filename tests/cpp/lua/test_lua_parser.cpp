@@ -593,5 +593,13 @@ TEST_CASE("LuaParser enforces MAX_LUA_DEPTH and MAX_LUA_SCRIPT_SIZE security lim
         ScopedLuaTempDir temp;
         const fs::path big_path = temp.write_file("oversized.lua", oversized);
         REQUIRE_THROWS_AS(LuaParser::parse_file(lotm::core::to_utf8(big_path)), LuaSecurityError);
+
+        // Optional max_bytes ceiling on string, buffer, and disk file
+        const std::string small_src = "local x = 1\n";
+        const fs::path small_path = temp.write_file("small.lua", small_src);
+        CHECK_NOTHROW(LuaParser::parse_file("small.lua", true, std::string_view(small_src), false, DEFAULT_LUA_DIALECT, small_src.size()));
+        CHECK_THROWS_AS(LuaParser::parse_file("small.lua", true, std::string_view(small_src), false, DEFAULT_LUA_DIALECT, 4), LuaSecurityError);
+        CHECK_THROWS_AS(LuaParser::parse_file(lotm::core::to_utf8(small_path), true, std::nullopt, false, DEFAULT_LUA_DIALECT, 4), LuaSecurityError);
+        CHECK_THROWS_AS(LuaParser::parse_file("small.lua", true, std::string_view(small_src), false, DEFAULT_LUA_DIALECT, MAX_LUA_SCRIPT_SIZE + 1), std::invalid_argument);
     }
 }
