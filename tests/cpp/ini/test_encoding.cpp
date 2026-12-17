@@ -143,4 +143,44 @@ TEST_CASE("UTF-8 BOM stripping, UTF-16LE/BE, Windows-1252 fallback, and binary s
         CHECK(txt_out == "Price: \xE2\x82\xAC 100 - Cr\xC3\xA9" "dits");
         CHECK(txt_delims.empty());
     }
+
+    SECTION("ConstructFile tracks source_line_ending, has_bom, preserve_trailing_newline, and to_bytes()") {
+        const std::string crlf_bom = "\xEF\xBB\xBFWeapon GondorSword\r\n    Damage = 40\r\nEnd";
+        ConstructFile cf{ "sword.ini", true, crlf_bom };
+        CHECK(cf.source_encoding == "utf-8-sig");
+        CHECK(cf.source_line_ending == lotm::core::LineEnding::CrLf);
+        CHECK(cf.has_bom);
+        CHECK_FALSE(cf.has_trailing_newline);
+
+        // clone() preserves encoding and line-ending metadata
+        const ConstructFile cloned = cf.clone();
+        CHECK(cloned.source_line_ending == lotm::core::LineEnding::CrLf);
+        CHECK(cloned.has_bom);
+        CHECK_FALSE(cloned.has_trailing_newline);
+
+        // Default print() remains backwards-compatible (End\n\n)
+        CHECK(cf.print().ends_with("End\n\n"));
+
+        // preserve_trailing_newline=true matches original EOF newline absence
+        IniFormatOptions preserve_opts{};
+        preserve_opts.preserve_trailing_newline = true;
+        CHECK(cf.print(preserve_opts).ends_with("End"));
+        CHECK_FALSE(cf.print(preserve_opts).ends_with("End\n"));
+
+        // to_bytes() preserves BOM, CRLF, and absent trailing newline by default
+        const auto encoded = cf.to_bytes();
+        CHECK(encoded.encoding == "utf-8-sig");
+        CHECK(encoded.data == "\xEF\xBB\xBFWeapon GondorSword\r\n    Damage = 40\r\nEnd");
+
+        // Explicitly targeting utf-8 suppresses BOM and LF overrides CRLF
+        const auto utf8_lf = cf.to_bytes(std::nullopt, "utf-8", lotm::core::LineEnding::Lf);
+        CHECK(utf8_lf.encoding == "utf-8");
+        CHECK(utf8_lf.data == "Weapon GondorSword\n    Damage = 40\nEnd");
+
+        // File with single trailing newline keeps single trailing newline under preserve_trailing_newline=true
+        ConstructFile cf_nl{ "sword_nl.ini", true, "Weapon A\nEnd\n\nWeapon B\nEnd\n" };
+        CHECK(cf_nl.has_trailing_newline);
+        const auto nl_bytes = cf_nl.to_bytes();
+        CHECK(nl_bytes.data == "Weapon A\nEnd\n\nWeapon B\nEnd\n");
+    }
 }
