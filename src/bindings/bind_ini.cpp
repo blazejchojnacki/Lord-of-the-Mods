@@ -959,7 +959,7 @@ namespace lotm::python {
                     return self.validate_move(source_ptr, target_lvl, idx_opt);
                 },
                 nb::arg("source_node"),
-                nb::arg("target_parent"),
+                nb::arg("target_parent").none(),
                 nb::arg("target_index") = nb::none(),
                 "Validates whether moving source_node under target_parent is legal, returning None if valid or an error reason string")
             .def("validate", [](const lotm::ini::ConstructFile& self,
