@@ -460,17 +460,21 @@ namespace lotm::python {
                 bool strict,
                 std::optional<std::string_view> file_content,
                 bool allow_ini_comments,
-                nb::handle dialect) {
+                nb::handle dialect,
+                std::optional<Py_ssize_t> max_bytes) {
                     const std::string path_str = to_utf8(file_path);
                     const lotm::lua::LuaDialectId resolved = resolve_py_lua_dialect(dialect);
+                    const auto limit = parse_py_max_bytes(max_bytes, lotm::lua::MAX_LUA_SCRIPT_SIZE);
                     nb::gil_scoped_release release;
-                    return lotm::lua::LuaParser::parse_file(path_str, strict, file_content, allow_ini_comments, resolved);
+                    return lotm::lua::LuaParser::parse_file(path_str, strict, file_content, allow_ini_comments, resolved, limit);
                 },
                 nb::arg("file_path"),
                 nb::arg("strict") = false,
                 nb::arg("file_content") = nb::none(),
                 nb::arg("allow_ini_comments") = false,
                 nb::arg("dialect") = lotm::lua::DEFAULT_LUA_DIALECT,
+                nb::kw_only(),
+                nb::arg("max_bytes") = nb::none(),
                 "Parses a standalone .lua file from disk or an in-memory string")
             .def_static("parse_string", [](std::string_view source,
                 std::string_view source_name,
@@ -492,18 +496,22 @@ namespace lotm::python {
             nb::object file_buffer,
             bool strict,
             bool allow_ini_comments,
-            nb::handle dialect) {
+            nb::handle dialect,
+            std::optional<Py_ssize_t> max_bytes) {
                 const std::string path_str = to_utf8(file_path);
                 const lotm::lua::LuaDialectId resolved = resolve_py_lua_dialect(dialect);
+                const auto limit = parse_py_max_bytes(max_bytes, lotm::lua::MAX_LUA_SCRIPT_SIZE);
                 ScopedPyBuffer py_buf(file_buffer);
                 nb::gil_scoped_release release;
-                return lotm::lua::LuaParser::parse_buffer(path_str, py_buf.as_span(), strict, allow_ini_comments, resolved);
+                return lotm::lua::LuaParser::parse_buffer(path_str, py_buf.as_span(), strict, allow_ini_comments, resolved, limit);
             },
             nb::arg("file_path"),
             nb::arg("file_buffer"),
             nb::arg("strict") = false,
             nb::arg("allow_ini_comments") = false,
             nb::arg("dialect") = lotm::lua::DEFAULT_LUA_DIALECT,
+            nb::kw_only(),
+            nb::arg("max_bytes") = nb::none(),
             "Parses a .lua file directly from a Python Buffer Protocol object zero-copy");
 
         sub.def("available_dialects", &build_dialect_infos,

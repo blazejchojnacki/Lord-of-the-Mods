@@ -35,6 +35,7 @@ def test_public_strings_exports_all_symbols() -> None:
         "StatementNode",
         "StrAmbiguousMatchError",
         "StrChildNode",
+        "StrDiagnostic",
         "StrDocEntry",
         "StrDocument",
         "StrEntry",

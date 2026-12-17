@@ -93,13 +93,15 @@ namespace lotm::ini {
         explicit ConstructFile(
             std::string file_name,
             bool is_strict = false,
-            std::optional<std::string> content = std::nullopt
+            std::optional<std::string> content = std::nullopt,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         explicit ConstructFile(
             std::string file_name,
             bool is_strict,
-            std::span<const uint8_t> buffer
+            std::span<const uint8_t> buffer,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         /**
@@ -124,8 +126,11 @@ namespace lotm::ini {
             return copy;
         }
 
-        void construct(bool preserve_metadata = false);
-        void construct_with_metadata();
+        void construct(
+            bool preserve_metadata = false,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        );
+        void construct_with_metadata(std::optional<std::size_t> max_bytes = std::nullopt);
 
         [[nodiscard]] ConstructLevel* find_block(
             std::string_view target_delimiter,
@@ -227,6 +232,18 @@ namespace lotm::ini {
 
         bool move_to(const void* node_ptr, ConstructFile& destination, std::size_t index);
         bool move_to(const void* node_ptr, ConstructLevel& destination, std::size_t index);
+
+        /**
+         * @brief Validates whether moving `source_ptr` under `target_parent` (nullptr for file root)
+         *        respects ownership, cycles, schema nesting, non-stackable optional wrappers,
+         *        .inc start_level, ScriptNode depth, and MAX_INI_DEPTH.
+         * @return `std::nullopt` if valid, or a human-readable rejection reason string.
+         */
+        [[nodiscard]] std::optional<std::string> validate_move(
+            const void* source_ptr,
+            const ConstructLevel* target_parent = nullptr,
+            std::optional<std::size_t> target_index = std::nullopt
+        ) const;
 
         [[nodiscard]] std::vector<IniDiagnostic> validate(
             bool validate_scripts = true,

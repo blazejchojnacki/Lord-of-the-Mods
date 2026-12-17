@@ -40,6 +40,19 @@ namespace lotm::ini::detail {
         return ends_with_ci(path, ".ini") || ends_with_ci(path, ".inc");
     }
 
+    [[nodiscard]] inline std::size_t resolve_max_ini_bytes(std::optional<std::size_t> max_bytes) {
+        if (!max_bytes.has_value()) {
+            return MAX_INI_FILE_SIZE;
+        }
+        if (*max_bytes > MAX_INI_FILE_SIZE) {
+            throw std::invalid_argument(
+                "max_bytes (" + std::to_string(*max_bytes) +
+                ") exceeds MAX_INI_FILE_SIZE (" + std::to_string(MAX_INI_FILE_SIZE) + ")."
+            );
+        }
+        return *max_bytes;
+    }
+
     /**
      * @brief Ensures a raw file view is valid UTF-8, detecting BOM/UTF-16/CP1252,
      *        and translating core exceptions into INI domain exceptions.
@@ -48,11 +61,13 @@ namespace lotm::ini::detail {
         std::string_view raw_view,
         std::string& transcoded_storage,
         lotm::core::TextEncoding* detected_encoding = nullptr,
-        lotm::core::SourceTextMetadata* detected_metadata = nullptr
+        lotm::core::SourceTextMetadata* detected_metadata = nullptr,
+        std::optional<std::size_t> max_bytes = std::nullopt
     ) {
+        const std::size_t limit = resolve_max_ini_bytes(max_bytes);
         try {
             return lotm::core::prepare_utf8_view(
-                raw_view, transcoded_storage, MAX_INI_FILE_SIZE, detected_encoding, detected_metadata
+                raw_view, transcoded_storage, limit, detected_encoding, detected_metadata
             );
         }
         catch (const lotm::core::FileSizeLimitError& err) {
@@ -74,8 +89,11 @@ namespace lotm::ini::detail {
      */
     class MMapFile {
     public:
-        explicit MMapFile(const std::filesystem::path& path)
-            : inner_(open_checked(path)) {
+        explicit MMapFile(
+            const std::filesystem::path& path,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        )
+            : inner_(open_checked(path, resolve_max_ini_bytes(max_bytes))) {
         }
 
         MMapFile(const MMapFile&) = delete;
@@ -89,9 +107,12 @@ namespace lotm::ini::detail {
         }
 
     private:
-        [[nodiscard]] static lotm::core::MMapFile open_checked(const std::filesystem::path& path) {
+        [[nodiscard]] static lotm::core::MMapFile open_checked(
+            const std::filesystem::path& path,
+            std::size_t max_bytes
+        ) {
             try {
-                return lotm::core::MMapFile(path, MAX_INI_FILE_SIZE);
+                return lotm::core::MMapFile(path, max_bytes);
             }
             catch (const lotm::core::FileSizeLimitError& err) {
                 throw IniSecurityError(err.what());

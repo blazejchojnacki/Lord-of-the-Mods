@@ -31,6 +31,9 @@ from lotm._core.ini import (
     Arity as Arity,
 )
 from lotm._core.ini import (
+    ChildDelimiterSpec as ChildDelimiterSpec,
+)
+from lotm._core.ini import (
     CommentNode as CommentNode,
 )
 from lotm._core.ini import (
@@ -141,6 +144,7 @@ __all__ = [
     "SUPPORTED_EXTENSIONS",
     "Arity",
     "AstNode",
+    "ChildDelimiterSpec",
     "CommentNode",
     "ConstructFile",
     "ConstructLevel",

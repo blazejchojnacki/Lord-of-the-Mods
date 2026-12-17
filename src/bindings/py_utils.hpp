@@ -91,6 +91,24 @@ namespace lotm::python {
     }
 
     /**
+     * @brief Validates an optional Python `max_bytes` ceiling against `[0, hard_cap]`.
+     */
+    [[nodiscard]] inline std::optional<std::size_t> parse_py_max_bytes(
+        const std::optional<Py_ssize_t>& max_bytes,
+        std::size_t hard_cap = lotm::core::MAX_TEXT_FILE_SIZE
+    ) {
+        if (!max_bytes.has_value()) {
+            return std::nullopt;
+        }
+        if (*max_bytes < 0 || static_cast<std::size_t>(*max_bytes) > hard_cap) {
+            throw nanobind::value_error(
+                ("max_bytes must be between 0 and " + std::to_string(hard_cap) + ".").c_str()
+            );
+        }
+        return static_cast<std::size_t>(*max_bytes);
+    }
+
+    /**
      * @brief Normalizes signed Python sequence indices with bounds validation.
      */
     [[nodiscard]] inline std::size_t normalize_py_index(Py_ssize_t index, std::size_t size) {

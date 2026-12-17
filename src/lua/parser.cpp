@@ -1310,10 +1310,19 @@ namespace lotm::lua {
         bool strict,
         std::optional<std::string_view> file_content,
         bool allow_ini_comments,
-        LuaDialectId dialect
+        LuaDialectId dialect,
+        std::optional<std::size_t> max_bytes
     ) {
         if (!ends_with_ci(file_path, ".lua")) {
             throw LuaParseError("Invalid .lua file path or extension: " + std::string{ file_path });
+        }
+
+        const std::size_t effective_max = max_bytes.value_or(MAX_LUA_SCRIPT_SIZE);
+        if (effective_max > MAX_LUA_SCRIPT_SIZE) {
+            throw std::invalid_argument(
+                "max_bytes (" + std::to_string(effective_max) +
+                ") exceeds MAX_LUA_SCRIPT_SIZE (" + std::to_string(MAX_LUA_SCRIPT_SIZE) + ")."
+            );
         }
 
         std::optional<lotm::core::MMapFile> mmap;
@@ -1328,7 +1337,7 @@ namespace lotm::lua {
                 throw LuaIoError("Lua script file not found: " + std::string{ file_path });
             }
             try {
-                mmap.emplace(fs_path, MAX_LUA_SCRIPT_SIZE);
+                mmap.emplace(fs_path, effective_max);
             }
             catch (const lotm::core::FileSizeLimitError& err) {
                 throw LuaSecurityError(err.what());
@@ -1344,7 +1353,7 @@ namespace lotm::lua {
         lotm::core::SourceTextMetadata source_meta{};
         try {
             utf8_view = lotm::core::prepare_utf8_view(
-                raw_view, transcoded, MAX_LUA_SCRIPT_SIZE, nullptr, &source_meta
+                raw_view, transcoded, effective_max, nullptr, &source_meta
             );
         }
         catch (const lotm::core::FileSizeLimitError& err) {
@@ -1359,13 +1368,14 @@ namespace lotm::lua {
         std::span<const std::uint8_t> buffer,
         bool strict,
         bool allow_ini_comments,
-        LuaDialectId dialect
+        LuaDialectId dialect,
+        std::optional<std::size_t> max_bytes
     ) {
         const std::string_view raw_view(
             buffer.empty() ? "" : reinterpret_cast<const char*>(buffer.data()),
             buffer.size()
         );
-        return parse_file(file_path, strict, raw_view, allow_ini_comments, dialect);
+        return parse_file(file_path, strict, raw_view, allow_ini_comments, dialect, max_bytes);
     }
 
     LuaDocument LuaParser::parse_string(

@@ -16,6 +16,7 @@ from typing import TypeAlias
 from lotm._core import ini as _ini
 
 Arity = _ini.Arity
+ChildDelimiterSpec = _ini.ChildDelimiterSpec
 DelimiterGroup = _ini.DelimiterGroup
 CommentNode = _ini.CommentNode
 StatementNode = _ini.StatementNode
@@ -84,6 +85,7 @@ def parse_ini(
     *,
     strict: bool = False,
     file_content: str | Buffer | None = None,
+    max_bytes: int | None = None,
 ) -> ConstructFile:
     """
     Parse a SAGE .ini or .inc configuration file into a ConstructFile AST.
@@ -97,6 +99,9 @@ def parse_ini(
     file_content : str | Buffer | None, default=None
         Optional in-memory string or binary buffer protocol object (e.g. bytes, memoryview).
         Reads from disk when None.
+    max_bytes : int | None, default=None
+        Optional upper bound in bytes (between ``0`` and ``MAX_INI_FILE_SIZE``) checked
+        on the opened handle before memory-mapping or parsing.
 
     Returns
     -------
@@ -111,6 +116,8 @@ def parse_ini(
         If `file_content` is `None` and the file cannot be opened or mapped from disk.
     IniSecurityError
         If SAGE engine depth, file-size, or buffer bounds are exceeded.
+    ValueError
+        If `max_bytes` is negative or exceeds `MAX_INI_FILE_SIZE`.
 
     Examples
     --------
@@ -118,4 +125,6 @@ def parse_ini(
     >>> len(doc)
     1
     """
-    return ConstructFile(os.fspath(file_path), strict, file_content)
+    return ConstructFile(
+        os.fspath(file_path), strict, file_content, max_bytes=max_bytes
+    )

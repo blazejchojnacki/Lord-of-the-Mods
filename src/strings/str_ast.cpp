@@ -10,9 +10,11 @@
 #include <strings/str_ast.hpp>
 
 #include <core/string_utils.hpp>
+#include <core/text_utils.hpp>
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -410,6 +412,178 @@ namespace lotm::strings {
             }
         }
         return removed_count;
+    }
+
+    void StrEntry::update(
+        std::optional<std::string> new_category,
+        std::optional<std::string> new_identifier,
+        std::optional<std::string> new_comment,
+        std::optional<std::string> new_header_comment,
+        std::optional<std::string> new_end_token,
+        std::optional<std::string> new_end_comment
+    ) {
+        const std::string_view eff_cat = new_category.has_value()
+            ? std::string_view{ *new_category }
+            : std::string_view{ category };
+        const std::string_view eff_ident = new_identifier.has_value()
+            ? std::string_view{ *new_identifier }
+            : std::string_view{ identifier };
+        validate_str_bounds(eff_cat, eff_ident);
+
+        if (new_category.has_value()) {
+            category = std::move(*new_category);
+        }
+        if (new_identifier.has_value()) {
+            identifier = std::move(*new_identifier);
+        }
+        if (new_comment.has_value()) {
+            comment = std::move(*new_comment);
+        }
+        if (new_header_comment.has_value()) {
+            header_comment = std::move(*new_header_comment);
+        }
+        if (new_end_token.has_value()) {
+            end_token = std::move(*new_end_token);
+        }
+        if (new_end_comment.has_value()) {
+            end_comment = std::move(*new_end_comment);
+        }
+    }
+
+    std::map<std::string, std::vector<std::size_t>> StrDocument::find_duplicates() const {
+        std::map<std::string, std::vector<std::size_t>> grouped;
+        for (std::size_t idx = 0; idx < entries.size(); ++idx) {
+            const auto* entry = std::get_if<StrEntry>(&entries[idx]);
+            if (entry == nullptr) {
+                continue;
+            }
+            const std::string_view cat = trim_view(entry->category);
+            const std::string ident = lotm::core::collapse_whitespace(entry->identifier);
+            std::string key;
+            key.reserve(cat.size() + 1 + ident.size());
+            for (const char ch : cat) {
+                key.push_back(static_cast<char>(
+                    (ch >= 'A' && ch <= 'Z') ? (ch + ('a' - 'A')) : ch
+                ));
+            }
+            if (!ident.empty()) {
+                key.push_back(':');
+                for (const char ch : ident) {
+                    key.push_back(static_cast<char>(
+                        (ch >= 'A' && ch <= 'Z') ? (ch + ('a' - 'A')) : ch
+                    ));
+                }
+            }
+            grouped[std::move(key)].push_back(idx);
+        }
+
+        std::map<std::string, std::vector<std::size_t>> duplicates;
+        for (auto& [key, indices] : grouped) {
+            if (indices.size() > 1) {
+                duplicates.emplace(key, std::move(indices));
+            }
+        }
+        return duplicates;
+    }
+
+    std::vector<StrDiagnostic> StrDocument::validate() const {
+        std::vector<StrDiagnostic> diagnostics;
+        const std::string loc_prefix = name.empty() ? std::string{} : (" in " + name);
+
+        for (const auto& item : entries) {
+            std::visit([&](const auto& node) {
+                using NodeT = std::decay_t<decltype(node)>;
+                if constexpr (std::is_same_v<NodeT, StatementNode>) {
+                    const std::string_view trimmed = trim_view(node.text);
+                    std::size_t first_end = 0;
+                    while (first_end < trimmed.size() && !is_ascii_space(trimmed[first_end])) {
+                        ++first_end;
+                    }
+                    const std::string_view first_tok = trimmed.substr(0, first_end);
+                    if (!first_tok.empty() && lotm::core::is_end_keyword(first_tok)) {
+                        diagnostics.push_back(StrDiagnostic{
+                            "Unexpected closing keyword '" + std::string{ first_tok } +
+                                "' outside entry" + loc_prefix,
+                            DiagnosticSeverity::Error,
+                            node.source_line,
+                            1,
+                            "stray-end"
+                        });
+                    }
+                    else {
+                        diagnostics.push_back(StrDiagnostic{
+                            "Unexpected statement outside entry" + loc_prefix + ": " + node.text,
+                            DiagnosticSeverity::Error,
+                            node.source_line,
+                            1,
+                            "orphan-statement"
+                        });
+                    }
+                }
+                else if constexpr (std::is_same_v<NodeT, StrEntry>) {
+                    const std::string label = node.identifier.empty()
+                        ? node.category
+                        : (node.category + ":" + node.identifier);
+                    const std::string_view end_trimmed = trim_view(node.end_token);
+                    std::size_t end_tok_len = 0;
+                    while (end_tok_len < end_trimmed.size() && !is_ascii_space(end_trimmed[end_tok_len])) {
+                        ++end_tok_len;
+                    }
+                    const std::string_view end_first = end_trimmed.substr(0, end_tok_len);
+                    if (end_first.empty() || !lotm::core::is_end_keyword(end_first) ||
+                        (node.source_line > 0 && node.source_end_line == 0)) {
+                        diagnostics.push_back(StrDiagnostic{
+                            "Unclosed .str entry '" + label + "'" + loc_prefix,
+                            DiagnosticSeverity::Error,
+                            node.source_line,
+                            1,
+                            "unclosed-entry"
+                        });
+                    }
+                    if (trim_view(node.category).empty() || trim_view(node.identifier).empty()) {
+                        diagnostics.push_back(StrDiagnostic{
+                            "Invalid .str entry header '" + label + "': missing category or identifier" + loc_prefix,
+                            DiagnosticSeverity::Error,
+                            node.source_line,
+                            1,
+                            "missing-identifier"
+                        });
+                    }
+                    if (node.category.size() > SAGE_MAX_BLOCK_NAME_LEN ||
+                        node.identifier.size() > SAGE_MAX_IDENTIFIER_LEN) {
+                        diagnostics.push_back(StrDiagnostic{
+                            "Entry '" + label + "' exceeds legacy 32-bit SAGE buffer limits" + loc_prefix,
+                            DiagnosticSeverity::Error,
+                            node.source_line,
+                            1,
+                            "bounds-exceeded"
+                        });
+                    }
+                }
+            }, item);
+        }
+
+        const auto duplicates = find_duplicates();
+        for (const auto& [canonical_key, indices] : duplicates) {
+            const std::size_t first_idx = indices.front();
+            for (std::size_t k = 1; k < indices.size(); ++k) {
+                const std::size_t dup_idx = indices[k];
+                const auto& dup_entry = std::get<StrEntry>(entries[dup_idx]);
+                const std::string label = dup_entry.identifier.empty()
+                    ? dup_entry.category
+                    : (dup_entry.category + ":" + dup_entry.identifier);
+                diagnostics.push_back(StrDiagnostic{
+                    "Duplicate .str key '" + label + "' (canonical '" + canonical_key +
+                        "', first defined at entry index " + std::to_string(first_idx) + ")" + loc_prefix,
+                    DiagnosticSeverity::Warning,
+                    dup_entry.source_line,
+                    1,
+                    "duplicate-key"
+                });
+            }
+        }
+
+        return diagnostics;
     }
 
 } // namespace lotm::strings

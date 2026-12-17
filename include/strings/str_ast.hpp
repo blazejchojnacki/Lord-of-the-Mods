@@ -16,6 +16,8 @@
 #include <strings/exceptions.hpp>
 
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -84,12 +86,46 @@ namespace lotm::strings {
     };
 
     /**
+     * @brief Severity level for a .str document validation diagnostic.
+     */
+    enum class DiagnosticSeverity : std::uint8_t {
+        Error,
+        Warning
+    };
+
+    /**
+     * @brief Returns the canonical lowercase label for a DiagnosticSeverity value.
+     */
+    [[nodiscard]] constexpr std::string_view diagnostic_severity_label(DiagnosticSeverity severity) noexcept {
+        return severity == DiagnosticSeverity::Warning ? "warning" : "error";
+    }
+
+    /**
+     * @brief Structured AST validation diagnostic for a SAGE .str localization document.
+     */
+    struct StrDiagnostic {
+        std::string message{};
+        DiagnosticSeverity severity{ DiagnosticSeverity::Error };
+        std::size_t line{ 0 };
+        std::size_t column{ 0 };
+        std::string code{};
+
+        [[nodiscard]] bool operator==(const StrDiagnostic&) const = default;
+    };
+
+    /**
      * @brief Represents a standalone or entry-internal comment inside a .str document.
      */
     struct CommentNode {
         std::string text{};
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
 
-        [[nodiscard]] bool operator==(const CommentNode&) const = default;
+        [[nodiscard]] CommentNode clone() const { return *this; }
+
+        [[nodiscard]] bool operator==(const CommentNode& other) const noexcept {
+            return text == other.text;
+        }
     };
 
     /**
@@ -98,8 +134,14 @@ namespace lotm::strings {
     struct StatementNode {
         std::string text{};
         std::string comment{};
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
 
-        [[nodiscard]] bool operator==(const StatementNode&) const = default;
+        [[nodiscard]] StatementNode clone() const { return *this; }
+
+        [[nodiscard]] bool operator==(const StatementNode& other) const noexcept {
+            return text == other.text && comment == other.comment;
+        }
     };
 
     /**
@@ -118,6 +160,8 @@ namespace lotm::strings {
         std::string end_token{ DEFAULT_END };
         std::string end_comment{};
         StableVector<StrChildNode> items{};
+        std::size_t source_line{ 0 };
+        std::size_t source_end_line{ 0 };
 
         StrEntry() = default;
 
@@ -128,7 +172,9 @@ namespace lotm::strings {
             std::string hdr_cmt = "",
             std::string end_tok = "End",
             std::string end_cmt = "",
-            StableVector<StrChildNode> itms = {}
+            StableVector<StrChildNode> itms = {},
+            std::size_t src_line = 0,
+            std::size_t src_end_line = 0
         )
             : category(std::move(cat)),
             identifier(std::move(ident)),
@@ -136,18 +182,41 @@ namespace lotm::strings {
             header_comment(std::move(hdr_cmt)),
             end_token(std::move(end_tok)),
             end_comment(std::move(end_cmt)),
-            items(std::move(itms)) {
+            items(std::move(itms)),
+            source_line(src_line),
+            source_end_line(src_end_line) {
             validate_str_bounds(category, identifier);
         }
 
         [[nodiscard]] StrEntry clone() const { return *this; }
+
+        /**
+         * @brief Atomically validates 32-bit SAGE bounds and updates one or more StrEntry fields in-place.
+         * @throws StrSecurityError If the resulting category or identifier exceeds SAGE bounds (no fields modified).
+         */
+        void update(
+            std::optional<std::string> new_category = std::nullopt,
+            std::optional<std::string> new_identifier = std::nullopt,
+            std::optional<std::string> new_comment = std::nullopt,
+            std::optional<std::string> new_header_comment = std::nullopt,
+            std::optional<std::string> new_end_token = std::nullopt,
+            std::optional<std::string> new_end_comment = std::nullopt
+        );
 
         [[nodiscard]] std::optional<std::string> get_text() const;
         void set_text(std::string_view text);
 
         [[nodiscard]] std::string print(const StrFormatOptions& options = {}) const;
 
-        [[nodiscard]] bool operator==(const StrEntry&) const = default;
+        [[nodiscard]] bool operator==(const StrEntry& other) const noexcept {
+            return category == other.category &&
+                identifier == other.identifier &&
+                comment == other.comment &&
+                header_comment == other.header_comment &&
+                end_token == other.end_token &&
+                end_comment == other.end_comment &&
+                items == other.items;
+        }
     };
 
     /**
@@ -238,6 +307,14 @@ namespace lotm::strings {
          * @return Number of nodes removed.
          */
         std::size_t remove_by_ptrs(std::span<const void* const> targets);
+
+        [[nodiscard]] std::vector<StrDiagnostic> validate() const;
+
+        /**
+         * @brief Finds duplicate case-insensitive localization keys and returns their 0-based indices
+         *        into `entries`, keyed by lowercase canonical `'category:identifier'`.
+         */
+        [[nodiscard]] std::map<std::string, std::vector<std::size_t>> find_duplicates() const;
 
         [[nodiscard]] std::string print(const StrFormatOptions& options = {}) const;
 

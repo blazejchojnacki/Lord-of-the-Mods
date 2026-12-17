@@ -356,4 +356,80 @@ TEST_CASE("StrEntry and StrDocument serialization with lossless and StrFormatOpt
             "orphan ; s\n\n"
         );
     }
+
+    SECTION("source_line/source_end_line tracking, leaf clone(), atomic update(), find_duplicates(), validate(), and max_bytes") {
+        const std::string src =
+            "; top comment 1\n"
+            "; top comment 2\n"
+            "\n"
+            "OBJECT:Hero\n"
+            "    \"Aragorn\"\n"
+            "End\n"
+            "object:hero\n"
+            "    \"Strider\"\n"
+            "End\n";
+
+        const StrDocument doc = StrParser::parse_file("lotr.str", true, src);
+        REQUIRE(doc.entries.size() == 3);
+        const auto& cmt = std::get<CommentNode>(doc.entries[0]);
+        CHECK(cmt.source_line == 1);
+        CHECK(cmt.source_end_line == 2);
+        CHECK(cmt == CommentNode{ "; top comment 1\n; top comment 2", 99, 100 });
+        CHECK(cmt.clone() == cmt);
+
+        const auto& e0 = std::get<StrEntry>(doc.entries[1]);
+        CHECK(e0.source_line == 4);
+        CHECK(e0.source_end_line == 6);
+        const auto& stmt0 = std::get<StatementNode>(e0.items[0]);
+        CHECK(stmt0.source_line == 5);
+        CHECK(stmt0.source_end_line == 5);
+        CHECK(stmt0.clone() == stmt0);
+
+        // find_duplicates returns lowercase canonical key -> 0-based indices into entries
+        const auto dups = doc.find_duplicates();
+        REQUIRE(dups.size() == 1);
+        REQUIRE(dups.count("object:hero") == 1);
+        CHECK(dups.at("object:hero") == std::vector<std::size_t>{ 1, 2 });
+
+        // validate() emits warning for duplicate key
+        const auto diags = doc.validate();
+        REQUIRE(diags.size() == 1);
+        CHECK(diags[0].severity == DiagnosticSeverity::Warning);
+        CHECK(diags[0].code == "duplicate-key");
+        CHECK(diags[0].line == 7);
+
+        // validate() mirrors StrParser errors (stray-end, orphan-statement, unclosed-entry, missing-identifier, bounds-exceeded)
+        StrDocument bad_doc;
+        bad_doc.name = "bad.str";
+        bad_doc.entries.emplace_back(StatementNode{ "End", "", 1, 1 });
+        bad_doc.entries.emplace_back(StatementNode{ "\"Orphan\"", "", 2, 2 });
+        bad_doc.entries.emplace_back(StrEntry{ "OBJECT", "", "", "", "NotEnd", "", {}, 3, 0 });
+        StrEntry oversized{ "OBJECT", "Ok" };
+        oversized.category = std::string(SAGE_MAX_BLOCK_NAME_LEN + 1, 'C');
+        bad_doc.entries.emplace_back(std::move(oversized));
+
+        const auto bad_diags = bad_doc.validate();
+        auto has_diag = [&](std::string_view code) {
+            return std::ranges::any_of(bad_diags, [&](const StrDiagnostic& d) { return d.code == code; });
+        };
+        CHECK(has_diag("stray-end"));
+        CHECK(has_diag("orphan-statement"));
+        CHECK(has_diag("unclosed-entry"));
+        CHECK(has_diag("missing-identifier"));
+        CHECK(has_diag("bounds-exceeded"));
+
+        // Atomic StrEntry::update()
+        StrEntry entry{ "OBJECT", "Old" };
+        entry.update("GUI", "New", "; c", "; h", "End", "; e");
+        CHECK(entry.category == "GUI");
+        CHECK(entry.identifier == "New");
+        CHECK_THROWS_AS(entry.update(std::string(SAGE_MAX_BLOCK_NAME_LEN + 1, 'X'), "ShouldNotApply"), StrSecurityError);
+        CHECK(entry.category == "GUI");
+        CHECK(entry.identifier == "New");
+
+        // Optional max_bytes ceiling on StrParser
+        CHECK_NOTHROW(StrParser::parse_file("ok.str", true, src, src.size()));
+        CHECK_THROWS_AS(StrParser::parse_file("ok.str", true, src, 8), StrSecurityError);
+        CHECK_THROWS_AS(StrParser::parse_file("ok.str", true, src, MAX_STR_FILE_SIZE + 1), std::invalid_argument);
+    }
 }

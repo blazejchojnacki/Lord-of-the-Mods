@@ -620,3 +620,114 @@ TEST_CASE("ConstructLevel and ConstructFile positional mutations and deep clone(
     CHECK(cloned_doc.empty());
     CHECK(doc.size() == 2);
 }
+
+TEST_CASE("Leaf clone(), StatementNode::set_key_value(), atomic update(), and max_bytes", "[ini][ast][ergonomics]") {
+    SECTION("Leaf nodes clone cleanly with independent storage") {
+        CommentNode c{ "; hello", 3, 4 };
+        CommentNode c_copy = c.clone();
+        CHECK(c_copy == c);
+        CHECK(c_copy.source_line == 3);
+        c_copy.text = "; changed";
+        CHECK(c.text == "; hello");
+
+        StatementNode s{ "Damage = 10", "; dmg", 5 };
+        StatementNode s_copy = s.clone();
+        CHECK(s_copy == s);
+        s_copy.text = "Damage = 20";
+        CHECK(s.text == "Damage = 10");
+
+        IncludeNode inc{ "\"a.inc\"", "; inc", 6 };
+        IncludeNode inc_copy = inc.clone();
+        CHECK(inc_copy == inc);
+        inc_copy.raw_path = "\"b.inc\"";
+        CHECK(inc.raw_path == "\"a.inc\"");
+
+        DefineNode def{ "#define X 1", "; def", 7 };
+        DefineNode def_copy = def.clone();
+        CHECK(def_copy == def);
+        def_copy.text = "#define X 2";
+        CHECK(def.text == "#define X 1");
+
+        ScriptNode scr{ "BeginScript", "OnInit", "; lead", "; hdr", "EndScript", "; end", { "x = 1" }, 8, 10 };
+        ScriptNode scr_copy = scr.clone();
+        CHECK(scr_copy == scr);
+        scr_copy.content.push_back("y = 2");
+        CHECK(scr.content.size() == 1);
+    }
+
+    SECTION("StatementNode::set_key_value preserves separator style and enforces validation") {
+        StatementNode s1{ "Damage   =   10", "" };
+        s1.set_key_value("FireDamage", "25");
+        CHECK(s1.text == "FireDamage   =   25");
+
+        StatementNode s2{ "Damage=10", "" };
+        s2.set_key_value("Range", "50");
+        CHECK(s2.text == "Range=50");
+
+        StatementNode s3{ "Flag   YES", "" };
+        s3.set_key_value("Active", "NO");
+        CHECK(s3.text == "Active   NO");
+
+        // Explicit has_equals toggle
+        s3.set_key_value("Active", "YES", true);
+        CHECK(s3.text == "Active = YES");
+        s3.set_key_value("Active", "NO", false);
+        CHECK(s3.text == "Active NO");
+
+        // Empty value and empty original statement
+        StatementNode s4{ "Key =", "" };
+        s4.set_key_value("Key2", "Val");
+        CHECK(s4.text == "Key2 = Val");
+        s4.set_key_value("Key2", "");
+        CHECK(s4.text == "Key2 =");
+
+        StatementNode s_empty;
+        s_empty.set_key_value("BareFlag", "");
+        CHECK(s_empty.text == "BareFlag");
+        s_empty.set_key_value("BareFlag", "1");
+        CHECK(s_empty.text == "BareFlag = 1");
+
+        // Strong exception safety on invalid inputs
+        const std::string before = s1.text;
+        CHECK_THROWS_AS(s1.set_key_value("", "1"), std::invalid_argument);
+        CHECK_THROWS_AS(s1.set_key_value("Bad Key", "1"), std::invalid_argument);
+        CHECK_THROWS_AS(s1.set_key_value("Bad=Key", "1"), std::invalid_argument);
+        CHECK_THROWS_AS(s1.set_key_value("Bad\vKey", "1"), std::invalid_argument);
+        CHECK_THROWS_AS(s1.set_key_value("GoodKey", "line1\nline2"), std::invalid_argument);
+        CHECK_THROWS_AS(s1.set_key_value(std::string(SAGE_MAX_IDENTIFIER_LEN + 1, 'K'), "1"), IniSecurityError);
+        CHECK(s1.text == before);
+    }
+
+    SECTION("ConstructLevel::update and ScriptNode::update enforce atomic SAGE bounds") {
+        ConstructLevel lvl{ "Object", { "Hero" } };
+        lvl.update("ChildObject", std::vector<std::string>{ "Hero2", "Hero" }, std::string{}, false, "; c", "; h", "End", "; e", false, Arity::Two);
+        CHECK(lvl.delimiter == "ChildObject");
+        CHECK(lvl.args == std::vector<std::string>{ "Hero2", "Hero" });
+        CHECK(lvl.expected_arity == Arity::Two);
+
+        // Failing bounds check leaves all fields untouched
+        const std::string over(SAGE_MAX_BLOCK_NAME_LEN + 1, 'X');
+        CHECK_THROWS_AS(lvl.update(over, std::vector<std::string>{ "Changed" }), IniSecurityError);
+        CHECK(lvl.delimiter == "ChildObject");
+        CHECK(lvl.args == std::vector<std::string>{ "Hero2", "Hero" });
+
+        ScriptNode scr{ "BeginScript", "Init" };
+        scr.update("BeginScript", "Updated", "; c", "; h", "EndScript", "; e", std::vector<std::string>{ "a = 1" });
+        CHECK(scr.identifier == "Updated");
+        CHECK(scr.content == std::vector<std::string>{ "a = 1" });
+
+        CHECK_THROWS_AS(scr.update(over, "ShouldNotApply"), IniSecurityError);
+        CHECK(scr.identifier == "Updated");
+    }
+
+    SECTION("ConstructFile honors optional max_bytes ceiling on string and buffer") {
+        const std::string content = "Weapon Sword\n    Damage = 10\nEnd\n";
+        CHECK_NOTHROW(ConstructFile("w.ini", true, content, content.size()));
+        CHECK_THROWS_AS(ConstructFile("w.ini", true, content, content.size() - 1), IniSecurityError);
+        CHECK_THROWS_AS(ConstructFile("w.ini", true, content, MAX_INI_FILE_SIZE + 1), std::invalid_argument);
+
+        const std::span<const uint8_t> buf(reinterpret_cast<const uint8_t*>(content.data()), content.size());
+        CHECK_NOTHROW(ConstructFile("w.ini", true, buf, content.size()));
+        CHECK_THROWS_AS(ConstructFile("w.ini", true, buf, 4), IniSecurityError);
+    }
+}
