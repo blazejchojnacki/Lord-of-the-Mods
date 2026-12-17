@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <core/encoding.hpp>
 #include <core/exceptions.hpp>
 #include <core/sage_limits.hpp>
 #include <core/stable_vector.hpp>
@@ -61,6 +62,7 @@ namespace lotm::strings {
         bool normalize_header_spacing{ false };
         bool normalize_comments{ false };
         bool coalesce_blank_lines{ false };
+        bool preserve_trailing_newline{ false };
 
         /**
          * @brief Returns a preset enabling all .str style normalization rules.
@@ -73,7 +75,8 @@ namespace lotm::strings {
                 true,
                 true,
                 true,
-                true
+                true,
+                false
             };
         }
 
@@ -158,6 +161,9 @@ namespace lotm::strings {
     struct StrDocument : SequenceMixin<StrDocument, StrDocEntry> {
         std::string name{};
         std::string source_encoding{ "utf-8" };
+        lotm::core::LineEnding source_line_ending{ lotm::core::LineEnding::Lf };
+        bool has_bom{ false };
+        bool has_trailing_newline{ true };
         StableVector<StrDocEntry> entries{};
         std::vector<std::string> errors{};
 
@@ -234,6 +240,14 @@ namespace lotm::strings {
         std::size_t remove_by_ptrs(std::span<const void* const> targets);
 
         [[nodiscard]] std::string print(const StrFormatOptions& options = {}) const;
+
+        [[nodiscard]] lotm::core::EncodeResult to_bytes(
+            const std::optional<StrFormatOptions>& options = std::nullopt,
+            std::optional<std::string_view> encoding = std::nullopt,
+            std::optional<lotm::core::LineEnding> line_ending = std::nullopt,
+            bool strict_encoding = true,
+            bool preserve_trailing_newline = true
+        ) const;
 
         [[nodiscard]] bool operator==(const StrDocument& other) const {
             return name == other.name &&

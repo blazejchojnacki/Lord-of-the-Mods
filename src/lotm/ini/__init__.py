@@ -46,6 +46,12 @@ from lotm._core.ini import (
     DelimiterGroup as DelimiterGroup,
 )
 from lotm._core.ini import (
+    EncodeResult as EncodeResult,
+)
+from lotm._core.ini import (
+    EncodingError as EncodingError,
+)
+from lotm._core.ini import (
     IncludeNode as IncludeNode,
 )
 from lotm._core.ini import (
@@ -141,6 +147,8 @@ __all__ = [
     "DefineNode",
     "DelimiterGroup",
     "DiagnosticSeverity",
+    "EncodeResult",
+    "EncodingError",
     "IncludeNode",
     "IniAmbiguousMatchError",
     "IniDiagnostic",

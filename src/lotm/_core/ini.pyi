@@ -14,6 +14,15 @@ from collections.abc import Buffer, Iterator, Sequence
 from pathlib import Path
 from typing import Literal, Self, TypeAlias, overload
 
+from . import (
+    EncodeResult as EncodeResult,
+)
+from . import (
+    EncodingError as EncodingError,
+)
+from . import (
+    LineEndingLiteral as LineEndingLiteral,
+)
 from .lua import (
     LuaDialectInput,
     LuaFormatOptions,
@@ -110,6 +119,7 @@ class IniFormatOptions:
     coalesce_blank_lines: bool
     format_scripts: bool
     lua_options: LuaFormatOptions | None
+    preserve_trailing_newline: bool
     def __init__(
         self,
         indent: str = "    ",
@@ -121,6 +131,7 @@ class IniFormatOptions:
         coalesce_blank_lines: bool = False,
         format_scripts: bool = False,
         lua_options: LuaFormatOptions | None = None,
+        preserve_trailing_newline: bool = False,
     ) -> None: ...
     @staticmethod
     def canonical(*, indent: str = "    ") -> IniFormatOptions: ...
@@ -314,6 +325,10 @@ class ConstructFile:
     ) -> None: ...
     @property
     def source_encoding(self) -> str: ...
+    @property
+    def source_line_ending(self) -> LineEndingLiteral: ...
+    @property
+    def has_bom(self) -> bool: ...
     def construct(self, preserve_metadata: bool = False) -> None: ...
     def construct_with_metadata(self) -> None: ...
     def append(self, item: AstNode) -> None: ...
@@ -362,6 +377,15 @@ class ConstructFile:
     ) -> list[IniDiagnostic]: ...
     def repair(self, unsafe: bool = False) -> list[IniDiagnostic]: ...
     def print(self, options: IniFormatOptions | None = None) -> str: ...
+    def to_bytes(
+        self,
+        options: IniFormatOptions | None = None,
+        *,
+        encoding: str | None = None,
+        line_ending: LineEndingLiteral | None = None,
+        strict_encoding: bool = True,
+        preserve_trailing_newline: bool = True,
+    ) -> EncodeResult: ...
     def __eq__(self, other: object) -> bool: ...
 
 def recognize_structure(

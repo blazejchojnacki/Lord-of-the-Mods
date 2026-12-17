@@ -86,6 +86,8 @@ namespace lotm::python {
         nb::exception<lotm::lua::LuaSecurityError>(sub, "LuaSecurityError", exc_lua);
 
         sub.attr("LuaScriptWarning") = nb::borrow<nb::object>(get_or_create_lua_script_warning());
+        sub.attr("EncodeResult") = m.attr("EncodeResult");
+        sub.attr("EncodingError") = m.attr("EncodingError");
 
         sub.attr("LEVEL_INDENT") = std::string{ lotm::lua::LEVEL_INDENT };
         sub.attr("MAX_LUA_DEPTH") = lotm::lua::MAX_LUA_DEPTH;
@@ -382,6 +384,13 @@ namespace lotm::python {
                 },
                 "UTF-8 Lua source text (assigning automatically re-parses structural metadata)")
             .def_ro("source_encoding", &lotm::lua::LuaDocument::source_encoding, "Detected source character encoding")
+            .def_prop_ro("source_line_ending",
+                [](const lotm::lua::LuaDocument& self) {
+                    return std::string{ lotm::core::line_ending_str(self.source_line_ending) };
+                },
+                "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
+            .def_ro("has_bom", &lotm::lua::LuaDocument::has_bom,
+                "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
             .def_ro("dialect", &lotm::lua::LuaDocument::dialect, "Active LuaDialect profile")
             .def_ro("allow_ini_comments", &lotm::lua::LuaDocument::allow_ini_comments,
                 "True when SAGE INI ';' and '//' comments are enabled")
@@ -413,6 +422,29 @@ namespace lotm::python {
                 },
                 nb::arg("options") = nb::none(),
                 "Returns source verbatim when options is None, or formats deterministically with options")
+            .def("to_bytes", [](const lotm::lua::LuaDocument& self,
+                const std::optional<lotm::lua::LuaFormatOptions>& options,
+                std::optional<std::string_view> encoding,
+                std::optional<std::string_view> line_ending,
+                bool strict_encoding,
+                bool preserve_trailing_newline) {
+                    const auto parsed_le = parse_py_line_ending(line_ending);
+                    nb::gil_scoped_release release;
+                    return self.to_bytes(
+                        options,
+                        encoding,
+                        parsed_le,
+                        strict_encoding,
+                        preserve_trailing_newline
+                    );
+                },
+                nb::arg("options") = nb::none(),
+                nb::kw_only(),
+                nb::arg("encoding") = nb::none(),
+                nb::arg("line_ending") = nb::none(),
+                nb::arg("strict_encoding") = true,
+                nb::arg("preserve_trailing_newline") = true,
+                "Serializes and encodes the Lua document into raw bytes preserving source encoding, BOM, and line endings")
             .def("__eq__", [](const lotm::lua::LuaDocument& self, const lotm::lua::LuaDocument& other) {
                 return self == other;
             })

@@ -32,6 +32,8 @@ def test_public_lua_exports_all_symbols() -> None:
         "SAGE_API_VARIADIC",
         "SUPPORTED_EXTENSIONS",
         "DiagnosticSeverity",
+        "EncodeResult",
+        "EncodingError",
         "LuaCallSite",
         "LuaDialect",
         "LuaDialectInfo",
@@ -106,6 +108,9 @@ def test_constants_enums_and_exception_hierarchy() -> None:
     assert issubclass(lua.LuaSecurityError, lua.LuaError)
     assert issubclass(lua.LuaScriptWarning, UserWarning)
     assert ini.LuaScriptWarning is lua.LuaScriptWarning
+    assert lua.EncodeResult is lotm.EncodeResult
+    assert lua.EncodingError is lotm.EncodingError
+    assert issubclass(lua.EncodingError, ValueError)
 
 
 def test_dialect_discovery_and_resolution() -> None:

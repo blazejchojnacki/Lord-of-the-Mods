@@ -611,4 +611,32 @@ namespace lotm::lua {
         return format_lua(source, *options).formatted_text;
     }
 
+    lotm::core::EncodeResult LuaDocument::to_bytes(
+        const std::optional<LuaFormatOptions>& options,
+        std::optional<std::string_view> encoding,
+        std::optional<lotm::core::LineEnding> line_ending,
+        bool strict_encoding,
+        bool preserve_trailing_newline
+    ) const {
+        std::string rendered = print(options);
+        if (options.has_value() && preserve_trailing_newline && !has_trailing_newline && rendered.ends_with('\n')) {
+            rendered.pop_back();
+        }
+
+        lotm::core::SourceTextMetadata meta{};
+        meta.encoding = lotm::core::parse_encoding_name(source_encoding).value_or(lotm::core::TextEncoding::Utf8);
+        meta.line_ending = source_line_ending;
+        meta.has_bom = has_bom;
+        meta.has_trailing_newline = has_trailing_newline;
+
+        return lotm::core::encode_text(
+            rendered,
+            meta,
+            encoding,
+            line_ending,
+            strict_encoding,
+            name
+        );
+    }
+
 } // namespace lotm::lua

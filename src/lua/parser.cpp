@@ -1199,7 +1199,7 @@ namespace lotm::lua {
         [[nodiscard]] LuaDocument build_document_from_utf8(
             std::string_view source_name,
             std::string_view utf8_source,
-            lotm::core::TextEncoding detected_encoding,
+            const lotm::core::SourceTextMetadata& source_meta,
             bool strict,
             bool allow_ini_comments,
             LuaDialectId dialect
@@ -1207,7 +1207,10 @@ namespace lotm::lua {
             LuaDocument doc;
             doc.name = std::string{ source_name };
             doc.source = std::string{ utf8_source };
-            doc.source_encoding = std::string{ lotm::core::encoding_name(detected_encoding) };
+            doc.source_encoding = std::string{ lotm::core::encoding_name(source_meta.encoding) };
+            doc.source_line_ending = source_meta.line_ending;
+            doc.has_bom = source_meta.has_bom;
+            doc.has_trailing_newline = source_meta.has_trailing_newline;
             doc.dialect = dialect;
             doc.allow_ini_comments = allow_ini_comments;
 
@@ -1250,6 +1253,9 @@ namespace lotm::lua {
         temp.name = name;
         temp.source = source;
         temp.source_encoding = source_encoding;
+        temp.source_line_ending = source_line_ending;
+        temp.has_bom = has_bom;
+        temp.has_trailing_newline = has_trailing_newline;
         temp.dialect = dialect;
         temp.allow_ini_comments = allow_ini_comments;
 
@@ -1290,6 +1296,9 @@ namespace lotm::lua {
         temp.name = name;
         temp.source = std::move(new_source);
         temp.source_encoding = source_encoding;
+        temp.source_line_ending = source_line_ending;
+        temp.has_bom = has_bom;
+        temp.has_trailing_newline = !temp.source.empty() && temp.source.back() == '\n';
         temp.dialect = dialect;
         temp.allow_ini_comments = allow_ini_comments;
         temp.reparse(strict);
@@ -1332,17 +1341,17 @@ namespace lotm::lua {
 
         std::string transcoded;
         std::string_view utf8_view;
-        lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
+        lotm::core::SourceTextMetadata source_meta{};
         try {
             utf8_view = lotm::core::prepare_utf8_view(
-                raw_view, transcoded, MAX_LUA_SCRIPT_SIZE, &detected
+                raw_view, transcoded, MAX_LUA_SCRIPT_SIZE, nullptr, &source_meta
             );
         }
         catch (const lotm::core::FileSizeLimitError& err) {
             throw LuaSecurityError(err.what());
         }
 
-        return build_document_from_utf8(file_path, utf8_view, detected, strict, allow_ini_comments, dialect);
+        return build_document_from_utf8(file_path, utf8_view, source_meta, strict, allow_ini_comments, dialect);
     }
 
     LuaDocument LuaParser::parse_buffer(
@@ -1368,17 +1377,17 @@ namespace lotm::lua {
     ) {
         std::string transcoded;
         std::string_view utf8_view;
-        lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
+        lotm::core::SourceTextMetadata source_meta{};
         try {
             utf8_view = lotm::core::prepare_utf8_view(
-                source, transcoded, MAX_LUA_SCRIPT_SIZE, &detected
+                source, transcoded, MAX_LUA_SCRIPT_SIZE, nullptr, &source_meta
             );
         }
         catch (const lotm::core::FileSizeLimitError& err) {
             throw LuaSecurityError(err.what());
         }
 
-        return build_document_from_utf8(source_name, utf8_view, detected, strict, allow_ini_comments, dialect);
+        return build_document_from_utf8(source_name, utf8_view, source_meta, strict, allow_ini_comments, dialect);
     }
 
     std::vector<LuaDiagnostic> validate_lua(

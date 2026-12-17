@@ -48,6 +48,7 @@ def _resolve_str_format_options(
             normalize_header_spacing=ini_options.normalize_header_spacing,
             normalize_comments=ini_options.normalize_comments,
             coalesce_blank_lines=ini_options.coalesce_blank_lines,
+            preserve_trailing_newline=ini_options.preserve_trailing_newline,
         )
     return StrFormatOptions()
 

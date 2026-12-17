@@ -13,11 +13,14 @@
 #include <nanobind/make_iterator.h>
 #include <nanobind/stl/vector.h>
 
+#include <core/encoding.hpp>
 #include <core/stable_vector.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -70,6 +73,22 @@ namespace lotm::python {
             );
         }
     };
+
+    /**
+     * @brief Parses an optional Python line_ending literal ('\n' or '\r\n') into lotm::core::LineEnding.
+     */
+    [[nodiscard]] inline std::optional<lotm::core::LineEnding> parse_py_line_ending(
+        const std::optional<std::string_view>& value
+    ) {
+        if (!value.has_value()) {
+            return std::nullopt;
+        }
+        const auto parsed = lotm::core::parse_line_ending(*value);
+        if (!parsed.has_value()) {
+            throw nanobind::value_error("Invalid line_ending (expected '\\n' or '\\r\\n').");
+        }
+        return *parsed;
+    }
 
     /**
      * @brief Normalizes signed Python sequence indices with bounds validation.
