@@ -1083,6 +1083,7 @@ class WorkspaceIndex:
             extracted_constructs: list[ConstructDefinition] = []
             extracted_calls: list[ScriptCallSite] = []
             extracted_subobjects: list[SubObjectReference] = []
+            script_errors: list[FileIndexError] = []
             if ini_doc is not None:
                 for err in ini_doc.errors:
                     entry_errors.append(_make_file_index_error(entry, err))
@@ -1094,7 +1095,7 @@ class WorkspaceIndex:
                     constructs_out=extracted_constructs,
                     calls_out=extracted_calls,
                     subobjects_out=extracted_subobjects,
-                    errors_out=entry_errors,
+                    errors_out=script_errors,
                 )
 
             # Commit only after parsing and embedded script extraction complete cleanly.
@@ -1114,6 +1115,7 @@ class WorkspaceIndex:
             ]
             new_subobjects.extend(extracted_subobjects)
             remaining_errors.extend(entry_errors)
+            remaining_errors.extend(script_errors)
 
             self._constructs = tuple(
                 sorted(new_constructs, key=lambda c: c.source_entry.key)
