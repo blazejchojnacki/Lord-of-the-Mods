@@ -61,6 +61,7 @@ from .duplicates import (
 from .index import (
     WorkspaceIndex,
     _normalize_block_class,
+    _primary_construct_name,
 )
 from .preprocessor import (
     _format_block_label,
@@ -69,7 +70,13 @@ from .preprocessor import (
     _parse_define_text,
     _strip_script_comments,
 )
-from .sources import WorkspaceInput, WorkspaceSource
+from .sources import (
+    ProgressCallback,
+    WorkspaceDocumentsReleasedError,
+    WorkspaceInput,
+    WorkspaceSource,
+    _report_progress,
+)
 from .tracer import (
     _ensure_workspace_index,
     _extract_construct_tokens,
@@ -196,9 +203,12 @@ def _collect_missing_construct_references(
 ) -> tuple[MissingConstructReference, ...]:
     """Detect missing ChildObject/ObjectReskin parents and typed property targets."""
     defined_construct_keys: set[tuple[str, str]] = {
-        (_construct_namespace(d.block_class).lower(), d.name.lower())
+        (
+            _construct_namespace(d.delimiter).lower(),
+            _primary_construct_name(d).lower(),
+        )
         for d in index.constructs
-        if d.is_top_level and d.name
+        if d.is_top_level and _primary_construct_name(d)
     }
     defined_define_names: set[str] = {
         d.name.lower() for d in index.preprocessor.defines
@@ -214,12 +224,13 @@ def _collect_missing_construct_references(
         entry = index.get_entry(entry_key)
         assert entry is not None
         doc_is_root = doc.start_level == 0
-        stack: list[tuple[AstNode, tuple[str, ...]]] = [
-            (item, ()) for item in reversed(doc.items)
+        stack: list[tuple[AstNode, tuple[str, ...], tuple[int, ...]]] = [
+            (item, (), (item_idx,))
+            for item_idx, item in reversed(list(enumerate(doc.items)))
         ]
 
         while stack:
-            node, block_path = stack.pop()
+            node, block_path, node_path = stack.pop()
             enclosing = block_path[0] if block_path else None
 
             if isinstance(node, StatementNode):
@@ -247,6 +258,9 @@ def _collect_missing_construct_references(
                                         property_key=prop_key,
                                         enclosing_construct=enclosing,
                                         block_path=block_path,
+                                        source_line=node.source_line,
+                                        source_end_line=node.source_line,
+                                        node_path=node_path,
                                     )
                                 )
             elif isinstance(node, ConstructLevel):
@@ -273,11 +287,14 @@ def _collect_missing_construct_references(
                                     property_key=None,
                                     enclosing_construct=label,
                                     block_path=block_path,
+                                    source_line=node.source_line,
+                                    source_end_line=node.source_end_line,
+                                    node_path=node_path,
                                 )
                             )
                 child_path = (*block_path, label)
-                for child in reversed(node.items):
-                    stack.append((child, child_path))
+                for child_idx, child in reversed(list(enumerate(node.items))):
+                    stack.append((child, child_path, (*node_path, child_idx)))
 
     return tuple(missing)
 
@@ -514,10 +531,11 @@ def _collect_ini_script_targets(
     draw_scopes: dict[tuple[str, tuple[str, ...]], tuple[set[str], set[str], bool]] = {}
 
     for defn in index.constructs:
-        if not defn.name:
+        primary_name = _primary_construct_name(defn)
+        if not primary_name:
             continue
-        cls_lower = defn.block_class.lower()
-        name_lower = defn.name.lower()
+        cls_lower = defn.delimiter.lower()
+        name_lower = primary_name.lower()
         if defn.is_top_level:
             if cls_lower == "upgrade":
                 upgrades.add(name_lower)
@@ -819,6 +837,7 @@ def analyze_workspace(
     strict: bool = False,
     filter_pattern: str = "*",
     lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
+    progress_callback: ProgressCallback | None = None,
 ) -> WorkspaceDiagnosticReport:
     """
     Run orphan, missing-reference, patch-aware duplicate, and overlay diagnostics.
@@ -849,6 +868,8 @@ def analyze_workspace(
         Optional glob pattern restricting indexed files when building a new index.
     lua_dialect : LuaDialect | str, default="4.0"
         Target Lua version profile used when building a new index.
+    progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
+        Optional progress/cancellation callback invoked during indexing and analysis.
 
     Returns
     -------
@@ -866,7 +887,14 @@ def analyze_workspace(
         strict=strict,
         filter_pattern=filter_pattern,
         lua_dialect=lua_dialect,
+        progress_callback=progress_callback,
     )
+    if index.documents_released:
+        raise WorkspaceDocumentsReleasedError(
+            "Cannot analyze workspace after documents have been released."
+        )
+
+    total_steps = 5
 
     # Unresolved and orphan .inc files
     unresolved_includes = tuple(index.preprocessor.get_unresolved_includes())
@@ -879,6 +907,13 @@ def analyze_workspace(
         entry
         for entry in index.scoped_entries
         if entry.extension == ".inc" and entry.key not in included_target_keys
+    )
+    _report_progress(
+        progress_callback,
+        current_file="includes",
+        files_processed=1,
+        total_files=total_steps,
+        phase="analyzing",
     )
 
     # Orphan constructs restricted to active referenceable classes
@@ -898,9 +933,16 @@ def analyze_workspace(
         defn
         for defn in index.constructs
         if defn.is_top_level
-        and defn.name
-        and defn.block_class.lower() in active_orphan_classes
-        and defn.name.lower() not in referenced_tokens
+        and _primary_construct_name(defn)
+        and defn.delimiter.lower() in active_orphan_classes
+        and _primary_construct_name(defn).lower() not in referenced_tokens
+    )
+    _report_progress(
+        progress_callback,
+        current_file="constructs",
+        files_processed=2,
+        total_files=total_steps,
+        phase="analyzing",
     )
 
     # Orphan and missing .str localization references
@@ -915,6 +957,13 @@ def analyze_workspace(
     )
     missing_str_references = tuple(
         ref for ref in all_str_refs if ref.key.lower() not in defined_str_keys
+    )
+    _report_progress(
+        progress_callback,
+        current_file="strings",
+        files_processed=3,
+        total_files=total_steps,
+        phase="analyzing",
     )
 
     # Missing construct references
@@ -942,6 +991,13 @@ def analyze_workspace(
         for entry in index.scoped_entries
         if entry.override_count > 0
     )
+    _report_progress(
+        progress_callback,
+        current_file="duplicates",
+        files_processed=4,
+        total_files=total_steps,
+        phase="analyzing",
+    )
 
     # Lua script cross-references and dialect/SAGE API diagnostics
     patched_object_names = {
@@ -955,6 +1011,13 @@ def analyze_workspace(
         else ()
     )
     script_diagnostics = _collect_script_diagnostics(index) if include_scripts else ()
+    _report_progress(
+        progress_callback,
+        current_file="scripts",
+        files_processed=5,
+        total_files=total_steps,
+        phase="analyzing",
+    )
 
     return WorkspaceDiagnosticReport(
         parse_errors=index.parse_errors,

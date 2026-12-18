@@ -50,7 +50,17 @@ from .preprocessor import (
     find_include_references,
     index_preprocessor,
 )
-from .sources import IncludeStatus, WorkspaceEntry, WorkspaceInput, WorkspaceSource
+from .sources import (
+    IncludeStatus,
+    ProgressCallback,
+    WorkspaceCancelledError,
+    WorkspaceDocumentsReleasedError,
+    WorkspaceEntry,
+    WorkspaceInput,
+    WorkspacePhase,
+    WorkspaceProgress,
+    WorkspaceSource,
+)
 from .tracer import (
     ConstructReference,
     ConstructTraceResult,
@@ -87,6 +97,7 @@ __all__ = [
     "PatchedChildBlock",
     "PatchedProperty",
     "PreprocessorIndex",
+    "ProgressCallback",
     "PropertyOverride",
     "ScriptCallSite",
     "ScriptDiagnostic",
@@ -96,10 +107,14 @@ __all__ = [
     "StrTraceResult",
     "SubObjectReference",
     "UsageContext",
+    "WorkspaceCancelledError",
     "WorkspaceDiagnosticReport",
+    "WorkspaceDocumentsReleasedError",
     "WorkspaceEntry",
     "WorkspaceIndex",
     "WorkspaceInput",
+    "WorkspacePhase",
+    "WorkspaceProgress",
     "WorkspaceSource",
     "analyze_workspace",
     "classify_construct_role",

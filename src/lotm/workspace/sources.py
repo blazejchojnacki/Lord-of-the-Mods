@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +61,66 @@ WorkspaceInput: TypeAlias = (
     | Sequence[str | os.PathLike[str]]
 )
 IncludeStatus: TypeAlias = Literal["resolved", "missing", "security_violation"]
+WorkspacePhase: TypeAlias = Literal["indexing", "tracing", "analyzing"]
+
+
+class WorkspaceCancelledError(RuntimeError):
+    """Raised when a workspace operation is cancelled by its progress callback."""
+
+
+class WorkspaceDocumentsReleasedError(RuntimeError):
+    """Raised when an operation requires retained AST documents that were released."""
+
+
+@dataclass(frozen=True)
+class WorkspaceProgress:
+    """
+    Granular progress telemetry emitted during workspace indexing, tracing, and analysis.
+
+    Attributes
+    ----------
+    current_file : str
+        Virtual or workspace-relative path of the file currently being processed.
+    files_processed : int
+        Number of files processed so far in the active phase.
+    total_files : int
+        Total number of files scheduled for the active phase.
+    phase : Literal["indexing", "tracing", "analyzing"]
+        Active workspace pipeline phase.
+    """
+
+    current_file: str
+    files_processed: int
+    total_files: int
+    phase: WorkspacePhase
+
+
+ProgressCallback: TypeAlias = Callable[[WorkspaceProgress], bool | None]
+
+
+def _report_progress(
+    callback: ProgressCallback | None,
+    *,
+    current_file: str,
+    files_processed: int,
+    total_files: int,
+    phase: WorkspacePhase,
+) -> None:
+    """Invoke `callback` with a `WorkspaceProgress` snapshot and cancel if it returns `False`."""
+    if callback is None:
+        return
+    keep_going = callback(
+        WorkspaceProgress(
+            current_file=current_file,
+            files_processed=files_processed,
+            total_files=total_files,
+            phase=phase,
+        )
+    )
+    if keep_going is False:
+        raise WorkspaceCancelledError(
+            "Workspace operation cancelled by progress callback."
+        )
 
 
 @dataclass(frozen=True)
@@ -161,6 +221,9 @@ class WorkspaceSource:
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root directory (on disk) or virtual prefix (in archives).
         Defaults to ``<source>/data/ini`` when present, otherwise the workspace or archive root.
+    overrides : Mapping[str, bytes] | None, default=None
+        Optional in-memory byte overrides keyed by virtual path (matched case-insensitively
+        with slash normalization), taking precedence over disk and archive payloads.
 
     Raises
     ------
@@ -182,6 +245,7 @@ class WorkspaceSource:
         source: WorkspaceInput,
         *,
         virtual_root: str | os.PathLike[str] | None = None,
+        overrides: Mapping[str, bytes] | None = None,
     ) -> None:
         self._stack = ExitStack()
         self._closed = False
@@ -193,6 +257,19 @@ class WorkspaceSource:
         self._entries: list[WorkspaceEntry] = []
         self._entries_by_key: dict[str, WorkspaceEntry] = {}
         self._entries_by_disk_path: dict[str, WorkspaceEntry] = {}
+        self._overrides: dict[str, bytes] = {}
+        raw_overrides: dict[str, tuple[str, bytes]] = {}
+        if overrides is not None:
+            for raw_key, raw_bytes in overrides.items():
+                norm_key = _normalize_virtual_key(raw_key)
+                if not norm_key:
+                    continue
+                payload = bytes(raw_bytes)
+                self._overrides[norm_key] = payload
+                raw_overrides[norm_key] = (
+                    raw_key.replace("\\", "/").lstrip("/"),
+                    payload,
+                )
 
         if isinstance(source, (_big.BigArchive, _big.BigOverlay)):
             if source.closed:
@@ -227,6 +304,37 @@ class WorkspaceSource:
                 _big.BigOverlay.from_archives(archive_paths)
             )
             self._index_archive_entries(virtual_root)
+
+        if raw_overrides:
+            added_override = False
+            for norm_key, (display_path, _) in raw_overrides.items():
+                if norm_key in self._entries_by_key:
+                    continue
+                ext = Path(display_path).suffix.lower()
+                if ext not in WORKSPACE_EXTENSIONS:
+                    continue
+                entry = WorkspaceEntry(
+                    key=norm_key,
+                    path=display_path,
+                    extension=ext,
+                )
+                self._entries_by_key[norm_key] = entry
+                self._entries.append(entry)
+                added_override = True
+            if added_override:
+                self._entries.sort(key=lambda e: e.key)
+                if (
+                    virtual_root is None
+                    and self._is_archive
+                    and not self._virtual_root_key
+                ):
+                    has_data_ini = any(
+                        e.key.startswith("data/ini/")
+                        for e in self._entries
+                        if e.extension in INI_EXTENSIONS
+                    )
+                    if has_data_ini:
+                        self._virtual_root_key = "data/ini"
 
     def _index_disk_entries(self, virtual_root: str | os.PathLike[str] | None) -> None:
         """Populate entry maps and resolve `virtual_root` for a filesystem directory."""
@@ -454,7 +562,7 @@ class WorkspaceSource:
 
     def read_bytes(self, entry: WorkspaceEntry) -> bytes:
         """
-        Read raw bytes for `entry` from disk or the underlying archive/overlay.
+        Read raw bytes for `entry` from live overrides, disk, or the underlying archive/overlay.
 
         Parameters
         ----------
@@ -467,6 +575,8 @@ class WorkspaceSource:
             Raw file payload.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return self._overrides[entry.key]
         if entry.disk_path is not None:
             return entry.disk_path.read_bytes()
         assert self._archive_handle is not None
@@ -491,6 +601,10 @@ class WorkspaceSource:
             Parsed configuration AST.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return parse_ini(
+                entry.path, strict=strict, file_content=self._overrides[entry.key]
+            )
         if entry.disk_path is not None:
             return parse_ini(entry.disk_path, strict=strict)
         raw = self.read_bytes(entry)
@@ -513,6 +627,10 @@ class WorkspaceSource:
             Parsed localization AST.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return parse_str(
+                entry.path, strict=strict, file_content=self._overrides[entry.key]
+            )
         if entry.disk_path is not None:
             return parse_str(entry.disk_path, strict=strict)
         raw = self.read_bytes(entry)
@@ -546,6 +664,14 @@ class WorkspaceSource:
             Parsed Lua script document.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return parse_lua(
+                entry.path,
+                strict=strict,
+                file_content=self._overrides[entry.key],
+                allow_ini_comments=allow_ini_comments,
+                dialect=dialect,
+            )
         if entry.disk_path is not None:
             return parse_lua(
                 entry.disk_path,
@@ -596,6 +722,12 @@ class WorkspaceSource:
             except IniSecurityError as exc:
                 return None, "security_violation", str(exc)
             except IniParseError as exc:
+                # Fall back to virtual entry map (e.g. in-memory overrides or composite archives)
+                virt_entry, virt_status, _ = self._resolve_virtual_include(
+                    node, current_entry
+                )
+                if virt_status == "resolved":
+                    return virt_entry, "resolved", None
                 return None, "missing", str(exc)
 
             disk_key = _normalize_disk_key(resolved_path)
@@ -616,6 +748,14 @@ class WorkspaceSource:
             )
             return external_entry, "resolved", None
 
+        return self._resolve_virtual_include(node, current_entry)
+
+    def _resolve_virtual_include(
+        self,
+        node: IncludeNode,
+        current_entry: WorkspaceEntry,
+    ) -> tuple[WorkspaceEntry | None, IncludeStatus, str | None]:
+        """Resolve an `IncludeNode` against `self._entries_by_key` under virtual-root chroot."""
         clean = node.clean_path
         if not clean:
             return None, "missing", f"Include file not found: {node.raw_path}"

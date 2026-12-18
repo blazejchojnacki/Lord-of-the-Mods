@@ -348,6 +348,12 @@ class MissingConstructReference:
         Top-level enclosing construct header label, if any.
     block_path : tuple[str, ...]
         Enclosing ancestor block header labels.
+    source_line : int
+        1-based source line of the dangling reference (``0`` if unavailable).
+    source_end_line : int
+        1-based closing source line of the dangling reference (``0`` if unavailable).
+    node_path : tuple[int, ...]
+        0-based child index path from ``ConstructFile.items`` to the containing AST node.
     """
 
     expected_class: str
@@ -358,6 +364,9 @@ class MissingConstructReference:
     property_key: str | None = None
     enclosing_construct: str | None = None
     block_path: tuple[str, ...] = ()
+    source_line: int = 0
+    source_end_line: int = 0
+    node_path: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -31,7 +31,14 @@ from .preprocessor import (
     _parse_define_text,
     _strip_script_comments,
 )
-from .sources import WorkspaceEntry, WorkspaceInput, WorkspaceSource
+from .sources import (
+    ProgressCallback,
+    WorkspaceDocumentsReleasedError,
+    WorkspaceEntry,
+    WorkspaceInput,
+    WorkspaceSource,
+    _report_progress,
+)
 
 UsageContext: TypeAlias = Literal["statement", "block_header", "define_value", "script"]
 
@@ -57,6 +64,12 @@ class ConstructReference:
         Top-level enclosing construct header (e.g. ``"Object GondorAragorn"``), if any.
     block_path : tuple[str, ...]
         Enclosing ancestor block header labels.
+    source_line : int
+        1-based source line of the reference site (``0`` if unavailable).
+    source_end_line : int
+        1-based closing source line of the reference site (``0`` if unavailable).
+    node_path : tuple[int, ...]
+        0-based child index path from ``ConstructFile.items`` to the containing AST node.
     """
 
     name: str
@@ -66,6 +79,9 @@ class ConstructReference:
     property_key: str | None = None
     enclosing_construct: str | None = None
     block_path: tuple[str, ...] = ()
+    source_line: int = 0
+    source_end_line: int = 0
+    node_path: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,6 +109,12 @@ class StrReference:
         Top-level enclosing construct header, if any.
     block_path : tuple[str, ...]
         Enclosing ancestor block header labels.
+    source_line : int
+        1-based source line of the reference site (``0`` if unavailable).
+    source_end_line : int
+        1-based closing source line of the reference site (``0`` if unavailable).
+    node_path : tuple[int, ...]
+        0-based child index path from ``ConstructFile.items`` to the containing AST node.
     """
 
     key: str
@@ -104,6 +126,9 @@ class StrReference:
     property_key: str | None = None
     enclosing_construct: str | None = None
     block_path: tuple[str, ...] = ()
+    source_line: int = 0
+    source_end_line: int = 0
+    node_path: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -274,6 +299,7 @@ def _ensure_workspace_index(
     strict: bool = False,
     filter_pattern: str = "*",
     lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
+    progress_callback: ProgressCallback | None = None,
 ) -> WorkspaceIndex:
     """Return an existing `WorkspaceIndex` or build one from `source_or_index`."""
     if isinstance(source_or_index, WorkspaceIndex):
@@ -284,6 +310,7 @@ def _ensure_workspace_index(
         strict=strict,
         filter_pattern=filter_pattern,
         lua_dialect=lua_dialect,
+        progress_callback=progress_callback,
     )
 
 
@@ -307,6 +334,9 @@ def _scan_document_for_construct(
         property_key: str | None,
         enclosing: str | None,
         block_path: tuple[str, ...],
+        source_line: int,
+        source_end_line: int,
+        node_path: tuple[int, ...],
     ) -> None:
         for tok in tokens:
             if (tok if case_sensitive else tok.lower()) == target_cmp:
@@ -319,14 +349,17 @@ def _scan_document_for_construct(
                         property_key=property_key,
                         enclosing_construct=enclosing,
                         block_path=block_path,
+                        source_line=source_line,
+                        source_end_line=source_end_line,
+                        node_path=node_path,
                     )
                 )
 
-    stack: list[tuple[AstNode, tuple[str, ...]]] = [
-        (item, ()) for item in reversed(doc.items)
+    stack: list[tuple[AstNode, tuple[str, ...], tuple[int, ...]]] = [
+        (item, (), (idx,)) for idx, item in reversed(list(enumerate(doc.items)))
     ]
     while stack:
-        node, block_path = stack.pop()
+        node, block_path, node_path = stack.pop()
         enclosing = block_path[0] if block_path else None
 
         if isinstance(node, StatementNode):
@@ -339,6 +372,9 @@ def _scan_document_for_construct(
                     prop_key,
                     enclosing,
                     block_path,
+                    node.source_line,
+                    node.source_line,
+                    node_path,
                 )
         elif isinstance(node, DefineNode):
             parsed = _parse_define_text(node.text)
@@ -350,14 +386,20 @@ def _scan_document_for_construct(
                     None,
                     enclosing,
                     block_path,
+                    node.source_line,
+                    node.source_line,
+                    node_path,
                 )
         elif isinstance(node, ScriptNode):
             if include_scripts:
                 script_path = (*block_path, node.name)
-                for raw_line in node.content:
+                for line_idx, raw_line in enumerate(node.content):
                     code_part = _strip_script_comments(raw_line)
                     if not code_part:
                         continue
+                    script_line = (
+                        node.source_line + line_idx + 1 if node.source_line > 0 else 0
+                    )
                     _collect(
                         _extract_construct_tokens(code_part, include_quoted=True),
                         "script",
@@ -365,6 +407,9 @@ def _scan_document_for_construct(
                         None,
                         enclosing,
                         script_path,
+                        script_line,
+                        script_line,
+                        node_path,
                     )
         elif isinstance(node, ConstructLevel):
             label = _format_block_label(node)
@@ -384,10 +429,13 @@ def _scan_document_for_construct(
                     None,
                     label if is_top_def else enclosing,
                     block_path,
+                    node.source_line,
+                    node.source_end_line,
+                    node_path,
                 )
             child_path = (*block_path, label)
-            for child in reversed(node.items):
-                stack.append((child, child_path))
+            for child_idx, child in reversed(list(enumerate(node.items))):
+                stack.append((child, child_path, (*node_path, child_idx)))
 
     return refs
 
@@ -396,6 +444,7 @@ def collect_all_str_references(
     index: WorkspaceIndex,
     *,
     include_scripts: bool = True,
+    progress_callback: ProgressCallback | None = None,
 ) -> list[StrReference]:
     """
     Collect all ``CATEGORY:Identifier`` localization key references across an indexed workspace.
@@ -406,24 +455,32 @@ def collect_all_str_references(
         Pre-built workspace index.
     include_scripts : bool, default=True
         Whether to also scan ``BeginScript`` lines outside comments.
+    progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
+        Optional progress/cancellation callback invoked per scanned document.
 
     Returns
     -------
     list[StrReference]
         All localization key references in deterministic file order.
     """
+    if index.documents_released:
+        raise WorkspaceDocumentsReleasedError(
+            "Cannot collect .str references after documents have been released."
+        )
     known_cats = index.known_str_categories
     results: list[StrReference] = []
+    total_docs = len(index.ini_documents)
 
-    for entry_key, doc in index.ini_documents.items():
+    for doc_idx, (entry_key, doc) in enumerate(index.ini_documents.items(), start=1):
         entry = index.get_entry(entry_key)
         assert entry is not None
 
-        stack: list[tuple[AstNode, tuple[str, ...]]] = [
-            (item, ()) for item in reversed(doc.items)
+        stack: list[tuple[AstNode, tuple[str, ...], tuple[int, ...]]] = [
+            (item, (), (item_idx,))
+            for item_idx, item in reversed(list(enumerate(doc.items)))
         ]
         while stack:
-            node, block_path = stack.pop()
+            node, block_path, node_path = stack.pop()
             enclosing = block_path[0] if block_path else None
 
             if isinstance(node, StatementNode):
@@ -441,6 +498,9 @@ def collect_all_str_references(
                                 property_key=prop_key,
                                 enclosing_construct=enclosing,
                                 block_path=block_path,
+                                source_line=node.source_line,
+                                source_end_line=node.source_line,
+                                node_path=node_path,
                             )
                         )
             elif isinstance(node, DefineNode):
@@ -460,15 +520,23 @@ def collect_all_str_references(
                                 property_key=None,
                                 enclosing_construct=enclosing,
                                 block_path=block_path,
+                                source_line=node.source_line,
+                                source_end_line=node.source_line,
+                                node_path=node_path,
                             )
                         )
             elif isinstance(node, ScriptNode):
                 if include_scripts:
                     script_path = (*block_path, node.name)
-                    for raw_line in node.content:
+                    for line_idx, raw_line in enumerate(node.content):
                         code_part = _strip_script_comments(raw_line)
                         if not code_part:
                             continue
+                        script_line = (
+                            node.source_line + line_idx + 1
+                            if node.source_line > 0
+                            else 0
+                        )
                         for full_key, cat, ident in _extract_str_keys(
                             code_part, known_cats
                         ):
@@ -483,6 +551,9 @@ def collect_all_str_references(
                                     property_key=None,
                                     enclosing_construct=enclosing,
                                     block_path=script_path,
+                                    source_line=script_line,
+                                    source_end_line=script_line,
+                                    node_path=node_path,
                                 )
                             )
             elif isinstance(node, ConstructLevel):
@@ -503,11 +574,22 @@ def collect_all_str_references(
                                 property_key=None,
                                 enclosing_construct=enclosing or label,
                                 block_path=block_path,
+                                source_line=node.source_line,
+                                source_end_line=node.source_end_line,
+                                node_path=node_path,
                             )
                         )
                 child_path = (*block_path, label)
-                for child in reversed(node.items):
-                    stack.append((child, child_path))
+                for child_idx, child in reversed(list(enumerate(node.items))):
+                    stack.append((child, child_path, (*node_path, child_idx)))
+
+        _report_progress(
+            progress_callback,
+            current_file=entry.path,
+            files_processed=doc_idx,
+            total_files=total_docs,
+            phase="tracing",
+        )
 
     return results
 
@@ -522,6 +604,7 @@ def trace_construct_usage(
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    progress_callback: ProgressCallback | None = None,
 ) -> ConstructTraceResult:
     """
     Trace where a SAGE construct (``Weapon``, ``Armor``, ``FXList``, ``ObjectCreationList``,
@@ -545,6 +628,8 @@ def trace_construct_usage(
         Whether to raise ``IniParseError`` on malformed files when building a new index.
     filter_pattern : str, default="*"
         Optional glob pattern restricting indexed files when building a new index.
+    progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
+        Optional progress/cancellation callback invoked during indexing and tracing.
 
     Returns
     -------
@@ -569,7 +654,13 @@ def trace_construct_usage(
         virtual_root=virtual_root,
         strict=strict,
         filter_pattern=filter_pattern,
+        progress_callback=progress_callback,
     )
+    if index.documents_released:
+        raise WorkspaceDocumentsReleasedError(
+            "Cannot trace construct usage after documents have been released."
+        )
+
     defs = tuple(
         index.find_construct_definitions(
             trimmed,
@@ -580,7 +671,8 @@ def trace_construct_usage(
     )
 
     refs: list[ConstructReference] = []
-    for entry_key, doc in index.ini_documents.items():
+    total_docs = len(index.ini_documents)
+    for doc_idx, (entry_key, doc) in enumerate(index.ini_documents.items(), start=1):
         entry = index.get_entry(entry_key)
         assert entry is not None
         refs.extend(
@@ -591,6 +683,13 @@ def trace_construct_usage(
                 case_sensitive=case_sensitive,
                 include_scripts=include_scripts,
             )
+        )
+        _report_progress(
+            progress_callback,
+            current_file=entry.path,
+            files_processed=doc_idx,
+            total_files=total_docs,
+            phase="tracing",
         )
 
     if include_scripts:
@@ -609,6 +708,9 @@ def trace_construct_usage(
                             property_key=None,
                             enclosing_construct=None,
                             block_path=(),
+                            source_line=call.line,
+                            source_end_line=call.line,
+                            node_path=(),
                         )
                     )
 
@@ -630,6 +732,7 @@ def trace_str_usage(
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    progress_callback: ProgressCallback | None = None,
 ) -> StrTraceResult:
     """
     Trace where a ``.str`` localization key (e.g. ``"OBJECT:GondorAragorn"``) or category
@@ -653,6 +756,8 @@ def trace_str_usage(
         Whether to raise ``IniParseError`` / ``StrError`` on malformed files when building a new index.
     filter_pattern : str, default="*"
         Optional glob pattern restricting indexed files when building a new index.
+    progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
+        Optional progress/cancellation callback invoked during indexing and tracing.
 
     Returns
     -------
@@ -685,6 +790,7 @@ def trace_str_usage(
         virtual_root=virtual_root,
         strict=strict,
         filter_pattern=filter_pattern,
+        progress_callback=progress_callback,
     )
     defs = tuple(
         index.find_str_definitions(
@@ -694,7 +800,11 @@ def trace_str_usage(
         )
     )
 
-    all_refs = collect_all_str_references(index, include_scripts=include_scripts)
+    all_refs = collect_all_str_references(
+        index,
+        include_scripts=include_scripts,
+        progress_callback=progress_callback,
+    )
     cat_cmp = cat if case_sensitive else cat.lower()
     ident_cmp = None if ident is None else (ident if case_sensitive else ident.lower())
 
