@@ -710,6 +710,7 @@ class PreprocessorIndex:
         strict: bool = False,
         filter_pattern: str = "*",
         progress_callback: ProgressCallback | None = None,
+        include_archives: bool = True,
     ) -> PreprocessorIndex:
         """
         Build a ``PreprocessorIndex`` across all matching ``.ini`` and ``.inc`` files in `source`.
@@ -729,6 +730,8 @@ class PreprocessorIndex:
             Optional glob pattern restricting which ``.ini``/``.inc`` files are indexed.
         progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
             Optional progress/cancellation callback invoked per indexed file.
+        include_archives : bool, default=True
+            When `source` is a directory containing ``.big`` archives, automatically mount them.
 
         Returns
         -------
@@ -742,7 +745,9 @@ class PreprocessorIndex:
                 filter_pattern=filter_pattern,
                 progress_callback=progress_callback,
             )
-        with WorkspaceSource(source, virtual_root=virtual_root) as ws:
+        with WorkspaceSource(
+            source, virtual_root=virtual_root, include_archives=include_archives
+        ) as ws:
             return cls._build_from_open_source(
                 ws,
                 strict=strict,
@@ -1134,6 +1139,7 @@ def index_preprocessor(
     strict: bool = False,
     filter_pattern: str = "*",
     progress_callback: ProgressCallback | None = None,
+    include_archives: bool = True,
 ) -> PreprocessorIndex:
     """
     Build a reusable ``PreprocessorIndex`` over a disk workspace, archive, or overlay.
@@ -1151,6 +1157,8 @@ def index_preprocessor(
         Optional glob pattern restricting which ``.ini``/``.inc`` files are indexed.
     progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
         Optional progress/cancellation callback invoked per indexed file.
+    include_archives : bool, default=True
+        When `source` is a directory containing ``.big`` archives, automatically mount them.
 
     Returns
     -------
@@ -1167,6 +1175,7 @@ def index_preprocessor(
         strict=strict,
         filter_pattern=filter_pattern,
         progress_callback=progress_callback,
+        include_archives=include_archives,
     )
 
 
@@ -1179,6 +1188,7 @@ def find_include_references(
     strict: bool = False,
     filter_pattern: str = "*",
     progress_callback: ProgressCallback | None = None,
+    include_archives: bool = True,
 ) -> list[IncludeReference]:
     """
     Query which files in a workspace or archive set ``#include`` a given ``.inc`` file.
@@ -1200,6 +1210,8 @@ def find_include_references(
         Optional glob pattern restricting indexed files.
     progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
         Optional progress/cancellation callback invoked when building a new index.
+    include_archives : bool, default=True
+        When `source` is a directory containing ``.big`` archives, automatically mount them.
 
     Returns
     -------
@@ -1224,6 +1236,7 @@ def find_include_references(
         strict=strict,
         filter_pattern=filter_pattern,
         progress_callback=progress_callback,
+        include_archives=include_archives,
     )
     return index.find_include_references(target_inc, transitive=transitive)
 
@@ -1238,6 +1251,7 @@ def find_define_references(
     strict: bool = False,
     filter_pattern: str = "*",
     progress_callback: ProgressCallback | None = None,
+    include_archives: bool = True,
 ) -> list[DefineReference]:
     """
     Query all whole-token references to a ``#define`` macro across a workspace or archive set.
@@ -1261,6 +1275,8 @@ def find_define_references(
         Optional glob pattern restricting indexed files.
     progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
         Optional progress/cancellation callback invoked during indexing and tracing.
+    include_archives : bool, default=True
+        When `source` is a directory containing ``.big`` archives, automatically mount them.
 
     Returns
     -------
@@ -1293,6 +1309,7 @@ def find_define_references(
         strict=strict,
         filter_pattern=filter_pattern,
         progress_callback=progress_callback,
+        include_archives=include_archives,
     )
     return index.find_define_references(
         symbol,

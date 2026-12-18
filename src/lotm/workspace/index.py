@@ -15,8 +15,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, TypeAlias
 
+from lotm._core import big as _big
+from lotm.game_ui import GameUiError, extract_apt_str_keys
 from lotm.ini import (
     SUPPORTED_EXTENSIONS as INI_EXTENSIONS,
 )
@@ -60,6 +62,7 @@ from .preprocessor import (
     _make_file_index_error,
 )
 from .sources import (
+    UI_EXTENSIONS,
     ProgressCallback,
     WorkspaceDocumentsReleasedError,
     WorkspaceEntry,
@@ -69,6 +72,10 @@ from .sources import (
     _normalize_virtual_key,
     _report_progress,
 )
+
+UsageContext: TypeAlias = Literal[
+    "statement", "block_header", "define_value", "script", "ui", "binary"
+]
 
 # Standard retail SAGE .str category prefixes used alongside workspace-defined categories
 # so missing-reference tracing recognizes standard keys even when no .str file defines them yet.
@@ -219,6 +226,53 @@ class StrDefinition:
     source_line: int = 0
     source_end_line: int = 0
     entry_index: int = -1
+
+
+@dataclass(frozen=True)
+class StrReference:
+    """
+    A reference site where a ``CATEGORY:Identifier`` localization key is used.
+
+    Attributes
+    ----------
+    key : str
+        Matched ``CATEGORY:Identifier`` token as written at the reference site.
+    category : str
+        Category prefix before ``:``.
+    identifier : str
+        Localization key identifier after ``:``.
+    source_entry : WorkspaceEntry
+        File containing the reference.
+    context : Literal["statement", "block_header", "define_value", "script", "ui", "binary"]
+        Source context where the reference occurred.
+    text : str
+        Statement, block header, ``#define`` line, script line, UI string, or binary string.
+    property_key : str | None
+        Left-hand property key when ``context == "statement"``, else ``None``.
+    enclosing_construct : str | None
+        Top-level enclosing construct header, if any.
+    block_path : tuple[str, ...]
+        Enclosing ancestor block header labels.
+    source_line : int
+        1-based source line of the reference site (``0`` if unavailable).
+    source_end_line : int
+        1-based closing source line of the reference site (``0`` if unavailable).
+    node_path : tuple[int, ...]
+        0-based child index path from ``ConstructFile.items`` to the containing AST node.
+    """
+
+    key: str
+    category: str
+    identifier: str
+    source_entry: WorkspaceEntry
+    context: UsageContext
+    text: str
+    property_key: str | None = None
+    enclosing_construct: str | None = None
+    block_path: tuple[str, ...] = ()
+    source_line: int = 0
+    source_end_line: int = 0
+    node_path: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -480,12 +534,21 @@ class WorkspaceIndex:
         filter_pattern: str = "*",
         strict: bool = False,
         retain_documents: bool = True,
+        disk_root: Path | None = None,
+        ui_entries: list[WorkspaceEntry] | None = None,
+        ui_str_references: list[StrReference] | None = None,
     ) -> None:
         self._entries = tuple(entries)
         self._scoped_entries = (
             tuple(entries) if scoped_entries is None else tuple(scoped_entries)
         )
         self._entries_by_key = {entry.key: entry for entry in entries}
+        self._ui_entries = () if ui_entries is None else tuple(ui_entries)
+        self._ui_entries_by_key = {entry.key: entry for entry in self._ui_entries}
+        self._ui_str_references = (
+            () if ui_str_references is None else tuple(ui_str_references)
+        )
+        self._disk_root = disk_root
         self._preprocessor = preprocessor
         self._str_documents = str_documents
         self._lua_documents = {} if lua_documents is None else lua_documents
@@ -545,9 +608,10 @@ class WorkspaceIndex:
         lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
         progress_callback: ProgressCallback | None = None,
         retain_documents: bool = True,
+        include_archives: bool = True,
     ) -> WorkspaceIndex:
         """
-        Build a ``WorkspaceIndex`` across all matching ``.ini``, ``.inc``, ``.str``, and ``.lua`` files.
+        Build a ``WorkspaceIndex`` across all matching ``.ini``, ``.inc``, ``.str``, ``.lua``, and UI files.
 
         Parameters
         ----------
@@ -558,8 +622,9 @@ class WorkspaceIndex:
             Optional ``#include`` virtual root override (ignored when `source` is already
             a ``WorkspaceSource``).
         strict : bool, default=False
-            If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` on the first malformed file.
-            If False, records diagnostics in ``parse_errors`` and continues indexing.
+            If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` / ``GameUiError``
+            on the first malformed file. If False, records diagnostics in ``parse_errors`` and
+            continues indexing.
         filter_pattern : str, default="*"
             Optional glob pattern restricting which entries are indexed.
         lua_dialect : LuaDialect | str, default="4.0"
@@ -568,6 +633,8 @@ class WorkspaceIndex:
             Optional progress/cancellation callback invoked per indexed file.
         retain_documents : bool, default=True
             If False, releases parsed AST documents after indexing while retaining lookup tables.
+        include_archives : bool, default=True
+            When `source` is a directory containing ``.big`` archives, automatically mount them.
 
         Returns
         -------
@@ -584,7 +651,11 @@ class WorkspaceIndex:
                 progress_callback=progress_callback,
                 retain_documents=retain_documents,
             )
-        with WorkspaceSource(source, virtual_root=virtual_root) as ws:
+        with WorkspaceSource(
+            source,
+            virtual_root=virtual_root,
+            include_archives=include_archives,
+        ) as ws:
             return cls._build_from_open_source(
                 ws,
                 strict=strict,
@@ -605,7 +676,7 @@ class WorkspaceIndex:
         progress_callback: ProgressCallback | None = None,
         retain_documents: bool = True,
     ) -> WorkspaceIndex:
-        """Index INI/INC constructs, STR entries, and Lua scripts in a single pass over `ws`."""
+        """Index INI/INC constructs, STR entries, Lua scripts, and UI `.apt`/`.const` keys in one pass."""
         scoped_entries = ws.list_entries(filter_pattern=filter_pattern)
         ini_entries = ws.list_entries(
             extensions=INI_EXTENSIONS, filter_pattern=filter_pattern
@@ -616,7 +687,10 @@ class WorkspaceIndex:
         lua_entries = ws.list_entries(
             extensions=LUA_EXTENSIONS, filter_pattern=filter_pattern
         )
-        total_files = len(ini_entries) + len(str_entries) + len(lua_entries)
+        ui_entries = ws.list_ui_entries(filter_pattern=filter_pattern)
+        total_files = (
+            len(ini_entries) + len(str_entries) + len(lua_entries) + len(ui_entries)
+        )
 
         preprocessor = PreprocessorIndex._build_from_open_source(
             ws,
@@ -723,6 +797,46 @@ class WorkspaceIndex:
                 phase="indexing",
             )
 
+        known_cats = _STANDARD_STR_CATEGORIES | frozenset(
+            d.category.lower() for d in str_definitions if d.category
+        )
+        ui_str_references: list[StrReference] = []
+        for ui_entry_meta in ui_entries:
+            processed += 1
+            try:
+                apt_refs = ws.extract_ui_str_keys(ui_entry_meta, categories=known_cats)
+            except (GameUiError, _big.BigArchiveError, OSError) as exc:
+                if strict:
+                    raise
+                parse_errors.append(_make_file_index_error(ui_entry_meta, str(exc)))
+                _report_progress(
+                    progress_callback,
+                    current_file=ui_entry_meta.path,
+                    files_processed=processed,
+                    total_files=total_files,
+                    phase="indexing",
+                )
+                continue
+
+            for apt_ref in apt_refs:
+                ui_str_references.append(
+                    StrReference(
+                        key=apt_ref.key,
+                        category=apt_ref.category,
+                        identifier=apt_ref.identifier,
+                        source_entry=ui_entry_meta,
+                        context="ui",
+                        text=apt_ref.source_text,
+                    )
+                )
+            _report_progress(
+                progress_callback,
+                current_file=ui_entry_meta.path,
+                files_processed=processed,
+                total_files=total_files,
+                phase="indexing",
+            )
+
         return cls(
             entries=list(ws.entries),
             scoped_entries=scoped_entries,
@@ -738,12 +852,30 @@ class WorkspaceIndex:
             filter_pattern=filter_pattern,
             strict=strict,
             retain_documents=retain_documents,
+            disk_root=ws._disk_root,
+            ui_entries=list(ws.ui_entries),
+            ui_str_references=ui_str_references,
         )
 
     @property
     def entries(self) -> tuple[WorkspaceEntry, ...]:
         """Return all discovered workspace entries in deterministic sorted order."""
         return self._entries
+
+    @property
+    def ui_entries(self) -> tuple[WorkspaceEntry, ...]:
+        """Return all discovered ``.apt`` and ``.const`` UI entries in deterministic order."""
+        return self._ui_entries
+
+    @property
+    def ui_str_references(self) -> tuple[StrReference, ...]:
+        """Return all ``CATEGORY:Identifier`` references extracted from ``.apt`` / ``.const`` UI files."""
+        return self._ui_str_references
+
+    @property
+    def disk_root(self) -> Path | None:
+        """Return the resolved backing disk workspace directory, or ``None`` for archive-only sources."""
+        return self._disk_root
 
     @property
     def scoped_entries(self) -> tuple[WorkspaceEntry, ...]:
@@ -797,7 +929,7 @@ class WorkspaceIndex:
 
     @property
     def parse_errors(self) -> tuple[FileIndexError, ...]:
-        """Return all non-fatal parse errors recorded across ``.ini``, ``.inc``, ``.str``, and ``.lua`` files."""
+        """Return all non-fatal parse errors recorded across ``.ini``, ``.inc``, ``.str``, ``.lua``, ``.apt``, and ``.const`` files."""
         return self._parse_errors
 
     @property
@@ -857,11 +989,62 @@ class WorkspaceIndex:
             raise ValueError("Entry key cannot be empty.")
 
         display_path = key.replace("\\", "/").lstrip("/")
+        ext = Path(display_path).suffix.lower()
+        if ext in UI_EXTENSIONS:
+            existing_ui = self._ui_entries_by_key.get(norm_key)
+            ui_entry = (
+                existing_ui
+                if existing_ui is not None
+                else WorkspaceEntry(key=norm_key, path=display_path, extension=ext)
+            )
+            ui_errors: list[FileIndexError] = []
+            extracted_ui_refs: list[StrReference] = []
+            try:
+                apt_refs = extract_apt_str_keys(
+                    raw_bytes, categories=self._known_str_categories
+                )
+            except GameUiError as exc:
+                if self._strict:
+                    raise
+                ui_errors.append(_make_file_index_error(ui_entry, str(exc)))
+            else:
+                for apt_ref in apt_refs:
+                    extracted_ui_refs.append(
+                        StrReference(
+                            key=apt_ref.key,
+                            category=apt_ref.category,
+                            identifier=apt_ref.identifier,
+                            source_entry=ui_entry,
+                            context="ui",
+                            text=apt_ref.source_text,
+                        )
+                    )
+
+            if existing_ui is None:
+                self._ui_entries_by_key[norm_key] = ui_entry
+                self._ui_entries = tuple(
+                    sorted((*self._ui_entries, ui_entry), key=lambda e: e.key)
+                )
+            remaining_errors = [
+                err for err in self._parse_errors if err.entry.key != norm_key
+            ]
+            remaining_errors.extend(ui_errors)
+            new_ui_refs = [
+                r for r in self._ui_str_references if r.source_entry.key != norm_key
+            ]
+            new_ui_refs.extend(extracted_ui_refs)
+            self._ui_str_references = tuple(
+                sorted(new_ui_refs, key=lambda r: r.source_entry.key)
+            )
+            self._parse_errors = tuple(
+                sorted(remaining_errors, key=lambda e: e.entry.key)
+            )
+            return
+
         existing = self._entries_by_key.get(norm_key)
         if existing is not None:
             entry = existing
         else:
-            ext = Path(display_path).suffix.lower()
             entry = WorkspaceEntry(key=norm_key, path=display_path, extension=ext)
 
         if entry.extension not in (*INI_EXTENSIONS, *STR_EXTENSIONS, *LUA_EXTENSIONS):
@@ -900,7 +1083,6 @@ class WorkspaceIndex:
             extracted_constructs: list[ConstructDefinition] = []
             extracted_calls: list[ScriptCallSite] = []
             extracted_subobjects: list[SubObjectReference] = []
-            script_errors: list[FileIndexError] = []
             if ini_doc is not None:
                 for err in ini_doc.errors:
                     entry_errors.append(_make_file_index_error(entry, err))
@@ -912,7 +1094,7 @@ class WorkspaceIndex:
                     constructs_out=extracted_constructs,
                     calls_out=extracted_calls,
                     subobjects_out=extracted_subobjects,
-                    errors_out=script_errors,
+                    errors_out=entry_errors,
                 )
 
             # Commit only after parsing and embedded script extraction complete cleanly.
@@ -932,7 +1114,6 @@ class WorkspaceIndex:
             ]
             new_subobjects.extend(extracted_subobjects)
             remaining_errors.extend(entry_errors)
-            remaining_errors.extend(script_errors)
 
             self._constructs = tuple(
                 sorted(new_constructs, key=lambda c: c.source_entry.key)
@@ -1192,6 +1373,7 @@ def index_workspace(
     lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
     progress_callback: ProgressCallback | None = None,
     retain_documents: bool = True,
+    include_archives: bool = True,
 ) -> WorkspaceIndex:
     """
     Build a reusable ``WorkspaceIndex`` over a disk workspace, archive, or overlay.
@@ -1204,7 +1386,7 @@ def index_workspace(
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root directory or virtual archive prefix.
     strict : bool, default=False
-        If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` on the first malformed file.
+        If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` / ``GameUiError`` on the first malformed file.
     filter_pattern : str, default="*"
         Optional glob pattern restricting which entries are indexed.
     lua_dialect : LuaDialect | str, default="4.0"
@@ -1213,12 +1395,14 @@ def index_workspace(
         Optional progress/cancellation callback invoked per indexed file.
     retain_documents : bool, default=True
         If False, releases parsed AST documents after indexing while retaining lookup tables.
+    include_archives : bool, default=True
+        When `source` is a directory containing ``.big`` archives, automatically mount them.
 
     Returns
     -------
     WorkspaceIndex
         Populated workspace index covering constructs, preprocessor directives, ``.str`` keys,
-        and Lua script documents/call sites.
+        UI ``.apt``/``.const`` references, and Lua script documents/call sites.
 
     Examples
     --------
@@ -1232,4 +1416,5 @@ def index_workspace(
         lua_dialect=lua_dialect,
         progress_callback=progress_callback,
         retain_documents=retain_documents,
+        include_archives=include_archives,
     )

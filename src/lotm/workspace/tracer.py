@@ -10,9 +10,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, TypeAlias
+from pathlib import Path
 
+from lotm.game_ui import GameUiError, extract_apt_str_keys_from_file
 from lotm.ini import (
     AstNode,
     ConstructFile,
@@ -23,7 +25,13 @@ from lotm.ini import (
 )
 from lotm.lua import DEFAULT_LUA_VERSION, LuaDialectInput
 
-from .index import ConstructDefinition, StrDefinition, WorkspaceIndex
+from .index import (
+    ConstructDefinition,
+    StrDefinition,
+    StrReference,
+    UsageContext,
+    WorkspaceIndex,
+)
 from .preprocessor import (
     _format_block_label,
     _is_ident_char,
@@ -37,10 +45,10 @@ from .sources import (
     WorkspaceEntry,
     WorkspaceInput,
     WorkspaceSource,
+    _normalize_disk_key,
+    _normalize_virtual_key,
     _report_progress,
 )
-
-UsageContext: TypeAlias = Literal["statement", "block_header", "define_value", "script"]
 
 
 @dataclass(frozen=True)
@@ -73,53 +81,6 @@ class ConstructReference:
     """
 
     name: str
-    source_entry: WorkspaceEntry
-    context: UsageContext
-    text: str
-    property_key: str | None = None
-    enclosing_construct: str | None = None
-    block_path: tuple[str, ...] = ()
-    source_line: int = 0
-    source_end_line: int = 0
-    node_path: tuple[int, ...] = ()
-
-
-@dataclass(frozen=True)
-class StrReference:
-    """
-    A reference site where a ``CATEGORY:Identifier`` localization key is used.
-
-    Attributes
-    ----------
-    key : str
-        Matched ``CATEGORY:Identifier`` token as written at the reference site.
-    category : str
-        Category prefix before ``:``.
-    identifier : str
-        Localization key identifier after ``:``.
-    source_entry : WorkspaceEntry
-        File containing the reference.
-    context : Literal["statement", "block_header", "define_value", "script"]
-        AST context where the reference occurred.
-    text : str
-        Statement, block header, ``#define`` line, or script line containing the reference.
-    property_key : str | None
-        Left-hand property key when ``context == "statement"``, else ``None``.
-    enclosing_construct : str | None
-        Top-level enclosing construct header, if any.
-    block_path : tuple[str, ...]
-        Enclosing ancestor block header labels.
-    source_line : int
-        1-based source line of the reference site (``0`` if unavailable).
-    source_end_line : int
-        1-based closing source line of the reference site (``0`` if unavailable).
-    node_path : tuple[int, ...]
-        0-based child index path from ``ConstructFile.items`` to the containing AST node.
-    """
-
-    key: str
-    category: str
-    identifier: str
     source_entry: WorkspaceEntry
     context: UsageContext
     text: str
@@ -166,7 +127,8 @@ class StrTraceResult:
     definitions : tuple[StrDefinition, ...]
         All matching ``.str`` definitions found in the workspace or overlay.
     references : tuple[StrReference, ...]
-        All usage reference sites across indexed ``.ini`` and ``.inc`` files.
+        All usage reference sites across indexed ``.ini``/``.inc`` files,
+        ``.apt``/``.const`` UI files, and optional binaries.
     """
 
     key: str
@@ -300,6 +262,7 @@ def _ensure_workspace_index(
     filter_pattern: str = "*",
     lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
     progress_callback: ProgressCallback | None = None,
+    include_archives: bool = True,
 ) -> WorkspaceIndex:
     """Return an existing `WorkspaceIndex` or build one from `source_or_index`."""
     if isinstance(source_or_index, WorkspaceIndex):
@@ -311,7 +274,99 @@ def _ensure_workspace_index(
         filter_pattern=filter_pattern,
         lua_dialect=lua_dialect,
         progress_callback=progress_callback,
+        include_archives=include_archives,
     )
+
+
+def _discover_workspace_binaries(disk_root: Path) -> list[Path]:
+    """Discover top-level `game.dat`, `*.exe`, and `*.dll` binaries in `disk_root`."""
+    found: list[Path] = []
+    for child in disk_root.iterdir():
+        if not child.is_file():
+            continue
+        name_lower = child.name.lower()
+        if name_lower == "game.dat" or child.suffix.lower() in (".exe", ".dll"):
+            found.append(child.resolve())
+    found.sort(key=lambda p: p.name.lower())
+    return found
+
+
+def _collect_binary_str_references(
+    index: WorkspaceIndex,
+    *,
+    scan_binaries: bool,
+    binary_paths: Sequence[str | os.PathLike[str]],
+) -> list[StrReference]:
+    """Scan opt-in unpacked binaries (`game.dat`/`.exe`/`.dll`) for `.str` localization keys."""
+    if isinstance(binary_paths, (str, bytes, bytearray, os.PathLike)):
+        raise TypeError(
+            "binary_paths must be a sequence of path objects, not a single str, bytes, or PathLike."
+        )
+
+    targets: list[Path] = []
+    seen_disk_keys: set[str] = set()
+
+    def _add_target(path: Path) -> None:
+        disk_key = _normalize_disk_key(path)
+        if disk_key not in seen_disk_keys:
+            seen_disk_keys.add(disk_key)
+            targets.append(path)
+
+    if scan_binaries and index.disk_root is not None:
+        for discovered in _discover_workspace_binaries(index.disk_root):
+            _add_target(discovered)
+
+    for raw_path in binary_paths:
+        raw_obj = Path(raw_path)
+        if not raw_obj.is_absolute() and index.disk_root is not None:
+            rel_candidate = (index.disk_root / raw_obj).resolve()
+            candidate = rel_candidate if rel_candidate.is_file() else raw_obj.resolve()
+        else:
+            candidate = raw_obj.resolve()
+        if not candidate.is_file():
+            raise FileNotFoundError(f"Binary file not found: {candidate}")
+        _add_target(candidate)
+
+    if not targets:
+        return []
+
+    known_cats = index.known_str_categories
+    results: list[StrReference] = []
+    for bin_path in targets:
+        if index.disk_root is not None:
+            try:
+                display_path = bin_path.relative_to(index.disk_root).as_posix()
+            except ValueError:
+                display_path = bin_path.as_posix()
+        else:
+            display_path = bin_path.as_posix()
+        bin_entry = WorkspaceEntry(
+            key=_normalize_virtual_key(display_path),
+            path=display_path,
+            extension=bin_path.suffix.lower(),
+            disk_path=bin_path,
+        )
+        try:
+            apt_refs = extract_apt_str_keys_from_file(bin_path, categories=known_cats)
+        except GameUiError:
+            continue
+        seen_keys: set[str] = set()
+        for apt_ref in apt_refs:
+            key_lower = apt_ref.key.lower()
+            if key_lower in seen_keys:
+                continue
+            seen_keys.add(key_lower)
+            results.append(
+                StrReference(
+                    key=apt_ref.key,
+                    category=apt_ref.category,
+                    identifier=apt_ref.identifier,
+                    source_entry=bin_entry,
+                    context="binary",
+                    text=apt_ref.source_text,
+                )
+            )
+    return results
 
 
 def _scan_document_for_construct(
@@ -444,6 +499,9 @@ def collect_all_str_references(
     index: WorkspaceIndex,
     *,
     include_scripts: bool = True,
+    include_ui: bool = True,
+    scan_binaries: bool = False,
+    binary_paths: Sequence[str | os.PathLike[str]] = (),
     progress_callback: ProgressCallback | None = None,
 ) -> list[StrReference]:
     """
@@ -455,6 +513,13 @@ def collect_all_str_references(
         Pre-built workspace index.
     include_scripts : bool, default=True
         Whether to also scan ``BeginScript`` lines outside comments.
+    include_ui : bool, default=True
+        Whether to include ``.apt`` and ``.const`` UI references (``context="ui"``).
+    scan_binaries : bool, default=False
+        If True, also scan unpacked binaries (``game.dat``, ``*.exe``, ``*.dll``) in the
+        workspace root for localization keys (``context="binary"``).
+    binary_paths : Sequence[str | os.PathLike[str]], default=()
+        Explicit binary file paths to scan for localization keys (``context="binary"``).
     progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
         Optional progress/cancellation callback invoked per scanned document.
 
@@ -591,6 +656,18 @@ def collect_all_str_references(
             phase="tracing",
         )
 
+    if include_ui:
+        results.extend(index.ui_str_references)
+
+    if scan_binaries or binary_paths:
+        results.extend(
+            _collect_binary_str_references(
+                index,
+                scan_binaries=scan_binaries,
+                binary_paths=binary_paths,
+            )
+        )
+
     return results
 
 
@@ -605,6 +682,7 @@ def trace_construct_usage(
     strict: bool = False,
     filter_pattern: str = "*",
     progress_callback: ProgressCallback | None = None,
+    include_archives: bool = True,
 ) -> ConstructTraceResult:
     """
     Trace where a SAGE construct (``Weapon``, ``Armor``, ``FXList``, ``ObjectCreationList``,
@@ -630,6 +708,8 @@ def trace_construct_usage(
         Optional glob pattern restricting indexed files when building a new index.
     progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
         Optional progress/cancellation callback invoked during indexing and tracing.
+    include_archives : bool, default=True
+        When `source_or_index` is a directory containing ``.big`` archives, automatically mount them.
 
     Returns
     -------
@@ -655,6 +735,7 @@ def trace_construct_usage(
         strict=strict,
         filter_pattern=filter_pattern,
         progress_callback=progress_callback,
+        include_archives=include_archives,
     )
     if index.documents_released:
         raise WorkspaceDocumentsReleasedError(
@@ -729,14 +810,18 @@ def trace_str_usage(
     *,
     case_sensitive: bool = False,
     include_scripts: bool = True,
+    include_ui: bool = True,
+    scan_binaries: bool = False,
+    binary_paths: Sequence[str | os.PathLike[str]] = (),
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
     progress_callback: ProgressCallback | None = None,
+    include_archives: bool = True,
 ) -> StrTraceResult:
     """
     Trace where a ``.str`` localization key (e.g. ``"OBJECT:GondorAragorn"``) or category
-    is defined and referenced across ``.ini`` and ``.inc`` files.
+    is defined and referenced across ``.ini``, ``.inc``, ``.apt``/``.const`` UI, and optional binaries.
 
     Parameters
     ----------
@@ -750,6 +835,12 @@ def trace_str_usage(
         Whether category and identifier matching is case-sensitive.
     include_scripts : bool, default=True
         Whether to include matches inside ``BeginScript`` blocks.
+    include_ui : bool, default=True
+        Whether to include ``.apt`` and ``.const`` UI references (``context="ui"``).
+    scan_binaries : bool, default=False
+        If True, also scan workspace root binaries (``game.dat``, ``*.exe``, ``*.dll``).
+    binary_paths : Sequence[str | os.PathLike[str]], default=()
+        Optional explicit binary paths to scan for ``context="binary"`` references.
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root override when building a new index.
     strict : bool, default=False
@@ -758,6 +849,8 @@ def trace_str_usage(
         Optional glob pattern restricting indexed files when building a new index.
     progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
         Optional progress/cancellation callback invoked during indexing and tracing.
+    include_archives : bool, default=True
+        When `source_or_index` is a directory containing ``.big`` archives, automatically mount them.
 
     Returns
     -------
@@ -791,6 +884,7 @@ def trace_str_usage(
         strict=strict,
         filter_pattern=filter_pattern,
         progress_callback=progress_callback,
+        include_archives=include_archives,
     )
     defs = tuple(
         index.find_str_definitions(
@@ -803,6 +897,9 @@ def trace_str_usage(
     all_refs = collect_all_str_references(
         index,
         include_scripts=include_scripts,
+        include_ui=include_ui,
+        scan_binaries=scan_binaries,
+        binary_paths=binary_paths,
         progress_callback=progress_callback,
     )
     cat_cmp = cat if case_sensitive else cat.lower()

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from .diagnostic_types import (
     CONSTRUCT_REFERENCE_PROPERTIES,
+    ENGINE_RESERVED_STR_CATEGORIES,
+    ENGINE_RESERVED_STR_PREFIXES,
     ENGINE_ROOT_CLASSES,
     EXTERNAL_ENTRYPOINT_CLASSES,
     OBJECT_TEMPLATE_CLASSES,
@@ -35,9 +37,18 @@ from .index import (
     ConstructDefinition,
     ScriptCallSite,
     StrDefinition,
+    StrReference,
     SubObjectReference,
+    UsageContext,
     WorkspaceIndex,
     index_workspace,
+)
+from .load_order import (
+    GameLoadOrder,
+    LoadLayer,
+    LoadLayerKind,
+    ResolvedFileEntry,
+    resolve_game_load_order,
 )
 from .preprocessor import (
     DefineDefinition,
@@ -51,6 +62,7 @@ from .preprocessor import (
     index_preprocessor,
 )
 from .sources import (
+    UI_EXTENSIONS,
     IncludeStatus,
     ProgressCallback,
     WorkspaceCancelledError,
@@ -64,9 +76,7 @@ from .sources import (
 from .tracer import (
     ConstructReference,
     ConstructTraceResult,
-    StrReference,
     StrTraceResult,
-    UsageContext,
     collect_all_str_references,
     trace_construct_usage,
     trace_str_usage,
@@ -74,10 +84,13 @@ from .tracer import (
 
 __all__ = [
     "CONSTRUCT_REFERENCE_PROPERTIES",
+    "ENGINE_RESERVED_STR_CATEGORIES",
+    "ENGINE_RESERVED_STR_PREFIXES",
     "ENGINE_ROOT_CLASSES",
     "EXTERNAL_ENTRYPOINT_CLASSES",
     "OBJECT_TEMPLATE_CLASSES",
     "REFERENCEABLE_CONSTRUCT_CLASSES",
+    "UI_EXTENSIONS",
     "ConstructDefinition",
     "ConstructReference",
     "ConstructRole",
@@ -89,8 +102,11 @@ __all__ = [
     "DuplicateDefineDiagnostic",
     "DuplicateStrDiagnostic",
     "FileIndexError",
+    "GameLoadOrder",
     "IncludeReference",
     "IncludeStatus",
+    "LoadLayer",
+    "LoadLayerKind",
     "MissingConstructReference",
     "MissingScriptReference",
     "OverlayShadowDiagnostic",
@@ -99,6 +115,7 @@ __all__ = [
     "PreprocessorIndex",
     "ProgressCallback",
     "PropertyOverride",
+    "ResolvedFileEntry",
     "ScriptCallSite",
     "ScriptDiagnostic",
     "ScriptReferenceKind",
@@ -123,6 +140,7 @@ __all__ = [
     "find_include_references",
     "index_preprocessor",
     "index_workspace",
+    "resolve_game_load_order",
     "trace_construct_usage",
     "trace_str_usage",
 ]

@@ -513,7 +513,10 @@ def test_analyze_workspace_filter_pattern_scopes_orphans_and_shadows(
 
     report = workspace.analyze_workspace(idx)
     assert report.unresolved_includes == ()
-    assert [e.path for e in report.orphan_includes] == [
+    assert report.orphan_includes == ()
+
+    forced_orphans = workspace.analyze_workspace(idx, report_orphans=True)
+    assert [e.path for e in forced_orphans.orphan_includes] == [
         "data/ini/object/inside_orphan.inc"
     ]
 

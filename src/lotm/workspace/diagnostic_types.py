@@ -17,10 +17,15 @@ from typing import Literal, TypeAlias
 
 from lotm.ini import DelimiterGroup
 
-from .index import ConstructDefinition, StrDefinition, _normalize_block_class
+from .index import (
+    ConstructDefinition,
+    StrDefinition,
+    StrReference,
+    UsageContext,
+    _normalize_block_class,
+)
 from .preprocessor import DefineDefinition, FileIndexError, IncludeReference
 from .sources import WorkspaceEntry
-from .tracer import StrReference, UsageContext
 
 ConstructRole: TypeAlias = Literal[
     "referenceable",
@@ -127,6 +132,30 @@ def _compute_engine_root_classes() -> frozenset[str]:
 
 
 ENGINE_ROOT_CLASSES: frozenset[str] = _compute_engine_root_classes()
+
+# Curated engine-reserved .str categories/prefixes referenced directly by game.dat / engine DLLs
+# (strictly narrower than _STANDARD_STR_CATEGORIES so user/object/gui/tooltip orphans stay reported).
+ENGINE_RESERVED_STR_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "network",
+        "fesl",
+        "wol",
+        "chat",
+        "error",
+        "version",
+        "number",
+        "time",
+        "side",
+    }
+)
+ENGINE_RESERVED_STR_PREFIXES: tuple[str, ...] = ("rank",)
+
+
+def _is_engine_reserved_str_key(category: str, key: str) -> bool:
+    """Return True if a `.str` definition belongs to the static engine-reserved allowlist."""
+    if category.lower() in ENGINE_RESERVED_STR_CATEGORIES:
+        return True
+    return key.lower().startswith(ENGINE_RESERVED_STR_PREFIXES)
 
 
 def classify_construct_role(block_class: str) -> ConstructRole:
@@ -379,7 +408,8 @@ class OverlayShadowDiagnostic:
     entry : WorkspaceEntry
         Winning entry descriptor from the overlay.
     winning_archive : Path | None
-        Archive path supplying the winning payload.
+        Archive path supplying the winning payload, or ``None`` when a loose disk file
+        overrides mounted ``.big`` archive layers in a composite workspace.
     override_count : int
         Number of earlier archive layers overridden by ``winning_archive``.
     """
