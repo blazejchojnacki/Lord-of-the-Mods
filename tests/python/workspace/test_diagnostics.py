@@ -231,7 +231,7 @@ def test_duplicate_construct_sage_incremental_patching(tmp_path: Path) -> None:
 
     # Object and ChildObject share the Object template namespace
     shared_dup = by_key[("Object", "SharedTemplate")]
-    assert [d.block_class for d in shared_dup.declarations] == [
+    assert [d.delimiter for d in shared_dup.declarations] == [
         "Object",
         "ChildObject",
     ]
@@ -340,7 +340,7 @@ def test_orphans_missing_references_and_duplicate_defines_str(tmp_path: Path) ->
     assert [e.path for e in report.orphan_includes] == ["data/ini/includes/orphan.inc"]
 
     # Default orphan constructs flag referenceable classes only (not Object/ChildObject)
-    assert {(d.block_class, d.name) for d in report.orphan_constructs} == {
+    assert {(d.delimiter, d.args[0]) for d in report.orphan_constructs} == {
         ("FXList", "FX_Orphan"),
         ("Weapon", "UnusedWeapon"),
     }
@@ -352,7 +352,7 @@ def test_orphans_missing_references_and_duplicate_defines_str(tmp_path: Path) ->
         exclude_construct_classes=("UnusedNonExistent",),
         include_scripts=False,
     )
-    assert {(d.block_class, d.name) for d in custom_orphans.orphan_constructs} == {
+    assert {(d.delimiter, d.args[0]) for d in custom_orphans.orphan_constructs} == {
         ("Weapon", "ScriptOnlyWeapon"),
         ("Weapon", "UnusedWeapon"),
     }
@@ -513,7 +513,10 @@ def test_analyze_workspace_filter_pattern_scopes_orphans_and_shadows(
 
     report = workspace.analyze_workspace(idx)
     assert report.unresolved_includes == ()
-    assert [e.path for e in report.orphan_includes] == [
+    assert report.orphan_includes == ()
+
+    forced_orphans = workspace.analyze_workspace(idx, report_orphans=True)
+    assert [e.path for e in forced_orphans.orphan_includes] == [
         "data/ini/object/inside_orphan.inc"
     ]
 
