@@ -8,12 +8,25 @@ The `lotm.pipeline` package bridges `lotm.big`, `lotm.ini`, `lotm.lua`, and `lot
 ## Public Exports & Type Aliases
 
 * **Session & Runner:** `ArchiveEditor`, `TransformResult`, `transform_archive`
+* **Direct Archive Openers:** `open_ini_from_big`, `open_str_from_big`, `open_lua_from_big`
 * **Stages & Protocol:** `EntryStage`, `IniAstStage`, `StrAstStage`, `FormatConfigStage`, `LuaAstStage`, `LuaFormatStage`, `LuaValidateStage`
 * **Type Aliases:**
   * `ArchiveHandle`: `BigArchive | BigOverlay`
   * `ArchiveInput`: `str | os.PathLike[str] | BigArchive | BigOverlay`
 
 > **Memory Note:** `ArchiveEditor.save()` (and `transform_archive(..., output_file=...)` with `patch_only=False`) streams untouched source entries directly from their on-disk `.big` byte offsets in 1 MiB chunks via `BigPacker.pack_from_sources()`, keeping memory overhead proportional only to staged edits rather than the full archive size. `ArchiveEditor.to_memory()` and `transform_archive(..., output_file=None)` still materialize the full merged archive in RAM; use `to_patch_memory()` / `save_patch()` or `patch_only=True` when emitting minimal in-memory delta patches.
+
+---
+
+## Direct Archive Entry Openers
+
+Standalone zero-copy helpers bridging `lotm.big` (`Path`, `str`, `BigArchive`, or `BigOverlay`) with `lotm.ini`, `lotm.strings`, and `lotm.lua` without coupling `lotm.big` to any parser domain:
+
+* **`open_ini_from_big(archive: ArchiveInput, entry_name: str, *, strict: bool = False, max_bytes: int | None = None) -> ConstructFile`**: Resolves and reads a `.ini` or `.inc` entry (bounded upfront to `max_bytes` / `MAX_INI_FILE_SIZE`) and parses it zero-copy into a `ConstructFile`.
+* **`open_str_from_big(archive: ArchiveInput, entry_name: str, *, strict: bool = False, max_bytes: int | None = None) -> StrDocument`**: Resolves and reads a `.str` entry (bounded upfront to `max_bytes` / `MAX_STR_FILE_SIZE`) and parses it zero-copy into a `StrDocument`.
+* **`open_lua_from_big(archive: ArchiveInput, entry_name: str, *, strict: bool = False, allow_ini_comments: bool = False, dialect: LuaDialectInput = "4.0", max_bytes: int | None = None) -> LuaDocument`**: Resolves and reads a `.lua` entry (bounded upfront to `max_bytes` / `MAX_LUA_SCRIPT_SIZE`) and parses it zero-copy into a `LuaDocument`.
+
+All three helpers raise `FileNotFoundError` for missing filesystem paths, `BigEntryNotFoundError` for missing entries, `ValueError` for out-of-range `max_bytes`, and domain `*SecurityError` / `*ParseError` on limit or strict syntax failures.
 
 ---
 

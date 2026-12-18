@@ -15,6 +15,8 @@ Unlike `lotm.ini`, `lotm.strings` accepts any valid `<Category>:<Identifier>` he
 * **`SAGE_MAX_BLOCK_NAME_LEN`**: Legacy 32-bit SAGE category byte limit (`256`).
 * **`SAGE_MAX_IDENTIFIER_LEN`**: Legacy 32-bit SAGE identifier byte limit (`512`).
 * **`SUPPORTED_EXTENSIONS`**: Tuple of supported extensions (`(".str",)`).
+* **`EncodeResult`** / **`EncodingError`** (shared with `lotm`, `lotm.ini`, `lotm.lua`): Typed byte serialization result and encoding error raised by `StrDocument.to_bytes(..., strict_encoding=True)`.
+* **`StrDiagnostic`**: Read-only diagnostic record returned by `StrDocument.validate()`, exposing `.message`, `.severity` (`"error"` | `"warning"`), `.line` (1-based or `0`), `.column`, and `.code`.
 * **Exception Hierarchy** (all inherit from `StrError(ValueError)`):
   * **`StrError`**: Base exception for all `lotm.strings` operations.
   * **`StrParseError`**: Invalid file extension or strict syntax/nesting errors (unclosed entries, missing identifiers after `:`, stray `End`, orphaned statements).
@@ -33,22 +35,24 @@ Serialization and style normalization configuration for `.str` files (default va
 * **`normalize_header_spacing: bool = False`** — Collapse extra internal whitespace in entry category and identifier headers.
 * **`normalize_comments: bool = False`** — Normalize comment prefixes (`//` or `;`) to canonical `; `.
 * **`coalesce_blank_lines: bool = False`** — Collapse runs of multiple consecutive blank lines into a single blank line.
+* **`preserve_trailing_newline: bool = False`** — Preserve the document's original trailing newline presence (defaults to `False` on `print()`, `True` in `to_bytes()`).
 * **`StrFormatOptions.canonical(*, indent: str = "    ") -> StrFormatOptions`** — Preset factory enabling all `.str` style normalization rules at once.
 
 ---
 
 ## High-Level Parsing, Formatting & Diagnostics
 
-### `parse_str(file_path, *, strict=False, file_content=None) -> StrDocument`
+### `parse_str(file_path, *, strict=False, file_content=None, max_bytes=None) -> StrDocument`
 ```python
 def parse_str(
     file_path: str | os.PathLike[str],
     *,
     strict: bool = False,
     file_content: str | Buffer | None = None,
+    max_bytes: int | None = None,
 ) -> StrDocument
 ```
-Parses a SAGE `.str` localization file into a flat `StrDocument` AST. When `file_content` is `None`, the file is memory-mapped from disk via Win32 `CreateFileMappingW`. Binary `Buffer` inputs (`bytes`, `bytearray`, `memoryview`) are ingested zero-copy with automatic encoding detection (`utf-8`, `utf-8-sig`, `cp1252`, `utf-16-le`, `utf-16-be`) recorded on `StrDocument.source_encoding`.
+Parses a SAGE `.str` localization file into a flat `StrDocument` AST. When `file_content` is `None`, the file is memory-mapped from disk via Win32 `CreateFileMappingW`. Binary `Buffer` inputs (`bytes`, `bytearray`, `memoryview`) are ingested zero-copy with automatic encoding, BOM, line-ending, and trailing-newline detection (`source_encoding`, `source_line_ending`, `has_bom`, `has_trailing_newline`). Optional `max_bytes` (within `[0, MAX_STR_FILE_SIZE]`) enforces a tighter per-call byte ceiling, raising `StrSecurityError` if exceeded.
 
 ```python
 from lotm.strings import parse_str
@@ -114,8 +118,11 @@ Type aliases exported by `lotm.strings`:
 `StrDocument` and `StrEntry` implement `len()`, indexing (`node[i]`), item assignment (`node[i] = ...`), item deletion (`del node[i]`), iteration (`for child in node:`), `.append(child)`, `.insert(index, child)`, `.pop(index=-1)`, `.move(from_index, to_index)`, `.clear()`, `.clone()`, and `==`. Indexing and iteration return live internal references (`nb::rv_policy::reference_internal`) backed by `StableVector` storage so Python references stay valid across mutations, positional inserts/moves, and removals.
 
 ### `StrDocument` Attributes, Query & Mutation Methods
-* **`name: str`**, **`source_encoding: str`** (read-only detected codec name), **`entries: list[StrDocEntry]`**, **`errors: list[str]`**.
+* **`name: str`**, **`source_encoding: str`**, **`source_line_ending: Literal["\r\n", "\n"]`**, **`has_bom: bool`**, **`has_trailing_newline: bool`**, **`entries: list[StrDocEntry]`**, **`errors: list[str]`**.
 * **`clone() -> StrDocument`**: Returns an independent deep copy of the document and all entries.
+* **`validate() -> list[StrDiagnostic]`**: Validates entries against `StrParser` rules (bounds, missing identifiers, stray `End`, orphaned statements) and invokes `find_duplicates()` to emit `"warning"` diagnostics on case-insensitive duplicate keys.
+* **`find_duplicates() -> dict[str, list[int]]`**: Returns a mapping from lowercase canonical `"category:identifier"` keys (appearing two or more times) to their 0-based indices in `StrDocument.entries`.
+* **`to_bytes(options=None, *, encoding=None, line_ending=None, strict_encoding=False) -> EncodeResult`**: Native C++ serialization preserving source encoding, line endings, BOM, and trailing newline unless explicitly overridden (suppressing BOM when explicitly targeting `"utf-8"`).
 * **`find_entry(category_or_key, identifier=None) -> StrEntry | None`**: Returns the unique matching `StrEntry` by `"CATEGORY:Identifier"` key or split `(category, identifier)` arguments, supporting case-insensitive `*` and `?` wildcards (e.g., `"GUI:Start*"`, `"*:GondorArcher"`). Raises **`StrAmbiguousMatchError`** if two or more entries match.
 * **`find_all(category_or_key, identifier=None) -> list[StrEntry]`**: Returns all matching `StrEntry` blocks in document order, supporting case-insensitive `*` and `?` wildcards and category-wide queries.
 * **`get_text(key, default=None) -> str | None`**: Returns the unquoted localized text (unescaping `\"` while preserving literal `\n` sequences) of the last matching entry using SAGE last-wins override precedence.
@@ -123,9 +130,9 @@ Type aliases exported by `lotm.strings`:
 * **`remove(target_or_targets) -> bool | int`**: Removes a single top-level AST node reference (`StrEntry`, `CommentNode`, or `StatementNode`, returning `bool`) or a sequence of node references returned by `find_all()` (returning the `int` count removed) using exact C++ object identity.
 
 ### `StrEntry` & Leaf Nodes
-* **`StrEntry`**: Localization entry exposing `category`, `identifier`, `comment`, `header_comment`, `end_token`, `end_comment`, `items`, `clone()`, `get_text(default=None)`, `set_text(text)`, and `print(options=None)`.
-* **`StatementNode`**: Localized string line or orphaned statement (`text`, `comment`).
-* **`CommentNode`**: Standalone or entry-internal comment (`text`).
+* **`StrEntry`**: Localization entry exposing `category`, `identifier`, `comment`, `header_comment`, `end_token`, `end_comment`, read-only `source_line`, read-only `source_end_line`, `items`, `clone()`, atomic `update(*, category=None, identifier=None, text=None, comment=None, header_comment=None, end_token=None, end_comment=None)`, `get_text(default=None)`, `set_text(text)`, and `print(options=None)`.
+* **`StatementNode`**: Localized string line or orphaned statement (`text`, `comment`, read-only `source_line`, read-only `source_end_line`, `clone()`).
+* **`CommentNode`**: Standalone or entry-internal comment (`text`, read-only `source_line`, read-only `source_end_line`, `clone()`).
 
 ```python
 from lotm.strings import StrAmbiguousMatchError, parse_str
