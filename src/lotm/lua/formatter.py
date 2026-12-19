@@ -212,7 +212,12 @@ def format_lua(
 
     if output_path is not None:
         target_encoding = encoding if encoding is not None else doc.source_encoding
-        write_atomic_text(output_path, result.formatted_text, encoding=target_encoding)
+        write_atomic_text(
+            output_path,
+            result.formatted_text,
+            encoding=target_encoding,
+            line_ending=doc.source_line_ending,
+        )
     return result.formatted_text
 
 

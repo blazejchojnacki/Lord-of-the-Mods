@@ -171,6 +171,7 @@ def _render_ast_bytes(
         return _core.encode_text(
             rendered,
             encoding=state.encoding,
+            line_ending=state.doc.source_line_ending,
             strict_encoding=False,
             context=state.canon_name,
         ).data
@@ -178,6 +179,7 @@ def _render_ast_bytes(
     payload, _ = encode_text_with_fallback(
         rendered,
         state.encoding,
+        line_ending=state.doc.source_line_ending,
         context=state.canon_name,
         stacklevel=4,
     )
