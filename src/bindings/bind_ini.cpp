@@ -889,6 +889,8 @@ namespace lotm::python {
                 "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
             .def_ro("has_bom", &lotm::ini::ConstructFile::has_bom,
                 "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
+            .def_ro("has_trailing_newline", &lotm::ini::ConstructFile::has_trailing_newline,
+                "True when the parsed source ended with a trailing newline")
             .def_rw("delimiters", &lotm::ini::ConstructFile::delimiters, "Active and observed schema delimiter groups")
             .def_rw("active_group", &lotm::ini::ConstructFile::active_group,
                 "Index of the currently active DelimiterGroup in delimiters, or None")

@@ -244,7 +244,7 @@ namespace lotm::strings {
                         std::move(ident),
                         std::move(last_comment),
                         inline_comment,
-                        std::string{ DEFAULT_END },
+                        "",
                         "",
                         {},
                         line_num,

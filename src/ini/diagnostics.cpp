@@ -48,7 +48,7 @@ namespace lotm::ini {
                 true,
                 nullptr,
                 std::nullopt
-            });
+                });
         }
 
         while (!stack.empty()) {
@@ -67,7 +67,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_STRAY_END }
-                        });
+                            });
                     }
                 }
                 else if constexpr (std::is_same_v<NodeT, ScriptNode>) {
@@ -79,7 +79,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_UNCLOSED_BLOCK }
-                        });
+                            });
                     }
                     if (detail::is_depth_exceeded(frame.depth)) {
                         diagnostics.push_back(IniDiagnostic{
@@ -88,7 +88,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_DEPTH_EXCEEDED }
-                        });
+                            });
                     }
                     if (const auto bounds_err = check_script_bounds_error(node.name, node.identifier)) {
                         diagnostics.push_back(IniDiagnostic{
@@ -97,7 +97,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_BOUNDS_EXCEEDED }
-                        });
+                            });
                     }
                     if (validate_scripts && !node.content.empty()) {
                         std::size_t total_bytes = 0;
@@ -130,7 +130,7 @@ namespace lotm::ini {
                                 file_line,
                                 1,
                                 std::string{ DIAG_LUA_PREFIX } + std::string{ lotm::lua::DIAG_SIZE_EXCEEDED }
-                            });
+                                });
                         }
                         else {
                             std::string script_source;
@@ -163,7 +163,7 @@ namespace lotm::ini {
                                     file_line,
                                     ld.column,
                                     std::string{ DIAG_LUA_PREFIX } + ld.code
-                                });
+                                    });
                             }
                         }
                     }
@@ -177,7 +177,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_UNCLOSED_BLOCK }
-                        });
+                            });
                     }
                     if (detail::is_depth_exceeded(frame.depth)) {
                         diagnostics.push_back(IniDiagnostic{
@@ -186,7 +186,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_DEPTH_EXCEEDED }
-                        });
+                            });
                     }
                     if (const auto bounds_err = check_construct_level_bounds_error(
                         node.property, node.delimiter, node.args
@@ -197,7 +197,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_BOUNDS_EXCEEDED }
-                        });
+                            });
                     }
 
                     const DelimiterGroup* matched_group = nullptr;
@@ -227,7 +227,7 @@ namespace lotm::ini {
                                     node.source_line,
                                     1,
                                     std::string{ DIAG_INVALID_NESTING }
-                                });
+                                    });
                             }
                         }
                         else if (frame.group != nullptr && frame.parent_schema_idx.has_value()) {
@@ -240,7 +240,7 @@ namespace lotm::ini {
                             else {
                                 const std::string_view schema_label = frame.group->name().empty()
                                     ? std::string_view{ "<custom>" }
-                                    : frame.group->name();
+                                : frame.group->name();
                                 diagnostics.push_back(IniDiagnostic{
                                     "Invalid nested block '" + node.delimiter + "' inside schema '" +
                                         std::string{ schema_label } + "'" +
@@ -249,7 +249,7 @@ namespace lotm::ini {
                                     node.source_line,
                                     1,
                                     std::string{ DIAG_INVALID_NESTING }
-                                });
+                                    });
                             }
                         }
                     }
@@ -269,7 +269,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_MISSING_EQUALS }
-                        });
+                            });
                     }
                     else if (eq_issue == detail::EqualsIssue::Unexpected) {
                         diagnostics.push_back(IniDiagnostic{
@@ -280,7 +280,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_UNEXPECTED_EQUALS }
-                        });
+                            });
                     }
 
                     if (!matches_arity(node.expected_arity, node.args.size())) {
@@ -292,7 +292,7 @@ namespace lotm::ini {
                             node.source_line,
                             1,
                             std::string{ DIAG_ARITY_MISMATCH }
-                        });
+                            });
                     }
 
                     for (std::size_t i = node.items.size(); i > 0; --i) {
@@ -302,10 +302,10 @@ namespace lotm::ini {
                             false,
                             matched_group,
                             matched_schema_idx
-                        });
+                            });
                     }
                 }
-            }, *frame.node);
+                }, *frame.node);
         }
 
         return diagnostics;
@@ -399,7 +399,7 @@ namespace lotm::ini {
                         false,
                         matched_group,
                         matched_schema_idx
-                    });
+                        });
                 }
             }
         }
@@ -457,7 +457,7 @@ namespace lotm::ini {
             target_parent == nullptr,
             target_group,
             target_schema_idx
-        });
+            });
 
         while (!check_stack.empty()) {
             const MoveCheckFrame frame = check_stack.back();
@@ -509,10 +509,13 @@ namespace lotm::ini {
                         }
                         const std::string_view schema_label = frame.group->name().empty()
                             ? std::string_view{ "<custom>" }
-                            : frame.group->name();
+                        : frame.group->name();
                         return "Block '" + frame.level->delimiter +
                             "' cannot be nested under schema '" + std::string{ schema_label } + "'.";
                     }
+                }
+                else {
+                    return "Target parent block is not valid under the active schema.";
                 }
             }
 
@@ -530,7 +533,7 @@ namespace lotm::ini {
                         false,
                         matched_group,
                         matched_schema_idx
-                    });
+                        });
                 }
             }
         }

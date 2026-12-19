@@ -391,6 +391,8 @@ namespace lotm::python {
                 "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
             .def_ro("has_bom", &lotm::lua::LuaDocument::has_bom,
                 "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
+            .def_ro("has_trailing_newline", &lotm::lua::LuaDocument::has_trailing_newline,
+                "True when the parsed source ended with a trailing newline")
             .def_ro("dialect", &lotm::lua::LuaDocument::dialect, "Active LuaDialect profile")
             .def_ro("allow_ini_comments", &lotm::lua::LuaDocument::allow_ini_comments,
                 "True when SAGE INI ';' and '//' comments are enabled")

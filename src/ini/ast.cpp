@@ -69,7 +69,7 @@ namespace lotm::ini {
                     }
                 }
                 return false;
-            };
+                };
 
             for (std::size_t p = 0; p < p_count; ++p) {
                 std::ranges::fill(visited, std::uint8_t{ 0 });
@@ -558,9 +558,9 @@ namespace lotm::ini {
             throw std::invalid_argument("Statement key cannot be empty.");
         }
         for (const char ch : trimmed_key) {
-            if (lotm::core::is_ascii_space(ch) || ch == '=') {
+            if (lotm::core::is_ascii_space(ch) || ch == '=' || ch == ':') {
                 throw std::invalid_argument(
-                    "Statement key cannot contain whitespace, '=', or newline characters."
+                    "Statement key cannot contain whitespace, '=', ':', or newline characters."
                 );
             }
         }
@@ -569,7 +569,7 @@ namespace lotm::ini {
                 throw std::invalid_argument("Statement value cannot contain newline characters.");
             }
         }
-        validate_sage_bounds("", trimmed_key);
+        validate_sage_bounds(trimmed_key, value);
 
         const auto parsed = detail::parse_statement_key_value(text);
         const std::string_view orig = text;
@@ -669,7 +669,7 @@ namespace lotm::ini {
         const std::string_view eff_delim = new_delimiter.has_value() ? std::string_view{ *new_delimiter } : std::string_view{ delimiter };
         const std::span<const std::string> eff_args = new_args.has_value()
             ? std::span<const std::string>{ *new_args }
-            : std::span<const std::string>{ args };
+        : std::span<const std::string>{ args };
         validate_construct_level_bounds(eff_prop, eff_delim, eff_args);
 
         if (new_delimiter.has_value()) {

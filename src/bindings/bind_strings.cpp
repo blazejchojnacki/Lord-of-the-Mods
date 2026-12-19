@@ -276,6 +276,8 @@ namespace lotm::python {
                 "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
             .def_ro("has_bom", &lotm::strings::StrDocument::has_bom,
                 "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
+            .def_ro("has_trailing_newline", &lotm::strings::StrDocument::has_trailing_newline,
+                "True when the parsed source ended with a trailing newline")
             .def_rw("errors", &lotm::strings::StrDocument::errors, "Non-strict parsing warnings and errors");
 
         bind_sequence_protocol<
