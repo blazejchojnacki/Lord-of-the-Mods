@@ -1487,6 +1487,14 @@ TEST_CASE("DelimiterGroup::allowed_child_specs and ConstructFile::validate_move"
         REQUIRE(root_err.has_value());
         CHECK(root_err->find("not allowed at root level") != std::string::npos);
 
+        // Invalid target parent block (target_group == nullptr under active schema) rejects child moves
+        ConstructLevel invalid_parent{ "Weapon",{ "Misplaced" }, "", false, "", "", "End" };
+        doc.append(std::move(invalid_parent));
+        const ConstructLevel* invalid_parent_ptr = &std::get<ConstructLevel>(doc[doc.size() - 1]);
+        const auto invalid_parent_err = doc.validate_move(draw, invalid_parent_ptr);
+        REQUIRE(invalid_parent_err.has_value());
+        CHECK(invalid_parent_err->find("Target parent block is not valid") != std::string::npos);
+
         // Depth limit rejection for ScriptNode and ConstructLevel
         ConstructFile deep_doc;
         deep_doc.name = "deep.inc";

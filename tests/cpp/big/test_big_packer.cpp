@@ -15,6 +15,7 @@
 #include <big/big_packer.hpp>
 #include <big/exceptions.hpp>
 #include <core/endian.hpp>
+#include <core/path_utils.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -651,7 +652,7 @@ TEST_CASE("BigPacker Atomic Overwrite Commit", "[big_pack][atomic]") {
 
         std::size_t temp_count = 0;
         for (const auto& entry : std::filesystem::directory_iterator(env.root_dir)) {
-            if (entry.path().filename().string().ends_with(".lotm_tmp")) {
+            if (lotm::core::to_utf8(entry.path().filename()).ends_with(".lotm_tmp")) {
                 ++temp_count;
             }
         }

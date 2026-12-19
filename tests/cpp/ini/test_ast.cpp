@@ -692,9 +692,11 @@ TEST_CASE("Leaf clone(), StatementNode::set_key_value(), atomic update(), and ma
         CHECK_THROWS_AS(s1.set_key_value("", "1"), std::invalid_argument);
         CHECK_THROWS_AS(s1.set_key_value("Bad Key", "1"), std::invalid_argument);
         CHECK_THROWS_AS(s1.set_key_value("Bad=Key", "1"), std::invalid_argument);
+        CHECK_THROWS_AS(s1.set_key_value("Bad:Key", "1"), std::invalid_argument);
         CHECK_THROWS_AS(s1.set_key_value("Bad\vKey", "1"), std::invalid_argument);
         CHECK_THROWS_AS(s1.set_key_value("GoodKey", "line1\nline2"), std::invalid_argument);
-        CHECK_THROWS_AS(s1.set_key_value(std::string(SAGE_MAX_IDENTIFIER_LEN + 1, 'K'), "1"), IniSecurityError);
+        CHECK_THROWS_AS(s1.set_key_value(std::string(SAGE_MAX_BLOCK_NAME_LEN + 1, 'K'), "1"), IniSecurityError);
+        CHECK_THROWS_AS(s1.set_key_value("GoodKey", std::string(SAGE_MAX_IDENTIFIER_LEN + 1, 'V')), IniSecurityError);
         CHECK(s1.text == before);
     }
 

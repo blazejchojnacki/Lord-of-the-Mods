@@ -267,6 +267,15 @@ TEST_CASE("StrParser error diagnostics, panic-mode recovery, I/O errors, and sec
         CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "OBJECT:A\nOBJECT:B\nEnd\n"), StrParseError);
         CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "GUI:Unclosed\n\"Unclosed\"\n"), StrParseError);
         CHECK_THROWS_AS(StrParser::parse_file("bare.str", true, "GUI\n    \"Bare\"\nEnd\n"), StrParseError);
+
+        // Leniently parsed unclosed .str entries keep end_token empty and do not fabricate 'End' on print()
+        const StrDocument unclosed_doc = StrParser::parse_file(
+            "unclosed.str", false, "OBJECT:OpenEntry\n    \"Text\"\n"
+        );
+        REQUIRE(unclosed_doc.entries.size() == 1);
+        const auto& open_entry = std::get<StrEntry>(unclosed_doc.entries[0]);
+        CHECK(open_entry.end_token.empty());
+        CHECK(open_entry.print() == "OBJECT:OpenEntry\n    \"Text\"\n");
     }
 
     SECTION("scan_str_for_errors reports clean files, structural errors, and fatal exceptions") {

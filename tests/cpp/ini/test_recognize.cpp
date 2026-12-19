@@ -9,11 +9,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <core/path_utils.hpp>
 #include "ini/parser.hpp"
 #include "test_utils.hpp"
 
 using namespace lotm::ini;
 using namespace lotm::ini::testing;
+using lotm::core::to_utf8;
 
 TEST_CASE("Structure recognition across .ini and .inc files", "[ini][recognize]") {
     TempDirFixture temp;
@@ -106,7 +108,7 @@ TEST_CASE("Structure recognition across .ini and .inc files", "[ini][recognize]"
 
         // Disk-backed .inc at G_OBJECT_L3 (logical depth 2)
         const std::filesystem::path inc_file = temp.write_file("sub/draw.inc", "LodOptions\n    AllowMultipleModels = YES\nEnd\n");
-        const auto [group, start_lvl] = recognize_structure(inc_file.string());
+        const auto [group, start_lvl] = recognize_structure(to_utf8(inc_file));
         REQUIRE(group.has_value());
         CHECK(group->size() == schema_tables::G_OBJECT.size());
         CHECK(group->schema_index() == object_idx);
@@ -153,7 +155,7 @@ TEST_CASE("Structure recognition across .ini and .inc files", "[ini][recognize]"
         CHECK_FALSE(str_group.has_value());
         CHECK(str_lvl == 0);
 
-        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniIoError);
-        CHECK_THROWS_AS(recognize_structure((temp.root() / "missing.ini").string()), IniError);
+        CHECK_THROWS_AS(recognize_structure(to_utf8(temp.root() / "missing.ini")), IniIoError);
+        CHECK_THROWS_AS(recognize_structure(to_utf8(temp.root() / "missing.ini")), IniError);
     }
 }
