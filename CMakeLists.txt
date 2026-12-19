@@ -35,6 +35,10 @@ project(Lord_of_the_Mods
     LANGUAGES CXX
 )
 
+if(NOT WIN32)
+    message(FATAL_ERROR "lord-of-the-mods currently supports Windows x64 only.")
+endif()
+
 add_compile_definitions(LOTM_VERSION_STRING="${_lotm_pkg_version}")
 
 set(CMAKE_CXX_STANDARD 20)
