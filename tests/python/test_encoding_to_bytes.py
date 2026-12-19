@@ -1,6 +1,6 @@
 """
 @file tests/python/test_encoding_to_bytes.py
-@brief End-to-end Python tests for encoding metadata, preserve_trailing_newline, and to_bytes() across INI, STR, Lua, and Pipeline.
+@brief End-to-end Python tests for encoding metadata, preserve_trailing_newline, to_bytes(), and CRLF fidelity across INI, STR, Lua, Pipeline, and CLIs.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import lotm
+import lotm.cli as umbrella_cli
 from lotm import _core, big, ini, lua, pipeline, strings
 
 
@@ -65,16 +66,18 @@ def test_core_encode_text_and_result_contract() -> None:
 
 
 def test_ini_encoding_metadata_preserve_trailing_newline_and_to_bytes() -> None:
-    """Verify ConstructFile source_line_ending, has_bom, preserve_trailing_newline, and to_bytes()."""
+    """Verify ConstructFile source_line_ending, has_bom, has_trailing_newline, preserve_trailing_newline, and to_bytes()."""
     raw = b"\xef\xbb\xbfWeapon Sword\r\n    Damage = 40\r\nEnd"
     doc = ini.parse_ini("weapon.ini", strict=True, file_content=raw)
     assert doc.source_encoding == "utf-8-sig"
     assert doc.source_line_ending == "\r\n"
     assert doc.has_bom is True
+    assert doc.has_trailing_newline is False
 
     cloned = doc.clone()
     assert cloned.source_line_ending == "\r\n"
     assert cloned.has_bom is True
+    assert cloned.has_trailing_newline is False
 
     # Default print() retains legacy End\n\n
     assert doc.print().endswith("End\n\n")
@@ -114,6 +117,7 @@ def test_ini_encoding_metadata_preserve_trailing_newline_and_to_bytes() -> None:
     assert doc_pl.source_encoding == "cp1252"
     assert doc_pl.source_line_ending == "\r\n"
     assert doc_pl.has_bom is False
+    assert doc_pl.has_trailing_newline is True
     block = doc_pl.find_block("Weapon", "Sword")
     assert block is not None
     block.set_value("DisplayName", "Łódź")
@@ -145,12 +149,20 @@ def test_ini_encoding_metadata_preserve_trailing_newline_and_to_bytes() -> None:
 
 
 def test_strings_encoding_metadata_preserve_trailing_newline_and_to_bytes() -> None:
-    """Verify StrDocument source_line_ending, has_bom, preserve_trailing_newline, and to_bytes()."""
+    """Verify StrDocument source_line_ending, has_bom, has_trailing_newline, preserve_trailing_newline, and to_bytes()."""
     raw = b'\xef\xbb\xbfOBJECT:Unit\r\n    "Soldier"\r\nEnd\r\n'
     doc = strings.parse_str("lotr.str", strict=True, file_content=raw)
     assert doc.source_encoding == "utf-8-sig"
     assert doc.source_line_ending == "\r\n"
     assert doc.has_bom is True
+    assert doc.has_trailing_newline is True
+
+    doc_no_nl = strings.parse_str(
+        "no_nl.str",
+        strict=True,
+        file_content=b'OBJECT:Unit\r\n    "Soldier"\r\nEnd',
+    )
+    assert doc_no_nl.has_trailing_newline is False
 
     # Default print() keeps legacy End\n\n
     assert doc.print().endswith("End\n\n")
@@ -181,6 +193,7 @@ def test_strings_encoding_metadata_preserve_trailing_newline_and_to_bytes() -> N
     assert doc_cp.source_encoding == "cp1252"
     assert doc_cp.source_line_ending == "\n"
     assert doc_cp.has_bom is False
+    assert doc_cp.has_trailing_newline is True
     doc_cp.set_text("OBJECT:Hero", "Kraków Łódź")
 
     with pytest.raises(strings.EncodingError):
@@ -194,12 +207,13 @@ def test_strings_encoding_metadata_preserve_trailing_newline_and_to_bytes() -> N
 
 
 def test_lua_encoding_metadata_and_to_bytes() -> None:
-    """Verify LuaDocument source_line_ending, has_bom, and to_bytes() across raw and formatted modes."""
+    """Verify LuaDocument source_line_ending, has_bom, has_trailing_newline, and to_bytes() across raw and formatted modes."""
     raw = b"\xef\xbb\xbfif x==1 then\r\n    y()\r\nend"
     doc = lua.parse_lua("script.lua", strict=True, file_content=raw)
     assert doc.source_encoding == "utf-8-sig"
     assert doc.source_line_ending == "\r\n"
     assert doc.has_bom is True
+    assert doc.has_trailing_newline is False
 
     # Verbatim to_bytes() preserves BOM, CRLF, and absent trailing newline
     res_raw = doc.to_bytes()
@@ -226,6 +240,7 @@ def test_lua_encoding_metadata_and_to_bytes() -> None:
         file_content=b'local msg = "\x93Hello\x94"\n',
     )
     assert doc_cp.source_encoding == "cp1252"
+    assert doc_cp.has_trailing_newline is True
     doc_cp.set_source('local msg = "Łódź"\n', strict=True)
     with pytest.raises(lua.EncodingError):
         doc_cp.to_bytes()
@@ -240,13 +255,14 @@ def test_lua_encoding_metadata_and_to_bytes() -> None:
 def test_pipeline_crlf_preservation_codec_validation_and_option_projection(
     tmp_path: Path,
 ) -> None:
-    """Verify ArchiveEditor preserves Lua CRLF, validates codecs upfront, and FormatConfigStage forwards preserve_trailing_newline."""
+    """Verify ArchiveEditor, pipeline stages, formatters, and CLIs preserve CRLF line endings."""
     arc_path = tmp_path / "mods.big"
     arc_path.write_bytes(
         big.pack_to_memory(
             {
+                "data/ini/weapon.ini": b"Weapon Sword\r\nDamage=40\r\nEND\r\n",
                 "data/scripts/test.lua": b"local a = 1\r\nlocal b = 2\r\n",
-                "lang/lotr.str": b'OBJECT:Unit\n    "Soldier"\nEnd\n',
+                "lang/lotr.str": b'OBJECT:Unit\r\n"Soldier"\r\nEND\r\n',
             }
         )
     )
@@ -260,15 +276,129 @@ def test_pipeline_crlf_preservation_codec_validation_and_option_projection(
             == b"local a = 1\r\nlocal b = 3\r\n"
         )
 
+        # Formatting INI and STR entries inside ArchiveEditor preserves source CRLF
+        editor.set_format_options(
+            "data/ini/weapon.ini",
+            ini.IniFormatOptions(
+                normalize_end_tokens=True, normalize_statement_equals=True
+            ),
+        )
+        assert (
+            editor.preview_entry_bytes("data/ini/weapon.ini")
+            == b"Weapon Sword\r\n    Damage = 40\r\nEnd\r\n\r\n"
+        )
+        editor.set_format_options(
+            "lang/lotr.str",
+            strings.StrFormatOptions(normalize_end_tokens=True),
+        )
+        assert (
+            editor.preview_entry_bytes("lang/lotr.str")
+            == b'OBJECT:Unit\r\n    "Soldier"\r\nEnd\r\n\r\n'
+        )
+
         # Unsupported codec fails upfront before mutating session state
+        editor.discard("lang/lotr.str")
         with pytest.raises(lotm.EncodingError, match="Unsupported encoding"):
             editor.set_encoding("lang/lotr.str", "latin-1")
         assert not editor.is_staged("lang/lotr.str")
 
-        stage = pipeline.FormatConfigStage(
+        # Pipeline stages preserve source CRLF across INI, STR, and Lua
+        ini_stage = pipeline.IniAstStage(
+            mutator=lambda d: d.find_block("Weapon", "Sword").set_value("Damage", "99")  # type: ignore[union-attr]
+        )
+        assert (
+            ini_stage.apply(
+                "data/ini/weapon.ini",
+                b"Weapon Sword\r\n    Damage = 40\r\nEnd\r\n",
+                strict=True,
+            )
+            == b"Weapon Sword\r\n    Damage = 99\r\nEnd\r\n\r\n"
+        )
+
+        str_stage = pipeline.StrAstStage(
+            mutator=lambda d: d.set_text("OBJECT:Unit", "Knight")
+        )
+        assert (
+            str_stage.apply(
+                "lang/lotr.str",
+                b'OBJECT:Unit\r\n    "Soldier"\r\nEnd\r\n',
+                strict=True,
+            )
+            == b'OBJECT:Unit\r\n    "Knight"\r\nEnd\r\n\r\n'
+        )
+
+        cfg_stage = pipeline.FormatConfigStage(
             options=ini.IniFormatOptions(preserve_trailing_newline=True)
         )
-        out_str = stage.apply(
-            "lang/lotr.str", b'OBJECT:Unit\n    "Soldier"\nEnd\n', strict=True
+        assert (
+            cfg_stage.apply(
+                "lang/lotr.str",
+                b'OBJECT:Unit\r\n    "Soldier"\r\nEnd\r\n',
+                strict=True,
+            )
+            == b'OBJECT:Unit\r\n    "Soldier"\r\nEnd\r\n'
         )
-        assert out_str == b'OBJECT:Unit\n    "Soldier"\nEnd\n'
+        assert (
+            cfg_stage.apply(
+                "data/ini/weapon.ini",
+                b"Weapon Sword\r\n    Damage = 40\r\nEnd\r\n",
+                strict=True,
+            )
+            == b"Weapon Sword\r\n    Damage = 40\r\nEnd\r\n"
+        )
+
+        lua_ast_stage = pipeline.LuaAstStage(
+            mutator=lambda d: d.set_source("if x==1 then y() end\n"),
+            format_options=lua.LuaFormatOptions(),
+        )
+        assert (
+            lua_ast_stage.apply("data/scripts/test.lua", b"local a = 1\r\n")
+            == b"if x == 1 then\r\n    y()\r\nend\r\n"
+        )
+
+        lua_fmt_stage = pipeline.LuaFormatStage()
+        assert (
+            lua_fmt_stage.apply("data/scripts/test.lua", b"if x==1 then y() end\r\n")
+            == b"if x == 1 then\r\n    y()\r\nend\r\n"
+        )
+
+    # High-level formatters and repair_ini preserve CRLF on disk
+    crlf_ini = tmp_path / "crlf.ini"
+    crlf_ini.write_bytes(b"Weapon Sword ; \x93Hero\x94\r\nDamage=40\r\n")
+    ini_fmt_out = tmp_path / "crlf_fmt.ini"
+    ini.format_ini(crlf_ini, output_path=ini_fmt_out, normalize_statement_equals=True)
+    assert b"\r\n    Damage = 40\r\n" in ini_fmt_out.read_bytes()
+
+    ini_rep_out = tmp_path / "crlf_rep.ini"
+    ini.repair_ini(crlf_ini, output_path=ini_rep_out)
+    assert b"End\r\n\r\n" in ini_rep_out.read_bytes()
+
+    crlf_str = tmp_path / "crlf.str"
+    crlf_str.write_bytes(b'OBJECT:Hero\r\n"\x93Aragorn\x94"\r\nEND\r\n')
+    str_fmt_out = tmp_path / "crlf_fmt.str"
+    strings.format_str(crlf_str, output_path=str_fmt_out, normalize_end_tokens=True)
+    assert str_fmt_out.read_bytes() == (
+        b'OBJECT:Hero\r\n    "\x93Aragorn\x94"\r\nEnd\r\n\r\n'
+    )
+
+    crlf_lua = tmp_path / "crlf.lua"
+    crlf_lua.write_bytes(b"-- \x93Hero\x94\r\nlocal x=1\r\n")
+    lua_fmt_out = tmp_path / "crlf_fmt.lua"
+    lua.format_lua(crlf_lua, output_path=lua_fmt_out)
+    assert lua_fmt_out.read_bytes() == b"-- \x93Hero\x94\r\nlocal x = 1\r\n"
+
+    # CLI `fix --to-utf8` (pure re-encode) preserves original CRLF verbatim without reformatting
+    assert umbrella_cli.main(["ini", "fix", str(crlf_ini), "--to-utf8"]) == 0
+    assert (
+        crlf_ini.read_bytes()
+        == "Weapon Sword ; “Hero”\r\nDamage=40\r\n".encode()
+    )
+
+    assert umbrella_cli.main(["strings", "fix", str(crlf_str), "--to-utf8"]) == 0
+    assert (
+        crlf_str.read_bytes()
+        == 'OBJECT:Hero\r\n"“Aragorn”"\r\nEND\r\n'.encode()
+    )
+
+    assert umbrella_cli.main(["lua", "fix", str(crlf_lua), "--to-utf8"]) == 0
+    assert crlf_lua.read_bytes() == "-- “Hero”\r\nlocal x=1\r\n".encode()

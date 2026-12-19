@@ -32,8 +32,12 @@ def test_ini_leaf_clone_set_key_value_and_atomic_update() -> None:
     assert stmt.text == "FireDamage 70"
     with pytest.raises(ValueError):
         stmt.set_key_value("Bad=Key", "1")
+    with pytest.raises(ValueError):
+        stmt.set_key_value("Bad:Key", "1")
     with pytest.raises(ini.IniSecurityError):
-        stmt.set_key_value("K" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1), "1")
+        stmt.set_key_value("K" * (ini.SAGE_MAX_BLOCK_NAME_LEN + 1), "1")
+    with pytest.raises(ini.IniSecurityError):
+        stmt.set_key_value("GoodKey", "V" * (ini.SAGE_MAX_IDENTIFIER_LEN + 1))
 
     inc = ini.IncludeNode('"a.inc"')
     assert inc.clone() == inc
@@ -131,6 +135,16 @@ def test_ini_allowed_child_specs_and_validate_move() -> None:
     root_err = doc.validate_move(draw, doc)
     assert root_err is not None and "root level" in root_err
 
+    # Invalidly nested target parent under active schema rejects moving a child block into it
+    doc.append(ini.ConstructLevel("Weapon", ["Misplaced"], end_token="End"))
+    misplaced = doc[-1]
+    assert isinstance(misplaced, ini.ConstructLevel)
+    invalid_parent_err = doc.validate_move(draw, misplaced)
+    assert (
+        invalid_parent_err is not None
+        and "Target parent block is not valid" in invalid_parent_err
+    )
+
     other_doc = ini.parse_ini("other.ini", file_content="")
     foreign_err = doc.validate_move(hero_a, other_doc)
     assert foreign_err is not None and "does not belong" in foreign_err
@@ -142,7 +156,7 @@ def test_ini_allowed_child_specs_and_validate_move() -> None:
 
 
 def test_strings_source_lines_validate_duplicates_and_atomic_update() -> None:
-    """Verify StrEntry/CommentNode/StatementNode source lines, clone, update, find_duplicates, and validate()."""
+    """Verify StrEntry/CommentNode/StatementNode source lines, clone, update, find_duplicates, validate(), and unclosed roundtrip."""
     raw = (
         "; header comment\n"
         "\n"
@@ -185,6 +199,18 @@ def test_strings_source_lines_validate_duplicates_and_atomic_update() -> None:
     assert diags[0].code == "duplicate-key"
     assert diags[0].line == 6
     assert "StrDiagnostic" in repr(diags[0])
+
+    # Leniently parsed unclosed .str entry leaves end_token empty without fabricating 'End'
+    unclosed = strings.parse_str(
+        "unclosed.str",
+        strict=False,
+        file_content='OBJECT:OpenEntry\n    "Text"\n',
+    )
+    assert len(unclosed.entries) == 1
+    open_entry = unclosed.entries[0]
+    assert isinstance(open_entry, strings.StrEntry)
+    assert open_entry.end_token == ""
+    assert open_entry.print() == 'OBJECT:OpenEntry\n    "Text"\n'
 
     # Atomic StrEntry.update()
     e0.update(category="GUI", identifier="HeroTitle")
