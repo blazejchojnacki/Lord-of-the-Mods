@@ -17,7 +17,7 @@ By default, `lotm.lua` targets **Lua 4.0 (4.0.1)** — the runtime embedded in E
 * **`MAX_LUA_SCRIPT_SIZE`**: Maximum allowed input file/buffer size (`64 * 1024 * 1024`, i.e., 64 MiB).
 * **`SAGE_API_VARIADIC`**: Sentinel upper arity bound for variadic SAGE API hooks (`ExecuteAction`, `EvaluateCondition`).
 * **`SUPPORTED_EXTENSIONS`**: Tuple of supported standalone script extensions (`(".lua",)`).
-* **`EncodeResult`** / **`EncodingError`** (shared with `lotm`, `lotm.ini`, `lotm.strings`): Typed byte serialization result and encoding error raised by `LuaDocument.to_bytes(..., strict_encoding=True)`.
+* **`EncodeResult`** / **`EncodingError`** (shared with `lotm`, `lotm.ini`, `lotm.strings`): Typed byte serialisation result (`data`, `encoding`, `fell_back_to_utf8`, `warning`) and encoding error raised by `LuaDocument.to_bytes(..., strict_encoding=True)`.
 * **`LuaScriptWarning`** (`UserWarning` subclass, shared identically with `lotm.ini.LuaScriptWarning`): Emitted when formatting or minifying malformed Lua in non-strict mode falls back to raw source text. Promote to a hard error via `warnings.simplefilter("error", LuaScriptWarning)`.
 * **Exception Hierarchy** (all inherit from `LuaError(ValueError)`):
   * **`LuaError`**: Base exception for all `lotm.lua` operations.
@@ -89,7 +89,7 @@ Parses a standalone `.lua` script from disk (via Win32 memory mapping), in-memor
 Parses an inline Lua script string (such as an INI `BeginScript` body), defaulting to `allow_ini_comments=True`.
 
 ### `LuaDocument` & Metadata Records
-* **`LuaDocument`**: Mutable document exposing `.name`, `.source` (writable — refreshes metadata on assignment), `.source_encoding`, `.source_line_ending`, `.has_bom`, `.has_trailing_newline`, `.allow_ini_comments`, `.dialect`, `.functions: list[LuaFunctionInfo]`, `.calls: list[LuaCallSite]`, `.locals: list[LuaLocalInfo]`, `.globals: list[str]`, `.diagnostics: list[LuaDiagnostic]`, `.has_errors: bool`, `.clone()`, `.set_source(new_source, strict=False)`, `.reparse(strict=False)`, `.print(options=None)`, `.to_bytes(options=None, *, encoding=None, line_ending=None, strict_encoding=False) -> EncodeResult`, and `==`.
+* **`LuaDocument`**: Mutable document exposing `.name`, `.source` (writable — refreshes metadata on assignment), `.source_encoding`, `.source_line_ending`, `.has_bom`, `.has_trailing_newline`, `.allow_ini_comments`, `.dialect`, `.functions: list[LuaFunctionInfo]`, `.calls: list[LuaCallSite]`, `.locals: list[LuaLocalInfo]`, `.globals: list[str]`, `.diagnostics: list[LuaDiagnostic]`, `.has_errors: bool`, `.clone()`, `.set_source(new_source, strict=False)`, `.reparse(strict=False)`, `.print(options=None)`, `.to_bytes(options=None, *, encoding=None, line_ending=None, strict_encoding=True, preserve_trailing_newline=True) -> EncodeResult`, and `==`.
 * **`LuaFunctionInfo`**: `.name`, `.params`, `.is_local`, `.is_vararg`, `.start_line`, `.end_line`.
 * **`LuaLocalInfo`**: `.name`, `.line`, `.column`, `.scope_depth`, `.is_param`.
 * **`LuaCallSite`**: `.callee`, `.arg_count`, `.string_args: list[LuaStringArg]`, `.line`, `.column`, `.byte_offset`, `.byte_length`.

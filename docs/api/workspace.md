@@ -1,9 +1,9 @@
 # Lord-of-the-Mods
 # `lotm.workspace` — Cross-File Indexing, Tracing & Diagnostics API
 
-[← Back to Python API Reference](../python-api.md) | [SAGE Engine Behavior & Invariants](../sage-engine.md) | [`lotm.lua`](lua.md) | [`lotm.game_ui`](game_ui.md)
+[← Back to Python API Reference](../python-api.md) | [SAGE Engine Behaviour & Invariants](../sage-engine.md) | [`lotm.lua`](lua.md) | [`lotm.game_ui`](game_ui.md)
 
-The `lotm.workspace` package indexes composite disk directories (auto-mounting top-level `*.big` and `lang/*.big` archives underneath loose files), single `.big` archives, and `BigOverlay` load-order stacks once (zero-copy memory-mapped on disk, Buffer Protocol on archives) to support `#include`/`#define` graph queries, construct and `.str` localization usage tracing (across `.ini`/`.inc`, `.apt`/`.const` UI, and opt-in binaries), standalone `.lua` and embedded `BeginScript` indexing, launch-command load-order resolution, live overrides, incremental updates, and scoped cross-file diagnostics.
+The `lotm.workspace` package indexes composite disk directories (auto-mounting top-level `*.big` and `lang/*.big` archives underneath loose files), single `.big` archives, and `BigOverlay` load-order stacks once (zero-copy memory-mapped on disk, Buffer Protocol on archives) to support `#include`/`#define` graph queries, construct and `.str` localisation usage tracing (across `.ini`/`.inc`, `.apt`/`.const` UI, and opt-in binaries), standalone `.lua` and embedded `BeginScript` indexing, launch-command load-order resolution, live overrides, incremental updates, and scoped cross-file diagnostics.
 
 ## Public Exports & Type Aliases
 
@@ -33,7 +33,7 @@ The `lotm.workspace` package indexes composite disk directories (auto-mounting t
 
 ### `WorkspaceEntry`
 Immutable descriptor for a discovered `.ini`, `.inc`, `.str`, or `.lua` file:
-* **`key: str`** — Normalized lowercase POSIX lookup key.
+* **`key: str`** — Normalised lowercase POSIX lookup key.
 * **`path: str`** — Display path (workspace-relative POSIX path on disk, or virtual archive path).
 * **`extension: str`** — Lowercase extension (`".ini"`, `".inc"`, `".str"`, or `".lua"`).
 * **`disk_path: Path | None`** — Canonical on-disk `Path` when backed by a directory, else `None`.
@@ -54,9 +54,9 @@ class WorkspaceSource:
 ```
 Unified read-only context manager over a directory, single `.big` file, open `BigArchive`, open `BigOverlay`, or ordered sequence of `.big` paths.
 * **Composite Directories (`include_archives=True`):** When `source` is a directory containing top-level `*.big` or `lang/*.big` archives, `WorkspaceSource` mounts them in deterministic SAGE alphabetical order underneath loose disk files (counting loose files as one highest-priority override layer with `override_count = prev.override_count + 1`). Pass `include_archives=False` to inspect loose disk files only.
-* **Live Overrides (`overrides`):** Optional mapping of normalized virtual paths to raw `bytes` taking precedence over disk and archive payloads (including virtual-only new files).
+* **Live Overrides (`overrides`):** Optional mapping of normalised virtual paths to raw `bytes` taking precedence over disk and archive payloads (including virtual-only new files).
 * `virtual_root` defaults to `<source>/data/ini` (on disk) or `"data/ini"` (in archives/composite directories) when present, otherwise the workspace/archive root.
-* Raises `FileNotFoundError` for missing paths or explicit disk `virtual_root`, `ValueError` for an empty archive sequence, and `BigArchiveError` if a borrowed handle is closed. Automatically closes owned archive handles if initialization fails.
+* Raises `FileNotFoundError` for missing paths or explicit disk `virtual_root`, `ValueError` for an empty archive sequence, and `BigArchiveError` if a borrowed handle is closed. Automatically closes owned archive handles if initialisation fails.
 * **Properties & Lifecycle**: `.entries -> tuple[WorkspaceEntry, ...]`, `.ui_entries -> tuple[WorkspaceEntry, ...]` (separate `.apt`/`.const` UI files), `.mounted_archives -> tuple[Path, ...]`, `.virtual_root -> Path | str`, `.is_archive -> bool`, `.closed -> bool`, `.close() -> None`, context manager (`with WorkspaceSource(...) as ws:`).
 * **Methods**:
   * `list_entries(*, extensions=WORKSPACE_EXTENSIONS, filter_pattern="*") -> list[WorkspaceEntry]`
@@ -110,7 +110,7 @@ Parses matching `.ini` and `.inc` files once into a reusable handle-free `Prepro
 ### `PreprocessorIndex`
 * **Properties**:
   * `.entries -> tuple[WorkspaceEntry, ...]`
-  * `.documents -> Mapping[str, ConstructFile]` — Read-only map of normalized entry keys to parsed ASTs.
+  * `.documents -> Mapping[str, ConstructFile]` — Read-only map of normalised entry keys to parsed ASTs.
   * `.includes -> tuple[IncludeReference, ...]` — Every `#include` edge (`source_entry`, `raw_path`, `clean_path`, `resolved_entry`, `status`, `error`, `block_path`, `source_line`, `source_end_line`, `node_path`).
   * `.defines -> tuple[DefineDefinition, ...]` — Every `#define` declaration (`name`, `value`, `raw_text`, `source_entry`, `block_path`, `source_line`, `source_end_line`, `node_path`).
   * `.parse_errors -> tuple[FileIndexError, ...]` — Non-fatal parse diagnostics (`entry`, `message`, `line`, `column`).
@@ -152,7 +152,7 @@ Parses all matching `.ini`, `.inc`, `.str`, `.lua`, and `.apt`/`.const` UI files
   * `.entries -> tuple[WorkspaceEntry, ...]`
   * `.scoped_entries -> tuple[WorkspaceEntry, ...]` — Workspace entries matching the active `filter_pattern` in deterministic order.
   * `.ui_entries -> tuple[WorkspaceEntry, ...]` — Discovered `.apt` and `.const` UI entries.
-  * `.ui_str_references -> tuple[StrReference, ...]` — Localization references extracted from `.apt`/`.const` UI files (`context="ui"`).
+  * `.ui_str_references -> tuple[StrReference, ...]` — Localisation references extracted from `.apt`/`.const` UI files (`context="ui"`).
   * `.disk_root -> Path | None` — Resolved workspace directory root (or `None` for archive-only sources).
   * `.filter_pattern -> str` — Active glob pattern used to build the index.
   * `.documents_released -> bool` — `True` if AST documents have been released.
@@ -168,7 +168,7 @@ Parses all matching `.ini`, `.inc`, `.str`, `.lua`, and `.apt`/`.const` UI files
   * `.parse_errors -> tuple[FileIndexError, ...]`
   * `.known_str_categories -> frozenset[str]` — Lowercase built-in and workspace-defined `.str` categories.
 * **Query, Lifecycle & Incremental Update Methods**:
-  * `get_entry(key: str) -> WorkspaceEntry | None`: Lookup by normalized path key.
+  * `get_entry(key: str) -> WorkspaceEntry | None`: Lookup by normalised path key.
   * `find_construct_definitions(name, *, block_class=None, top_level_only=True, case_sensitive=False) -> list[ConstructDefinition]`
   * `find_constructs_by_class(block_class, *, top_level_only=True) -> list[ConstructDefinition]`
   * `find_str_definitions(category_or_key, identifier=None, *, case_sensitive=False) -> list[StrDefinition]`
@@ -285,7 +285,7 @@ Runs orphan, missing-reference, Lua script cross-reference/lint, patch-aware dup
   * `orphan_str_definitions: tuple[StrDefinition, ...]`
   * `missing_construct_references: tuple[MissingConstructReference, ...]` — Dangling `ChildObject`/`ObjectReskin` parents and typed property targets (`expected_class`, `target_name`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`, `source_line`, `source_end_line`, `node_path`).
   * `missing_str_references: tuple[StrReference, ...]`
-  * `duplicate_constructs: tuple[DuplicateConstructDiagnostic, ...]` — Models SAGE incremental merge-on-redeclaration semantics (`data/ini/default/` before alphabetical paths, shared `"Object"` namespace across `Object`/`ChildObject`/`ObjectReskin`, separate registries per construct family): exposes `namespace`, `name`, `declarations`, `same_file`, `cross_file`, `effective_properties`, `overridden_properties` (`PropertyOverride`), `added_properties` (`PatchedProperty`), and `patched_child_blocks` (`PatchedChildBlock`). See [SAGE Engine Behavior & Invariants](../sage-engine.md).
+  * `duplicate_constructs: tuple[DuplicateConstructDiagnostic, ...]` — Models SAGE incremental merge-on-redeclaration semantics (`data/ini/default/` before alphabetical paths, shared `"Object"` namespace across `Object`/`ChildObject`/`ObjectReskin`, separate registries per construct family): exposes `namespace`, `name`, `declarations`, `same_file`, `cross_file`, `effective_properties`, `overridden_properties` (`PropertyOverride`), `added_properties` (`PatchedProperty`), and `patched_child_blocks` (`PatchedChildBlock`). See [SAGE Engine Behaviour & Invariants](../sage-engine.md).
   * `duplicate_defines: tuple[DuplicateDefineDiagnostic, ...]` — Last-wins `#define` duplicates (`name`, `definitions`, `effective_value`, `value_changed`, `same_file`, `cross_file`).
   * `duplicate_str_definitions: tuple[DuplicateStrDiagnostic, ...]` — Last-wins `.str` key duplicates (`key`, `definitions`, `effective_text`, `text_changed`, `same_file`, `cross_file`).
   * `shadowed_entries: tuple[OverlayShadowDiagnostic, ...]` — Overlay or composite-directory entries within `index.scoped_entries` overriding earlier `.big` layers (`entry`, `winning_archive`, `override_count`; `winning_archive` is `None` when a loose disk file wins).
