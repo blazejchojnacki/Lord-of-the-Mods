@@ -3,7 +3,7 @@
 
 [← Back to Python API Reference](../python-api.md) | [`lotm.strings`](strings.md) | [`lotm.workspace`](workspace.md)
 
-The `lotm.game_ui` package provides bounded, zero-dependency string and `CATEGORY:Identifier` localization key extraction for EA SAGE engine `.apt` and `.const` UI files. It is intentionally scoped strictly to read-only string extraction and has zero imports of sibling `lotm` domains so `lotm.workspace` can consume it acyclically.
+The `lotm.game_ui` package provides bounded, zero-dependency string and `CATEGORY:Identifier` localisation key extraction for EA SAGE engine `.apt` and `.const` UI files. It is intentionally scoped strictly to read-only string extraction and has zero imports of sibling `lotm` domains so `lotm.workspace` can consume it acyclically.
 
 ## Constants, Limits & Exceptions
 
@@ -22,10 +22,10 @@ The `lotm.game_ui` package provides bounded, zero-dependency string and `CATEGOR
 ## Data Records
 
 ### `AptStringReference`
-Immutable dataclass representing a localization key discovered inside a `.apt` or `.const` file:
-* **`key: str`** — Matched `CATEGORY:Identifier` localization key as written.
+Immutable dataclass representing a localisation key discovered inside a `.apt` or `.const` file:
+* **`key: str`** — Matched `CATEGORY:Identifier` localisation key as written.
 * **`category: str`** — Category prefix before `:` (e.g., `"APT"`, `"GUI"`, `"OBJECT"`).
-* **`identifier: str`** — Localization identifier following `:`.
+* **`identifier: str`** — Localisation identifier following `:`.
 * **`offset: int`** — 0-based byte offset of the enclosing string within the payload.
 * **`source_text: str`** — Full decoded UI string containing the key (e.g., `"$APT:PlayGame"`).
 * **`source_kind: SourceKind`** — `"const_pool"` for structured `.const` constant tables or `"string_scan"` for bounded printable-ASCII scans (`.apt` or headerless/corrupt blobs).
@@ -56,7 +56,7 @@ def extract_apt_str_keys(
     max_bytes: int | None = None,
 ) -> list[AptStringReference]
 ```
-Extracts `CATEGORY:Identifier` localization key references from raw `.apt` or `.const` bytes while excluding URL schemes (`://`), Windows drive paths (`C:\`), and chained colons (`A:B:C`, `FOO:BAR.:BAZ`).
+Extracts `CATEGORY:Identifier` localisation key references from raw `.apt` or `.const` bytes while excluding URL schemes (`://`), Windows drive paths (`C:\`), and chained colons (`A:B:C`, `FOO:BAR.:BAZ`).
 * When `categories` is provided, matches only keys whose category appears in `categories` (case-insensitively).
 * When `categories` is `None`, matches any well-formed key with `len(category) >= 2`.
 

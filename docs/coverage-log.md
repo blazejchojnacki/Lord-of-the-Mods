@@ -2,7 +2,7 @@
 # coverage-log
 
 
-## 0.10.0 - 2026-12-18
+## 0.10.0 - 2026-12-20
 
 ```text
 =============================== tests coverage ================================
@@ -11,10 +11,10 @@ ______________ coverage: platform win32, python 3.12.10-final-0 _______________
 Name                                     Stmts   Miss  Cover   Missing
 ----------------------------------------------------------------------
 src\lotm\__init__.py                         9      0   100%
-src\lotm\__main__.py                         1      0   100%
-src\lotm\_io.py                             51      0   100%
+src\lotm\__main__.py                         2      0   100%
+src\lotm\_io.py                             55      0   100%
 src\lotm\big\__init__.py                    25      0   100%
-src\lotm\big\__main__.py                     1      0   100%
+src\lotm\big\__main__.py                     2      0   100%
 src\lotm\big\_paths.py                      21      0   100%
 src\lotm\big\cli.py                        111      0   100%
 src\lotm\big\differ.py                      55      0   100%
@@ -25,12 +25,12 @@ src\lotm\cli.py                             34      0   100%
 src\lotm\game_ui\__init__.py                15      0   100%
 src\lotm\game_ui\apt.py                    166      0   100%
 src\lotm\ini\__init__.py                    43      0   100%
-src\lotm\ini\cli.py                        217      0   100%
+src\lotm\ini\cli.py                        223      0   100%
 src\lotm\ini\diagnostics.py                 90      0   100%
 src\lotm\ini\formatter.py                   49      0   100%
 src\lotm\ini\parser.py                      28      0   100%
 src\lotm\lua\__init__.py                    47      0   100%
-src\lotm\lua\cli.py                        203      0   100%
+src\lotm\lua\cli.py                        208      0   100%
 src\lotm\lua\diagnostics.py                 60      0   100%
 src\lotm\lua\formatter.py                   48      0   100%
 src\lotm\lua\parser.py                      34      0   100%
@@ -40,7 +40,7 @@ src\lotm\pipeline\editor.py                553      0   100%
 src\lotm\pipeline\openers.py                32      0   100%
 src\lotm\pipeline\stages.py                142      0   100%
 src\lotm\strings\__init__.py                31      0   100%
-src\lotm\strings\cli.py                    156      0   100%
+src\lotm\strings\cli.py                    181      0   100%
 src\lotm\strings\diagnostics.py             48      0   100%
 src\lotm\strings\formatter.py               34      0   100%
 src\lotm\strings\parser.py                  24      0   100%
@@ -54,7 +54,7 @@ src\lotm\workspace\preprocessor.py         467      0   100%
 src\lotm\workspace\sources.py              400      0   100%
 src\lotm\workspace\tracer.py               322      0   100%
 ----------------------------------------------------------------------
-TOTAL                                     5020      0   100%
+TOTAL                                     5062      0   100%
 ```
 
 ```text
@@ -63,7 +63,7 @@ Name                                  Total lines    Coverage    Missing
 -------------------------------------------------------------------------
 build\tests\lotm_big_tests.exe               2894         96%
 build\tests\lotm_lua_tests.exe               2970         96%
-build\tests\lotm_ini_tests.exe               5519         97%
+build\tests\lotm_ini_tests.exe               5521         97%
 build\tests\lotm_strings_tests.exe           1774         97%
 src\ini\parser_utils.hpp                       44         61%    75-84, 117-119, 122-125
 src\big\big_staging.cpp                       347         88%    90, 102, 107, 136, 165, 216, 226, 314, 363, 389, 404, 428, 440-445, 470-472, 478-480, 530-531, 534, 541, 550-551, 563-565, 569, 581-582, 597-598, 617-619, 621-622
@@ -71,16 +71,16 @@ src\core\mmap_file.cpp                         52         88%    43-44, 62-63, 7
 include\lua\options.hpp                        10         90%    85
 include\ini\diagnostics.hpp                    12         92%    46
 include\lua\dialect.hpp                        42         95%    143, 151
-src\ini\diagnostics.cpp                       224         95%    376, 425, 467, 484-486, 494, 511, 513, 523, 526-527
+src\ini\diagnostics.cpp                       226         95%    425, 467, 484-486, 494, 511, 513, 526, 529-530
 src\ini\include_resolver.cpp                   38         95%    66, 92
 src\lua\parser.cpp                            658         95%    95-96, 104-105, 134, 136, 138, 142, 144, 226, 510, 597, 626, 666, 681, 735, 763, 779, 855, 866, 888, 929, 1123-1124, 1236, 1280, 1344, 1347, 1361, 1398
 include\core\string_utils.hpp                  80         96%    102, 138-139
+src\big\big_diff.cpp                          436         96%    71-72, 121-123, 143, 316, 457, 471, 482, 498, 514, 707-708, 710-711
 src\ini\file_io.cpp                            24         96%    56
 src\lua\formatter.cpp                         381         96%    47, 68, 109, 155, 164, 223, 336-337, 424, 467, 476, 500, 514, 525, 527, 547, 580
 src\lua\linter.cpp                            378         96%    100, 107, 125, 160, 172-173, 228, 320, 355, 369, 528-529, 539-541, 616-617
 include\core\encoding.hpp                      58         97%    80-81
 src\big\big_archive.cpp                       354         97%    79, 109, 131, 151, 330, 335, 402, 411, 418, 439, 454
-src\big\big_diff.cpp                          436         97%    71-72, 121-123, 143, 316, 455, 469, 480, 512, 706-707
 src\big\big_packer.cpp                        300         97%    106, 194, 235-236, 253, 264, 404, 459
 src\big\big_writer.cpp                        159         97%    241, 290, 297, 303
 src\core\encoding.cpp                         427         97%    104, 114, 128, 275, 285, 289, 298, 306, 316, 326, 709-710
@@ -117,7 +117,7 @@ src\ini\serializer.cpp                        348        100%    232
 src\ini\validation_rules.hpp                   49        100%
 src\strings\str_serializer.cpp                 78        100%
 -------------------------------------------------------------------------
-TOTAL                                        8701         97%
+TOTAL                                        8703         97%
 
 Remaining 3% C++ consists of unmockable OS/hardware I/O faults (e.g., sudden disk space exhaustion during `out_file.write()`, physical read truncations) which are exempt from unit testing.
 ```

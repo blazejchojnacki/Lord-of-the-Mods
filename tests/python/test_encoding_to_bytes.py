@@ -389,16 +389,10 @@ def test_pipeline_crlf_preservation_codec_validation_and_option_projection(
 
     # CLI `fix --to-utf8` (pure re-encode) preserves original CRLF verbatim without reformatting
     assert umbrella_cli.main(["ini", "fix", str(crlf_ini), "--to-utf8"]) == 0
-    assert (
-        crlf_ini.read_bytes()
-        == "Weapon Sword ; “Hero”\r\nDamage=40\r\n".encode()
-    )
+    assert crlf_ini.read_bytes() == "Weapon Sword ; “Hero”\r\nDamage=40\r\n".encode()
 
     assert umbrella_cli.main(["strings", "fix", str(crlf_str), "--to-utf8"]) == 0
-    assert (
-        crlf_str.read_bytes()
-        == 'OBJECT:Hero\r\n"“Aragorn”"\r\nEND\r\n'.encode()
-    )
+    assert crlf_str.read_bytes() == 'OBJECT:Hero\r\n"“Aragorn”"\r\nEND\r\n'.encode()
 
     assert umbrella_cli.main(["lua", "fix", str(crlf_lua), "--to-utf8"]) == 0
     assert crlf_lua.read_bytes() == "-- “Hero”\r\nlocal x=1\r\n".encode()
