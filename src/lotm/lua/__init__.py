@@ -79,6 +79,12 @@ from .parser import (
     SUPPORTED_EXTENSIONS as SUPPORTED_EXTENSIONS,
 )
 from .parser import (
+    EncodeResult as EncodeResult,
+)
+from .parser import (
+    EncodingError as EncodingError,
+)
+from .parser import (
     LuaCallSite as LuaCallSite,
 )
 from .parser import (
@@ -147,6 +153,8 @@ __all__ = [
     "SAGE_API_VARIADIC",
     "SUPPORTED_EXTENSIONS",
     "DiagnosticSeverity",
+    "EncodeResult",
+    "EncodingError",
     "LuaCallSite",
     "LuaDialect",
     "LuaDialectInfo",

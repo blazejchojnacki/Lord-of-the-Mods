@@ -31,6 +31,9 @@ from lotm._core.ini import (
     Arity as Arity,
 )
 from lotm._core.ini import (
+    ChildDelimiterSpec as ChildDelimiterSpec,
+)
+from lotm._core.ini import (
     CommentNode as CommentNode,
 )
 from lotm._core.ini import (
@@ -44,6 +47,12 @@ from lotm._core.ini import (
 )
 from lotm._core.ini import (
     DelimiterGroup as DelimiterGroup,
+)
+from lotm._core.ini import (
+    EncodeResult as EncodeResult,
+)
+from lotm._core.ini import (
+    EncodingError as EncodingError,
 )
 from lotm._core.ini import (
     IncludeNode as IncludeNode,
@@ -135,12 +144,15 @@ __all__ = [
     "SUPPORTED_EXTENSIONS",
     "Arity",
     "AstNode",
+    "ChildDelimiterSpec",
     "CommentNode",
     "ConstructFile",
     "ConstructLevel",
     "DefineNode",
     "DelimiterGroup",
     "DiagnosticSeverity",
+    "EncodeResult",
+    "EncodingError",
     "IncludeNode",
     "IniAmbiguousMatchError",
     "IniDiagnostic",

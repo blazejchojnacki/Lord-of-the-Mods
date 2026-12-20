@@ -14,10 +14,15 @@ import os
 import tempfile
 import warnings
 from pathlib import Path
+from typing import Literal, TypeAlias
+
+from lotm import _core
+
+LineEndingLiteral: TypeAlias = Literal["\r\n", "\n"]
 
 
-def decode_raw_bytes(raw: bytes) -> str:
-    """Decode raw bytes (UTF-8-SIG, UTF-16LE/BE BOM, UTF-8, or CP1252) with normalized LF endings."""
+def decode_raw_bytes(raw: bytes, *, normalize_newlines: bool = True) -> str:
+    """Decode raw bytes (UTF-8-SIG, UTF-16LE/BE BOM, UTF-8, or CP1252) with optional LF normalisation."""
     if raw.startswith(codecs.BOM_UTF8):
         raw_body = raw[len(codecs.BOM_UTF8) :]
         try:
@@ -33,6 +38,8 @@ def decode_raw_bytes(raw: bytes) -> str:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             text = raw.decode("cp1252", errors="replace")
+    if not normalize_newlines:
+        return text
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -40,26 +47,21 @@ def encode_text_with_fallback(
     text: str,
     encoding: str = "utf-8",
     *,
+    line_ending: LineEndingLiteral | None = None,
     context: str = "",
     stacklevel: int = 2,
 ) -> tuple[bytes, str]:
-    """Encode `text` using `encoding` (preserving BOMs), warning and falling back to UTF-8 on unencodable chars."""
-    canonical = codecs.lookup(encoding).name
-    try:
-        if canonical == "utf-16-le":
-            return codecs.BOM_UTF16_LE + text.encode("utf-16-le"), canonical
-        if canonical == "utf-16-be":
-            return codecs.BOM_UTF16_BE + text.encode("utf-16-be"), canonical
-        return text.encode(canonical), canonical
-    except UnicodeEncodeError as exc:
-        target_note = f" for '{context}'" if context else ""
-        warnings.warn(
-            f"Cannot encode text{target_note} using '{canonical}' ({exc.reason}); "
-            "falling back to 'utf-8'.",
-            UserWarning,
-            stacklevel=stacklevel,
-        )
-        return text.encode("utf-8"), "utf-8"
+    """Encode `text` using `encoding` and optional `line_ending`, warning and falling back to UTF-8 on unencodable chars."""
+    result = _core.encode_text(
+        text,
+        encoding=encoding,
+        line_ending=line_ending,
+        strict_encoding=False,
+        context=context,
+    )
+    if result.warning is not None:
+        warnings.warn(result.warning, UserWarning, stacklevel=stacklevel)
+    return result.data, result.encoding
 
 
 def write_atomic_bytes(
@@ -100,12 +102,14 @@ def write_atomic_text(
     text: str,
     *,
     encoding: str = "utf-8",
+    line_ending: LineEndingLiteral | None = None,
     create_parents: bool = True,
 ) -> Path:
-    """Encode `text` via `encoding` (warning on UTF-8 fallback) and write atomically to `output_file`."""
+    """Encode `text` via `encoding` and `line_ending` (warning on UTF-8 fallback) and write atomically to `output_file`."""
     payload, _ = encode_text_with_fallback(
         text,
         encoding,
+        line_ending=line_ending,
         context=os.fspath(output_file),
         stacklevel=3,
     )

@@ -422,7 +422,9 @@ namespace lotm::big {
             const BufferAllocator& allocator,
             const ProgressCallback& progress_callback
         ) {
-            const DetailedDiffResult detailed = compare_entries_impl(base_sorted, target_sorted, {}, true);
+            const DetailedDiffResult detailed = compare_entries_impl(
+                base_sorted, target_sorted, progress_callback, true
+            );
             const auto& source_entries = detailed.patch_targets;
 
             std::vector<detail::PackSourceRecord> file_list;
@@ -549,7 +551,9 @@ namespace lotm::big {
 
             detail::probe_output_file_writable(output_file);
 
-            const DetailedDiffResult detailed = compare_entries_impl(base_sorted, target_sorted, {}, true);
+            const DetailedDiffResult detailed = compare_entries_impl(
+                base_sorted, target_sorted, progress_callback, true
+            );
             std::vector<PackSourceItem> items;
             items.reserve(detailed.patch_targets.size());
             for (const auto& item : detailed.patch_targets) {

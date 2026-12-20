@@ -14,6 +14,15 @@ from collections.abc import Buffer, Iterator, Sequence
 from pathlib import Path
 from typing import Literal, Self, TypeAlias, overload
 
+from . import (
+    EncodeResult as EncodeResult,
+)
+from . import (
+    EncodingError as EncodingError,
+)
+from . import (
+    LineEndingLiteral as LineEndingLiteral,
+)
 from .lua import (
     LuaDialectInput,
     LuaFormatOptions,
@@ -56,6 +65,21 @@ class IniDiagnostic:
     def code(self) -> str: ...
     def __eq__(self, other: object) -> bool: ...
 
+class ChildDelimiterSpec:
+    @property
+    def raw_token(self) -> str: ...
+    @property
+    def delimiter(self) -> str: ...
+    @property
+    def expects_equals(self) -> bool: ...
+    @property
+    def is_structured_value(self) -> bool: ...
+    @property
+    def arity(self) -> Arity: ...
+    @property
+    def is_optional_wrapper(self) -> bool: ...
+    def __eq__(self, other: object) -> bool: ...
+
 class DelimiterGroup:
     @overload
     def __init__(self) -> None: ...
@@ -94,6 +118,12 @@ class DelimiterGroup:
         *,
         level: int | None = None,
     ) -> list[str]: ...
+    def allowed_child_specs(
+        self,
+        parent_delimiter: str | None = None,
+        *,
+        level: int | None = None,
+    ) -> list[ChildDelimiterSpec]: ...
     def to_list(self) -> list[list[str]]: ...
     def __len__(self) -> int: ...
     def __getitem__(self, index: int) -> list[str]: ...
@@ -110,6 +140,7 @@ class IniFormatOptions:
     coalesce_blank_lines: bool
     format_scripts: bool
     lua_options: LuaFormatOptions | None
+    preserve_trailing_newline: bool
     def __init__(
         self,
         indent: str = "    ",
@@ -121,6 +152,7 @@ class IniFormatOptions:
         coalesce_blank_lines: bool = False,
         format_scripts: bool = False,
         lua_options: LuaFormatOptions | None = None,
+        preserve_trailing_newline: bool = False,
     ) -> None: ...
     @staticmethod
     def canonical(*, indent: str = "    ") -> IniFormatOptions: ...
@@ -133,6 +165,7 @@ class CommentNode:
     def source_line(self) -> int: ...
     @property
     def source_end_line(self) -> int: ...
+    def clone(self) -> Self: ...
     def __eq__(self, other: object) -> bool: ...
 
 class StatementNode:
@@ -147,6 +180,14 @@ class StatementNode:
     def has_equals(self) -> bool: ...
     @property
     def source_line(self) -> int: ...
+    def clone(self) -> Self: ...
+    def set_key_value(
+        self,
+        key: str,
+        value: str,
+        *,
+        has_equals: bool | None = None,
+    ) -> None: ...
     def __eq__(self, other: object) -> bool: ...
 
 class IncludeNode:
@@ -157,6 +198,7 @@ class IncludeNode:
     def clean_path(self) -> str: ...
     @property
     def source_line(self) -> int: ...
+    def clone(self) -> Self: ...
     def __eq__(self, other: object) -> bool: ...
 
 class DefineNode:
@@ -165,6 +207,7 @@ class DefineNode:
     def __init__(self, text: str = "", comment: str = "") -> None: ...
     @property
     def source_line(self) -> int: ...
+    def clone(self) -> Self: ...
     def __eq__(self, other: object) -> bool: ...
 
 class ScriptNode:
@@ -189,6 +232,18 @@ class ScriptNode:
     def source_line(self) -> int: ...
     @property
     def source_end_line(self) -> int: ...
+    def clone(self) -> Self: ...
+    def update(
+        self,
+        *,
+        name: str | None = None,
+        identifier: str | None = None,
+        comment: str | None = None,
+        header_comment: str | None = None,
+        end_token: str | None = None,
+        end_comment: str | None = None,
+        content: Sequence[str] | None = None,
+    ) -> None: ...
     def print(
         self,
         level: int = 0,
@@ -236,6 +291,20 @@ class ConstructLevel:
     def move(self, from_index: int, to_index: int) -> None: ...
     def clear(self) -> None: ...
     def clone(self) -> Self: ...
+    def update(
+        self,
+        *,
+        delimiter: str | None = None,
+        args: Sequence[str] | None = None,
+        property: str | None = None,
+        has_equals: bool | None = None,
+        comment: str | None = None,
+        header_comment: str | None = None,
+        end_token: str | None = None,
+        end_comment: str | None = None,
+        expects_equals: bool | None = None,
+        expected_arity: Arity | None = None,
+    ) -> None: ...
     def find_block(
         self,
         delimiter: str,
@@ -294,6 +363,8 @@ class ConstructFile:
         name: str | os.PathLike[str],
         strict: bool,
         file_buffer: Buffer,
+        *,
+        max_bytes: int | None = None,
     ) -> None: ...
     @overload
     def __init__(
@@ -301,6 +372,8 @@ class ConstructFile:
         name: str | os.PathLike[str] = "",
         strict: bool = False,
         file_content: str | None = None,
+        *,
+        max_bytes: int | None = None,
     ) -> None: ...
     @overload
     def __init__(
@@ -311,9 +384,17 @@ class ConstructFile:
         strict: bool = False,
         file_content: str | None = None,
         active_group: int | None = None,
+        *,
+        max_bytes: int | None = None,
     ) -> None: ...
     @property
     def source_encoding(self) -> str: ...
+    @property
+    def source_line_ending(self) -> LineEndingLiteral: ...
+    @property
+    def has_bom(self) -> bool: ...
+    @property
+    def has_trailing_newline(self) -> bool: ...
     def construct(self, preserve_metadata: bool = False) -> None: ...
     def construct_with_metadata(self) -> None: ...
     def append(self, item: AstNode) -> None: ...
@@ -355,6 +436,12 @@ class ConstructFile:
     def __setitem__(self, index: int, item: AstNode) -> None: ...
     def __delitem__(self, index: int) -> None: ...
     def __iter__(self) -> Iterator[AstNode]: ...
+    def validate_move(
+        self,
+        source_node: AstNode,
+        target_parent: ConstructFile | ConstructLevel | None,
+        target_index: int | None = None,
+    ) -> str | None: ...
     def validate(
         self,
         validate_scripts: bool = True,
@@ -362,6 +449,15 @@ class ConstructFile:
     ) -> list[IniDiagnostic]: ...
     def repair(self, unsafe: bool = False) -> list[IniDiagnostic]: ...
     def print(self, options: IniFormatOptions | None = None) -> str: ...
+    def to_bytes(
+        self,
+        options: IniFormatOptions | None = None,
+        *,
+        encoding: str | None = None,
+        line_ending: LineEndingLiteral | None = None,
+        strict_encoding: bool = True,
+        preserve_trailing_newline: bool = True,
+    ) -> EncodeResult: ...
     def __eq__(self, other: object) -> bool: ...
 
 def recognize_structure(

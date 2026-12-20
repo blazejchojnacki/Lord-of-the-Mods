@@ -12,6 +12,16 @@ import os
 from collections.abc import Buffer, Sequence
 from typing import Literal, Self, TypeAlias
 
+from . import (
+    EncodeResult as EncodeResult,
+)
+from . import (
+    EncodingError as EncodingError,
+)
+from . import (
+    LineEndingLiteral as LineEndingLiteral,
+)
+
 LEVEL_INDENT: str
 MAX_LUA_DEPTH: int
 MAX_LUA_SCRIPT_SIZE: int
@@ -213,6 +223,12 @@ class LuaDocument:
     @property
     def source_encoding(self) -> str: ...
     @property
+    def source_line_ending(self) -> LineEndingLiteral: ...
+    @property
+    def has_bom(self) -> bool: ...
+    @property
+    def has_trailing_newline(self) -> bool: ...
+    @property
     def dialect(self) -> LuaDialect: ...
     @property
     def allow_ini_comments(self) -> bool: ...
@@ -232,6 +248,15 @@ class LuaDocument:
     def set_source(self, new_source: str, strict: bool = False) -> None: ...
     def reparse(self, strict: bool = False) -> None: ...
     def print(self, options: LuaFormatOptions | None = None) -> str: ...
+    def to_bytes(
+        self,
+        options: LuaFormatOptions | None = None,
+        *,
+        encoding: str | None = None,
+        line_ending: LineEndingLiteral | None = None,
+        strict_encoding: bool = True,
+        preserve_trailing_newline: bool = True,
+    ) -> EncodeResult: ...
     def __eq__(self, other: object) -> bool: ...
 
 class LuaParser:
@@ -242,6 +267,8 @@ class LuaParser:
         file_content: str | None = None,
         allow_ini_comments: bool = False,
         dialect: LuaDialectInput = ...,
+        *,
+        max_bytes: int | None = None,
     ) -> LuaDocument: ...
     @staticmethod
     def parse_string(
@@ -258,6 +285,8 @@ def parse_lua_buffer(
     strict: bool = False,
     allow_ini_comments: bool = False,
     dialect: LuaDialectInput = ...,
+    *,
+    max_bytes: int | None = None,
 ) -> LuaDocument: ...
 def available_dialects() -> list[LuaDialectInfo]: ...
 def resolve_dialect(dialect: LuaDialectInput) -> LuaDialect: ...

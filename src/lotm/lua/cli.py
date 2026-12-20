@@ -14,7 +14,7 @@ import difflib
 import sys
 from pathlib import Path
 
-from lotm._io import write_atomic_text
+from lotm._io import LineEndingLiteral, decode_raw_bytes, write_atomic_text
 from lotm.lua.diagnostics import (
     _discover_lua_targets,
     inspect_lua,
@@ -23,7 +23,6 @@ from lotm.lua.diagnostics import (
 )
 from lotm.lua.formatter import (
     LuaFormatOptions,
-    _load_original_text,
     check_lua_format,
     minify_lua,
 )
@@ -264,17 +263,21 @@ def _handle_fix(args: argparse.Namespace) -> int:
             allow_ini_comments=opts.allow_ini_comments,
             dialect=opts.dialect,
         )
-        original = _load_original_text(file_path, None)
+        raw_bytes = file_path.read_bytes()
+        original = decode_raw_bytes(raw_bytes)
         if do_minify:
             new_text = minify_lua(
                 doc.source,
                 allow_ini_comments=opts.allow_ini_comments,
                 dialect=opts.dialect,
             )
+            target_line_ending: LineEndingLiteral | None = doc.source_line_ending
         elif do_format:
             new_text = doc.print(opts)
+            target_line_ending = doc.source_line_ending
         else:
             new_text = original
+            target_line_ending = None
 
         target_encoding = "utf-8" if do_reencode else doc.source_encoding
         text_changed = original != new_text
@@ -291,11 +294,27 @@ def _handle_fix(args: argparse.Namespace) -> int:
                     tofile=f"{file_path} (fixed)",
                 )
                 print("".join(diff_lines), end="")
-            if not args.dry_run:
-                dest = Path(args.output) if args.output else file_path
-                write_atomic_text(dest, new_text, encoding=target_encoding)
-        elif args.output and not args.dry_run:
-            write_atomic_text(Path(args.output), new_text, encoding=target_encoding)
+
+        if not args.dry_run:
+            payload_text = (
+                new_text
+                if (do_format or do_minify)
+                else decode_raw_bytes(raw_bytes, normalize_newlines=False)
+            )
+            if args.output:
+                write_atomic_text(
+                    Path(args.output),
+                    payload_text,
+                    encoding=target_encoding,
+                    line_ending=target_line_ending,
+                )
+            elif changed:
+                write_atomic_text(
+                    file_path,
+                    payload_text,
+                    encoding=target_encoding,
+                    line_ending=target_line_ending,
+                )
 
     if args.dry_run:
         print(

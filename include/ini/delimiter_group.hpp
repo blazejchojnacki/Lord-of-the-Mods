@@ -32,6 +32,20 @@ namespace lotm::ini {
     extern const std::array<SchemaGroup, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUPS;
     extern const std::array<std::string_view, INI_DELIMITER_GROUP_COUNT> INI_DELIMITER_GROUP_NAMES;
 
+    /**
+     * @brief Structured metadata for a schema delimiter rule permitted at a child nesting level.
+     */
+    struct ChildDelimiterSpec {
+        std::string raw_token{};
+        std::string delimiter{};
+        bool expects_equals{ false };
+        bool is_structured_value{ false };
+        Arity arity{ Arity::Any };
+        bool is_optional_wrapper{ false };
+
+        [[nodiscard]] bool operator==(const ChildDelimiterSpec&) const = default;
+    };
+
     namespace detail {
 
         /**
@@ -426,6 +440,48 @@ namespace lotm::ini {
         }
 
         /**
+         * @brief Returns structured child delimiter specifications permitted directly inside
+         *        `parent_delimiter` (or at `level`, defaulting to L0 when `parent_delimiter` is omitted).
+         */
+        [[nodiscard]] std::vector<ChildDelimiterSpec> allowed_child_specs(
+            std::optional<std::string_view> parent_delimiter = std::nullopt,
+            std::optional<std::size_t> level = std::nullopt
+        ) const {
+            std::vector<ChildDelimiterSpec> out;
+            if (levels_.empty()) {
+                return out;
+            }
+
+            if (!parent_delimiter.has_value()) {
+                append_reachable_specs_from(level.value_or(0), out);
+                return out;
+            }
+
+            if (!detail::parse_template_spec(*parent_delimiter).valid ||
+                detail::count_rule_tokens(*parent_delimiter) > MAX_RULE_TOKENS) {
+                return out;
+            }
+            const DelimiterRule parent_q = compile_delimiter_rule(*parent_delimiter);
+            if (parent_q.token_count == 0) {
+                return out;
+            }
+
+            if (level.has_value()) {
+                if (*level < levels_.size() && level_matches_query(*level, parent_q)) {
+                    append_reachable_specs_from(*level + 1, out);
+                }
+                return out;
+            }
+
+            for (std::size_t p = 0; p < levels_.size(); ++p) {
+                if (level_matches_query(p, parent_q)) {
+                    append_reachable_specs_from(p + 1, out);
+                }
+            }
+            return out;
+        }
+
+        /**
          * @brief Finds the schema level index matching `delimiter_spec` starting at `start_idx`
          *        with optional wrapper fallthrough, or `std::nullopt` if no reachable level matches.
          *
@@ -599,6 +655,44 @@ namespace lotm::ini {
                     }
                 }
                 if (!levels_[idx].optional) {
+                    break;
+                }
+                ++idx;
+            }
+        }
+
+        void append_reachable_specs_from(
+            std::size_t start_idx,
+            std::vector<ChildDelimiterSpec>& out
+        ) const {
+            std::size_t idx = start_idx;
+            while (idx < levels_.size()) {
+                const bool is_opt = levels_[idx].optional;
+                for (const auto& rule : levels_[idx].rules) {
+                    const bool already_present = std::ranges::any_of(
+                        out,
+                        [&](const ChildDelimiterSpec& existing) { return existing.raw_token == rule.raw; }
+                    );
+                    if (already_present) {
+                        continue;
+                    }
+                    std::string delim;
+                    for (std::size_t t = 0; t < rule.token_count; ++t) {
+                        if (t > 0) {
+                            delim.push_back(' ');
+                        }
+                        delim.append(rule.match_tokens[t]);
+                    }
+                    out.push_back(ChildDelimiterSpec{
+                        std::string{ rule.raw },
+                        std::move(delim),
+                        rule.expects_equals,
+                        rule.kind == DelimiterKind::StructuredValue,
+                        rule.arity,
+                        is_opt
+                    });
+                }
+                if (!is_opt) {
                     break;
                 }
                 ++idx;

@@ -17,6 +17,7 @@ By default, `lotm.lua` targets **Lua 4.0 (4.0.1)** — the runtime embedded in E
 * **`MAX_LUA_SCRIPT_SIZE`**: Maximum allowed input file/buffer size (`64 * 1024 * 1024`, i.e., 64 MiB).
 * **`SAGE_API_VARIADIC`**: Sentinel upper arity bound for variadic SAGE API hooks (`ExecuteAction`, `EvaluateCondition`).
 * **`SUPPORTED_EXTENSIONS`**: Tuple of supported standalone script extensions (`(".lua",)`).
+* **`EncodeResult`** / **`EncodingError`** (shared with `lotm`, `lotm.ini`, `lotm.strings`): Typed byte serialisation result (`data`, `encoding`, `fell_back_to_utf8`, `warning`) and encoding error raised by `LuaDocument.to_bytes(..., strict_encoding=True)`.
 * **`LuaScriptWarning`** (`UserWarning` subclass, shared identically with `lotm.ini.LuaScriptWarning`): Emitted when formatting or minifying malformed Lua in non-strict mode falls back to raw source text. Promote to a hard error via `warnings.simplefilter("error", LuaScriptWarning)`.
 * **Exception Hierarchy** (all inherit from `LuaError(ValueError)`):
   * **`LuaError`**: Base exception for all `lotm.lua` operations.
@@ -81,14 +82,14 @@ Static analysis configuration for `lint_lua()`:
 
 ## High-Level Parsing & `LuaDocument`
 
-### `parse_lua(file_path, *, strict=False, file_content=None, allow_ini_comments=False, dialect="4.0") -> LuaDocument`
-Parses a standalone `.lua` script from disk (via Win32 memory mapping), in-memory `str`, or zero-copy Python `Buffer` (`bytes`, `bytearray`, `memoryview`) with automatic encoding detection (`utf-8`, `utf-8-sig`, `cp1252`, `utf-16-le`, `utf-16-be`) recorded on `doc.source_encoding`.
+### `parse_lua(file_path, *, strict=False, file_content=None, allow_ini_comments=False, dialect="4.0", max_bytes=None) -> LuaDocument`
+Parses a standalone `.lua` script from disk (via Win32 memory mapping), in-memory `str`, or zero-copy Python `Buffer` (`bytes`, `bytearray`, `memoryview`) with automatic encoding, BOM, line-ending, and trailing-newline detection (`source_encoding`, `source_line_ending`, `has_bom`, `has_trailing_newline`). Optional `max_bytes` (within `[0, MAX_LUA_SCRIPT_SIZE]`) enforces a tighter per-call byte ceiling, raising `LuaSecurityError` if exceeded.
 
 ### `parse_lua_script(source, *, source_name="<script>", strict=False, allow_ini_comments=True, dialect="4.0") -> LuaDocument`
 Parses an inline Lua script string (such as an INI `BeginScript` body), defaulting to `allow_ini_comments=True`.
 
 ### `LuaDocument` & Metadata Records
-* **`LuaDocument`**: Mutable document exposing `.name`, `.source` (writable — refreshes metadata on assignment), `.source_encoding`, `.allow_ini_comments`, `.dialect`, `.functions: list[LuaFunctionInfo]`, `.calls: list[LuaCallSite]`, `.locals: list[LuaLocalInfo]`, `.globals: list[str]`, `.diagnostics: list[LuaDiagnostic]`, `.has_errors: bool`, `.clone()`, `.set_source(new_source, strict=False)`, `.reparse(strict=False)`, `.print(options=None)`, and `==`.
+* **`LuaDocument`**: Mutable document exposing `.name`, `.source` (writable — refreshes metadata on assignment), `.source_encoding`, `.source_line_ending`, `.has_bom`, `.has_trailing_newline`, `.allow_ini_comments`, `.dialect`, `.functions: list[LuaFunctionInfo]`, `.calls: list[LuaCallSite]`, `.locals: list[LuaLocalInfo]`, `.globals: list[str]`, `.diagnostics: list[LuaDiagnostic]`, `.has_errors: bool`, `.clone()`, `.set_source(new_source, strict=False)`, `.reparse(strict=False)`, `.print(options=None)`, `.to_bytes(options=None, *, encoding=None, line_ending=None, strict_encoding=True, preserve_trailing_newline=True) -> EncodeResult`, and `==`.
 * **`LuaFunctionInfo`**: `.name`, `.params`, `.is_local`, `.is_vararg`, `.start_line`, `.end_line`.
 * **`LuaLocalInfo`**: `.name`, `.line`, `.column`, `.scope_depth`, `.is_param`.
 * **`LuaCallSite`**: `.callee`, `.arg_count`, `.string_args: list[LuaStringArg]`, `.line`, `.column`, `.byte_offset`, `.byte_length`.

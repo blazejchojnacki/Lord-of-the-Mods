@@ -49,6 +49,9 @@ def _merge_format_options(
             options.coalesce_blank_lines if options is not None else False
         )
         or coalesce_blank_lines,
+        preserve_trailing_newline=bool(
+            options.preserve_trailing_newline if options is not None else False
+        ),
     )
 
 
@@ -141,7 +144,12 @@ def format_str(
 
     if output_path is not None:
         target_encoding = encoding if encoding is not None else doc.source_encoding
-        write_atomic_text(output_path, formatted, encoding=target_encoding)
+        write_atomic_text(
+            output_path,
+            formatted,
+            encoding=target_encoding,
+            line_ending=doc.source_line_ending,
+        )
     return formatted
 
 

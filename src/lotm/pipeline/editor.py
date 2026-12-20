@@ -9,7 +9,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-import codecs
 import fnmatch
 import hashlib
 import logging
@@ -21,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self, TypeAlias
 
+from lotm import _core
 from lotm._core import big as _big
 from lotm._io import encode_text_with_fallback, write_atomic_bytes
 from lotm.big import pack_to_memory
@@ -52,19 +52,6 @@ ArchiveInput: TypeAlias = str | os.PathLike[str] | ArchiveHandle
 def _digest_bytes(data: bytes) -> bytes:
     """Compute a compact 16-byte BLAKE2b digest for lightweight dirty-state checks."""
     return hashlib.blake2b(data, digest_size=16).digest()
-
-
-def _encode_quiet(text: str, encoding: str) -> bytes:
-    """Encode `text` using `encoding` (with UTF-8 fallback) without emitting warnings."""
-    canonical = codecs.lookup(encoding).name
-    try:
-        if canonical == "utf-16-le":
-            return codecs.BOM_UTF16_LE + text.encode("utf-16-le")
-        if canonical == "utf-16-be":
-            return codecs.BOM_UTF16_BE + text.encode("utf-16-be")
-        return text.encode(canonical)
-    except UnicodeEncodeError:
-        return text.encode("utf-8")
 
 
 @dataclass
@@ -181,11 +168,18 @@ def _render_ast_bytes(
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", LuaScriptWarning)
             rendered = state.render_text(warn=False)
-        return _encode_quiet(rendered, state.encoding)
+        return _core.encode_text(
+            rendered,
+            encoding=state.encoding,
+            line_ending=state.doc.source_line_ending,
+            strict_encoding=False,
+            context=state.canon_name,
+        ).data
     rendered = state.render_text(warn=True)
     payload, _ = encode_text_with_fallback(
         rendered,
         state.encoding,
+        line_ending=state.doc.source_line_ending,
         context=state.canon_name,
         stacklevel=4,
     )
@@ -447,7 +441,7 @@ class ArchiveEditor:
             ``"utf-16-le"``).
         """
         self._ensure_open()
-        canonical = codecs.lookup(encoding).name
+        canonical = _core.encode_text("", encoding=encoding).encoding
         key = _normalize_entry_path(entry_name)
         if key.endswith(".str"):
             if key not in self._str_asts:

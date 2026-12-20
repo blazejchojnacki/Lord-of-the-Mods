@@ -69,7 +69,7 @@ namespace lotm::ini {
                     }
                 }
                 return false;
-            };
+                };
 
             for (std::size_t p = 0; p < p_count; ++p) {
                 std::ranges::fill(visited, std::uint8_t{ 0 });
@@ -547,6 +547,162 @@ namespace lotm::ini {
         }
 
     } // namespace
+
+    void StatementNode::set_key_value(
+        std::string_view key,
+        std::string_view value,
+        std::optional<bool> has_equals
+    ) {
+        const std::string_view trimmed_key = detail::trim_view(key);
+        if (trimmed_key.empty()) {
+            throw std::invalid_argument("Statement key cannot be empty.");
+        }
+        for (const char ch : trimmed_key) {
+            if (lotm::core::is_ascii_space(ch) || ch == '=' || ch == ':') {
+                throw std::invalid_argument(
+                    "Statement key cannot contain whitespace, '=', ':', or newline characters."
+                );
+            }
+        }
+        for (const char ch : value) {
+            if (ch == '\r' || ch == '\n') {
+                throw std::invalid_argument("Statement value cannot contain newline characters.");
+            }
+        }
+        validate_sage_bounds(trimmed_key, value);
+
+        const auto parsed = detail::parse_statement_key_value(text);
+        const std::string_view orig = text;
+        const bool orig_has_eq = parsed.has_value() && parsed->eq_pos != std::string_view::npos;
+        const bool use_equals = has_equals.value_or(orig_has_eq || (!parsed.has_value() && !value.empty()) ||
+            (parsed.has_value() && parsed->value_start >= orig.size() && !value.empty()));
+
+        std::string updated;
+        updated.reserve(trimmed_key.size() + value.size() + 4);
+        updated.append(trimmed_key);
+
+        if (use_equals) {
+            if (orig_has_eq) {
+                if (!value.empty()) {
+                    if (parsed->value_start < orig.size()) {
+                        updated.append(orig.substr(parsed->key_end, parsed->value_start - parsed->key_end));
+                    }
+                    else {
+                        updated.append(orig.substr(parsed->key_end, parsed->eq_pos - parsed->key_end + 1));
+                        if (parsed->eq_pos > parsed->key_end) {
+                            updated.push_back(' ');
+                        }
+                    }
+                    updated.append(value);
+                }
+                else {
+                    updated.append(orig.substr(parsed->key_end, parsed->eq_pos - parsed->key_end + 1));
+                }
+            }
+            else {
+                updated.append(value.empty() ? " =" : " = ");
+                updated.append(value);
+            }
+        }
+        else if (!value.empty()) {
+            if (parsed.has_value() && !orig_has_eq && parsed->value_start < orig.size()) {
+                updated.append(orig.substr(parsed->key_end, parsed->value_start - parsed->key_end));
+            }
+            else {
+                updated.push_back(' ');
+            }
+            updated.append(value);
+        }
+
+        text = std::move(updated);
+    }
+
+    void ScriptNode::update(
+        std::optional<std::string> new_name,
+        std::optional<std::string> new_identifier,
+        std::optional<std::string> new_comment,
+        std::optional<std::string> new_header_comment,
+        std::optional<std::string> new_end_token,
+        std::optional<std::string> new_end_comment,
+        std::optional<std::vector<std::string>> new_content
+    ) {
+        const std::string_view eff_name = new_name.has_value() ? std::string_view{ *new_name } : std::string_view{ name };
+        const std::string_view eff_ident = new_identifier.has_value() ? std::string_view{ *new_identifier } : std::string_view{ identifier };
+        validate_sage_bounds(eff_name, eff_ident);
+
+        if (new_name.has_value()) {
+            name = std::move(*new_name);
+        }
+        if (new_identifier.has_value()) {
+            identifier = std::move(*new_identifier);
+        }
+        if (new_comment.has_value()) {
+            comment = std::move(*new_comment);
+        }
+        if (new_header_comment.has_value()) {
+            header_comment = std::move(*new_header_comment);
+        }
+        if (new_end_token.has_value()) {
+            end_token = std::move(*new_end_token);
+        }
+        if (new_end_comment.has_value()) {
+            end_comment = std::move(*new_end_comment);
+        }
+        if (new_content.has_value()) {
+            content = std::move(*new_content);
+        }
+    }
+
+    void ConstructLevel::update(
+        std::optional<std::string> new_delimiter,
+        std::optional<std::vector<std::string>> new_args,
+        std::optional<std::string> new_property,
+        std::optional<bool> new_has_equals,
+        std::optional<std::string> new_comment,
+        std::optional<std::string> new_header_comment,
+        std::optional<std::string> new_end_token,
+        std::optional<std::string> new_end_comment,
+        std::optional<bool> new_expects_equals,
+        std::optional<Arity> new_expected_arity
+    ) {
+        const std::string_view eff_prop = new_property.has_value() ? std::string_view{ *new_property } : std::string_view{ property };
+        const std::string_view eff_delim = new_delimiter.has_value() ? std::string_view{ *new_delimiter } : std::string_view{ delimiter };
+        const std::span<const std::string> eff_args = new_args.has_value()
+            ? std::span<const std::string>{ *new_args }
+        : std::span<const std::string>{ args };
+        validate_construct_level_bounds(eff_prop, eff_delim, eff_args);
+
+        if (new_delimiter.has_value()) {
+            delimiter = std::move(*new_delimiter);
+        }
+        if (new_args.has_value()) {
+            args = std::move(*new_args);
+        }
+        if (new_property.has_value()) {
+            property = std::move(*new_property);
+        }
+        if (new_has_equals.has_value()) {
+            has_equals = *new_has_equals;
+        }
+        if (new_comment.has_value()) {
+            comment = std::move(*new_comment);
+        }
+        if (new_header_comment.has_value()) {
+            header_comment = std::move(*new_header_comment);
+        }
+        if (new_end_token.has_value()) {
+            end_token = std::move(*new_end_token);
+        }
+        if (new_end_comment.has_value()) {
+            end_comment = std::move(*new_end_comment);
+        }
+        if (new_expects_equals.has_value()) {
+            expects_equals = *new_expects_equals;
+        }
+        if (new_expected_arity.has_value()) {
+            expected_arity = *new_expected_arity;
+        }
+    }
 
     ConstructLevel* ConstructLevel::find_block(
         std::string_view target_delimiter,

@@ -95,14 +95,24 @@ namespace lotm::big {
         // Reads the effective winning entry payload directly into memory
         [[nodiscard]] std::vector<uint8_t> read_entry(
             std::string_view entry_name,
-            std::optional<std::size_t> max_bytes = std::nullopt
+            std::optional<std::size_t> max_bytes = std::nullopt,
+            std::size_t offset = 0
         ) const;
 
         // Reads the effective winning entry payload into a caller-allocated buffer
         void read_entry_into(
             std::string_view entry_name,
             const BufferAllocator& allocator,
-            std::optional<std::size_t> max_bytes = std::nullopt
+            std::optional<std::size_t> max_bytes = std::nullopt,
+            std::size_t offset = 0
+        ) const;
+
+        // Extracts the effective winning entry payload directly to destination_file and returns bytes written
+        uint64_t extract_entry_to_file(
+            std::string_view entry_name,
+            const std::filesystem::path& destination_file,
+            ProgressCallback progress_callback = {},
+            bool atomic = true
         ) const;
 
         // Streams the effective winning entry payload in chunks to the provided callback

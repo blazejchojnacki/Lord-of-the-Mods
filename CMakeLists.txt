@@ -7,7 +7,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-set(_lotm_fallback_version "0.9.0")
+set(_lotm_fallback_version "0.10.0")
 set(_lotm_pyproject "${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml")
 
 if(EXISTS "${_lotm_pyproject}")
@@ -34,6 +34,10 @@ project(Lord_of_the_Mods
     VERSION "${_lotm_cmake_version}"
     LANGUAGES CXX
 )
+
+if(NOT WIN32)
+    message(FATAL_ERROR "lord-of-the-mods currently supports Windows x64 only.")
+endif()
 
 add_compile_definitions(LOTM_VERSION_STRING="${_lotm_pkg_version}")
 

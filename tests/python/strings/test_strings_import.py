@@ -30,9 +30,12 @@ def test_public_strings_exports_all_symbols() -> None:
         "SAGE_MAX_IDENTIFIER_LEN",
         "SUPPORTED_EXTENSIONS",
         "CommentNode",
+        "EncodeResult",
+        "EncodingError",
         "StatementNode",
         "StrAmbiguousMatchError",
         "StrChildNode",
+        "StrDiagnostic",
         "StrDocEntry",
         "StrDocument",
         "StrEntry",
@@ -69,3 +72,6 @@ def test_constants_and_exception_hierarchy() -> None:
     assert issubclass(strings.StrIoError, strings.StrError)
     assert issubclass(strings.StrSecurityError, strings.StrError)
     assert issubclass(strings.StrAmbiguousMatchError, strings.StrError)
+    assert strings.EncodeResult is lotm.EncodeResult
+    assert strings.EncodingError is lotm.EncodingError
+    assert issubclass(strings.EncodingError, ValueError)

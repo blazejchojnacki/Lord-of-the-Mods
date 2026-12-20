@@ -536,21 +536,48 @@ namespace lotm::big {
 
     std::vector<uint8_t> BigOverlay::read_entry(
         std::string_view entry_name,
-        std::optional<std::size_t> max_bytes
+        std::optional<std::size_t> max_bytes,
+        std::size_t offset
     ) const {
         const auto& rec = find_record(entry_name, "Cannot read from a closed overlay.");
         const auto& win = rec.winner();
-        return archives_[win.archive_index].second.read_entry(win.entry, max_bytes);
+        return archives_[win.archive_index].second.read_entry(win.entry, max_bytes, offset);
     }
 
     void BigOverlay::read_entry_into(
         std::string_view entry_name,
         const BufferAllocator& allocator,
-        std::optional<std::size_t> max_bytes
+        std::optional<std::size_t> max_bytes,
+        std::size_t offset
     ) const {
         const auto& rec = find_record(entry_name, "Cannot read from a closed overlay.");
         const auto& win = rec.winner();
-        archives_[win.archive_index].second.read_entry_into(win.entry, allocator, max_bytes);
+        archives_[win.archive_index].second.read_entry_into(win.entry, allocator, max_bytes, offset);
+    }
+
+    uint64_t BigOverlay::extract_entry_to_file(
+        std::string_view entry_name,
+        const std::filesystem::path& destination_file,
+        ProgressCallback progress_callback,
+        bool atomic
+    ) const {
+        const auto& rec = find_record(entry_name, "Cannot extract from a closed overlay.");
+        for (const auto& [mounted_path, _] : archives_) {
+            std::error_code eq_ec;
+            if (std::filesystem::equivalent(destination_file, mounted_path, eq_ec) && !eq_ec) {
+                throw std::invalid_argument(
+                    "Target output path cannot overwrite an open source archive: " +
+                    to_utf8(destination_file)
+                );
+            }
+        }
+        const auto& win = rec.winner();
+        return archives_[win.archive_index].second.extract_entry_to_file(
+            win.entry,
+            destination_file,
+            std::move(progress_callback),
+            atomic
+        );
     }
 
     void BigOverlay::stream_entry(std::string_view entry_name, ChunkCallback chunk_cb) const {

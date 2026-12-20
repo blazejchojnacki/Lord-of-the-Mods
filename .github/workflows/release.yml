@@ -82,7 +82,7 @@ jobs:
             & $venvLotm lua --help | Out-Null
             & $venvLotmBig --help | Out-Null
             & $venvPython -m lotm --help | Out-Null
-            & $venvPython -c "import lotm, lotm.big, lotm.ini, lotm.lua, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+            & $venvPython -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
           }
           finally {
             Pop-Location
@@ -96,10 +96,43 @@ jobs:
           path: dist/
           retention-days: 1
 
+  stable-abi-smoke-test:
+    name: Stable ABI Smoke Test (Windows, Python ${{ matrix.python-version }})
+    needs: build-distributions
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14']
+
+    steps:
+      - name: Download Distribution Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify abi3 Wheel Forward Compatibility
+        shell: pwsh
+        run: |
+          $wheel = (Get-Item dist/*.whl).FullName
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: $wheel
+          lotm --version
+          lotm --help | Out-Null
+          lotm lua --help | Out-Null
+          lotm-big --help | Out-Null
+          python -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
+
   publish-release:
     name: Publish to PyPI and Create GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-distributions
+    needs: [build-distributions, stable-abi-smoke-test]
     runs-on: ubuntu-latest
     environment:
       name: pypi

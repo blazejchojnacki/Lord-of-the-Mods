@@ -9,6 +9,7 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/filesystem.h>
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
@@ -47,6 +48,9 @@ namespace lotm::python {
         nb::exception<lotm::strings::StrSecurityError>(sub, "StrSecurityError", exc_str);
         nb::exception<lotm::strings::StrAmbiguousMatchError>(sub, "StrAmbiguousMatchError", exc_str);
 
+        sub.attr("EncodeResult") = m.attr("EncodeResult");
+        sub.attr("EncodingError") = m.attr("EncodingError");
+
         sub.attr("LEVEL_INDENT") = std::string{ lotm::strings::LEVEL_INDENT };
         sub.attr("DEFAULT_END") = std::string{ lotm::strings::DEFAULT_END };
         sub.attr("MAX_STR_FILE_SIZE") = lotm::strings::MAX_STR_FILE_SIZE;
@@ -61,20 +65,23 @@ namespace lotm::python {
                 bool normalize_end_tokens,
                 bool normalize_header_spacing,
                 bool normalize_comments,
-                bool coalesce_blank_lines) {
+                bool coalesce_blank_lines,
+                bool preserve_trailing_newline) {
                     new (t) lotm::strings::StrFormatOptions{
                         std::move(indent),
                         normalize_end_tokens,
                         normalize_header_spacing,
                         normalize_comments,
-                        coalesce_blank_lines
+                        coalesce_blank_lines,
+                        preserve_trailing_newline
                     };
                 },
                 nb::arg("indent") = std::string{ lotm::strings::LEVEL_INDENT },
                 nb::arg("normalize_end_tokens") = false,
                 nb::arg("normalize_header_spacing") = false,
                 nb::arg("normalize_comments") = false,
-                nb::arg("coalesce_blank_lines") = false)
+                nb::arg("coalesce_blank_lines") = false,
+                nb::arg("preserve_trailing_newline") = false)
             .def_static("canonical", &lotm::strings::StrFormatOptions::canonical,
                 nb::kw_only(),
                 nb::arg("indent") = std::string{ lotm::strings::LEVEL_INDENT },
@@ -88,6 +95,8 @@ namespace lotm::python {
                 "Normalize comment prefixes ('//' or ';') to canonical '; '")
             .def_rw("coalesce_blank_lines", &lotm::strings::StrFormatOptions::coalesce_blank_lines,
                 "Collapse runs of multiple consecutive blank lines into a single blank line")
+            .def_rw("preserve_trailing_newline", &lotm::strings::StrFormatOptions::preserve_trailing_newline,
+                "Preserve original EOF trailing-newline state instead of emitting an extra blank line at EOF")
             .def("__eq__", [](const lotm::strings::StrFormatOptions& self, const lotm::strings::StrFormatOptions& other) {
             return self == other;
                 })
@@ -96,12 +105,37 @@ namespace lotm::python {
             return "<StrFormatOptions normalize_end_tokens=" + std::string{ b(self.normalize_end_tokens) } +
                 " normalize_header_spacing=" + std::string{ b(self.normalize_header_spacing) } +
                 " normalize_comments=" + std::string{ b(self.normalize_comments) } +
-                " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } + ">";
+                " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } +
+                " preserve_trailing_newline=" + std::string{ b(self.preserve_trailing_newline) } + ">";
                 });
 
+        nb::class_<lotm::strings::StrDiagnostic>(
+            sub, "StrDiagnostic", "Structured AST validation diagnostic for a SAGE .str localization document"
+        )
+            .def_ro("message", &lotm::strings::StrDiagnostic::message, "Human-readable diagnostic description")
+            .def_prop_ro("severity", [](const lotm::strings::StrDiagnostic& self) {
+                return std::string{ lotm::strings::diagnostic_severity_label(self.severity) };
+            }, "Diagnostic severity ('error' or 'warning')")
+            .def_ro("line", &lotm::strings::StrDiagnostic::line, "1-based source line number (0 for synthetic nodes)")
+            .def_ro("column", &lotm::strings::StrDiagnostic::column, "1-based source column number")
+            .def_ro("code", &lotm::strings::StrDiagnostic::code, "Machine-readable diagnostic code")
+            .def("__eq__", [](const lotm::strings::StrDiagnostic& self, const lotm::strings::StrDiagnostic& other) {
+                return self == other;
+            })
+            .def("__repr__", [](const lotm::strings::StrDiagnostic& self) {
+                return "<StrDiagnostic code='" + self.code + "' severity='" +
+                    std::string{ lotm::strings::diagnostic_severity_label(self.severity) } +
+                    "' line=" + std::to_string(self.line) + " column=" + std::to_string(self.column) + ">";
+            });
+
         nb::class_<lotm::strings::CommentNode>(sub, "CommentNode", "Represents a standalone or entry-internal comment")
-            .def(nb::init<std::string>(), nb::arg("text") = "")
+            .def("__init__", [](lotm::strings::CommentNode* t, std::string text) {
+                new (t) lotm::strings::CommentNode{ std::move(text), 0, 0 };
+            }, nb::arg("text") = "")
             .def_rw("text", &lotm::strings::CommentNode::text, "Raw comment text")
+            .def_ro("source_line", &lotm::strings::CommentNode::source_line, "1-based opening source line (0 for synthetic nodes)")
+            .def_ro("source_end_line", &lotm::strings::CommentNode::source_end_line, "1-based closing source line (0 for synthetic nodes)")
+            .def("clone", &lotm::strings::CommentNode::clone, "Returns a copy of this CommentNode")
             .def("__eq__", [](const lotm::strings::CommentNode& self, const lotm::strings::CommentNode& other) {
             return self == other;
                 })
@@ -110,9 +144,14 @@ namespace lotm::python {
                 });
 
         nb::class_<lotm::strings::StatementNode>(sub, "StatementNode", "Represents a localized string line or orphaned statement")
-            .def(nb::init<std::string, std::string>(), nb::arg("text") = "", nb::arg("comment") = "")
+            .def("__init__", [](lotm::strings::StatementNode* t, std::string text, std::string comment) {
+                new (t) lotm::strings::StatementNode{ std::move(text), std::move(comment), 0, 0 };
+            }, nb::arg("text") = "", nb::arg("comment") = "")
             .def_rw("text", &lotm::strings::StatementNode::text, "Statement text")
             .def_rw("comment", &lotm::strings::StatementNode::comment, "Optional inline comment")
+            .def_ro("source_line", &lotm::strings::StatementNode::source_line, "1-based opening source line (0 for synthetic nodes)")
+            .def_ro("source_end_line", &lotm::strings::StatementNode::source_end_line, "1-based closing source line (0 for synthetic nodes)")
+            .def("clone", &lotm::strings::StatementNode::clone, "Returns a copy of this StatementNode")
             .def("__eq__", [](const lotm::strings::StatementNode& self, const lotm::strings::StatementNode& other) {
             return self == other;
                 })
@@ -124,7 +163,24 @@ namespace lotm::python {
             sub, "StrEntry", "Represents a single localized string entry inside a SAGE .str file"
         );
         cls_str_entry
-            .def(nb::init<std::string, std::string, std::string, std::string, std::string, std::string, std::vector<lotm::strings::StrChildNode>>(),
+            .def("__init__", [](lotm::strings::StrEntry* t,
+                std::string category,
+                std::string identifier,
+                std::string comment,
+                std::string header_comment,
+                std::string end_token,
+                std::string end_comment,
+                std::vector<lotm::strings::StrChildNode> items) {
+                    new (t) lotm::strings::StrEntry(
+                        std::move(category),
+                        std::move(identifier),
+                        std::move(comment),
+                        std::move(header_comment),
+                        std::move(end_token),
+                        std::move(end_comment),
+                        lotm::core::StableVector<lotm::strings::StrChildNode>{ std::move(items) }
+                    );
+                },
                 nb::arg("category"),
                 nb::arg("identifier"),
                 nb::arg("comment") = "",
@@ -149,7 +205,18 @@ namespace lotm::python {
             .def_rw("comment", &lotm::strings::StrEntry::comment, "Leading comment block")
             .def_rw("header_comment", &lotm::strings::StrEntry::header_comment, "Inline comment on the header line")
             .def_rw("end_token", &lotm::strings::StrEntry::end_token, "Closing keyword")
-            .def_rw("end_comment", &lotm::strings::StrEntry::end_comment, "Inline comment on the closing line");
+            .def_rw("end_comment", &lotm::strings::StrEntry::end_comment, "Inline comment on the closing line")
+            .def_ro("source_line", &lotm::strings::StrEntry::source_line, "1-based opening source line (0 for synthetic nodes)")
+            .def_ro("source_end_line", &lotm::strings::StrEntry::source_end_line, "1-based closing source line (0 for synthetic or unclosed nodes)")
+            .def("update", &lotm::strings::StrEntry::update,
+                nb::kw_only(),
+                nb::arg("category") = nb::none(),
+                nb::arg("identifier") = nb::none(),
+                nb::arg("comment") = nb::none(),
+                nb::arg("header_comment") = nb::none(),
+                nb::arg("end_token") = nb::none(),
+                nb::arg("end_comment") = nb::none(),
+                "Atomically validates SAGE bounds and updates one or more StrEntry fields in-place");
 
         bind_sequence_protocol<
             lotm::strings::StrEntry,
@@ -202,6 +269,15 @@ namespace lotm::python {
             .def_prop_ro("source_encoding",
                 [](const lotm::strings::StrDocument& self) { return self.source_encoding; },
                 "Detected character encoding of the parsed source ('utf-8', 'utf-8-sig', 'cp1252', 'utf-16-le', 'utf-16-be')")
+            .def_prop_ro("source_line_ending",
+                [](const lotm::strings::StrDocument& self) {
+                    return std::string{ lotm::core::line_ending_str(self.source_line_ending) };
+                },
+                "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
+            .def_ro("has_bom", &lotm::strings::StrDocument::has_bom,
+                "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
+            .def_ro("has_trailing_newline", &lotm::strings::StrDocument::has_trailing_newline,
+                "True when the parsed source ended with a trailing newline")
             .def_rw("errors", &lotm::strings::StrDocument::errors, "Non-strict parsing warnings and errors");
 
         bind_sequence_protocol<
@@ -287,6 +363,14 @@ namespace lotm::python {
                 },
                 nb::arg("targets"),
                 "Removes all matching AST node references by exact C++ object identity and returns the number removed")
+            .def("validate", [](const lotm::strings::StrDocument& self) {
+                nb::gil_scoped_release release;
+                return self.validate();
+            }, "Validates the live .str AST (mirroring StrParser errors and duplicate-key warnings)")
+            .def("find_duplicates", [](const lotm::strings::StrDocument& self) {
+                nb::gil_scoped_release release;
+                return self.find_duplicates();
+            }, "Returns a mapping of lowercase canonical 'category:identifier' keys to 0-based indices into entries for all duplicate keys")
             .def("print", [](const lotm::strings::StrDocument& self,
                 const std::optional<lotm::strings::StrFormatOptions>& options) {
                     const lotm::strings::StrFormatOptions opts = options.value_or(lotm::strings::StrFormatOptions{});
@@ -295,6 +379,29 @@ namespace lotm::python {
                 },
                 nb::arg("options") = nb::none(),
                 "Serializes the entire .str document")
+            .def("to_bytes", [](const lotm::strings::StrDocument& self,
+                const std::optional<lotm::strings::StrFormatOptions>& options,
+                std::optional<std::string_view> encoding,
+                std::optional<std::string_view> line_ending,
+                bool strict_encoding,
+                bool preserve_trailing_newline) {
+                    const auto parsed_le = parse_py_line_ending(line_ending);
+                    nb::gil_scoped_release release;
+                    return self.to_bytes(
+                        options,
+                        encoding,
+                        parsed_le,
+                        strict_encoding,
+                        preserve_trailing_newline
+                    );
+                },
+                nb::arg("options") = nb::none(),
+                nb::kw_only(),
+                nb::arg("encoding") = nb::none(),
+                nb::arg("line_ending") = nb::none(),
+                nb::arg("strict_encoding") = true,
+                nb::arg("preserve_trailing_newline") = true,
+                "Serializes and encodes the .str document into raw bytes preserving source encoding, BOM, and line endings")
             .def("__eq__", [](const lotm::strings::StrDocument& self, const lotm::strings::StrDocument& other) {
             return self == other;
                 })
@@ -304,23 +411,37 @@ namespace lotm::python {
                 });
 
         nb::class_<lotm::strings::StrParser>(sub, "StrParser", "Dedicated single-level parser for SAGE .str localization files")
-            .def_static("parse_file", [](const std::filesystem::path& file_path, bool strict, std::optional<std::string_view> file_content) {
-            const std::string path_str = to_utf8(file_path);
-            nb::gil_scoped_release release;
-            return lotm::strings::StrParser::parse_file(path_str, strict, file_content);
+            .def_static("parse_file", [](const std::filesystem::path& file_path,
+                bool strict,
+                std::optional<std::string_view> file_content,
+                std::optional<Py_ssize_t> max_bytes) {
+                    const std::string path_str = to_utf8(file_path);
+                    const auto limit = parse_py_max_bytes(max_bytes, lotm::strings::MAX_STR_FILE_SIZE);
+                    nb::gil_scoped_release release;
+                    return lotm::strings::StrParser::parse_file(path_str, strict, file_content, limit);
                 },
                 nb::arg("file_path"),
                 nb::arg("strict") = false,
                 nb::arg("file_content") = nb::none(),
+                nb::kw_only(),
+                nb::arg("max_bytes") = nb::none(),
                 "Parses a SAGE .str file from disk or an in-memory string");
 
-        sub.def("parse_str_buffer", [](const std::filesystem::path& file_path, bool strict, nb::object file_buffer) {
-            const std::string path_str = to_utf8(file_path);
-            ScopedPyBuffer py_buf(file_buffer);
-            nb::gil_scoped_release release;
-            return lotm::strings::StrParser::parse_buffer(path_str, py_buf.as_span(), strict);
+        sub.def("parse_str_buffer", [](const std::filesystem::path& file_path,
+            bool strict,
+            nb::object file_buffer,
+            std::optional<Py_ssize_t> max_bytes) {
+                const std::string path_str = to_utf8(file_path);
+                const auto limit = parse_py_max_bytes(max_bytes, lotm::strings::MAX_STR_FILE_SIZE);
+                ScopedPyBuffer py_buf(file_buffer);
+                nb::gil_scoped_release release;
+                return lotm::strings::StrParser::parse_buffer(path_str, py_buf.as_span(), strict, limit);
             },
-            nb::arg("file_path"), nb::arg("strict"), nb::arg("file_buffer"),
+            nb::arg("file_path"),
+            nb::arg("strict"),
+            nb::arg("file_buffer"),
+            nb::kw_only(),
+            nb::arg("max_bytes") = nb::none(),
             "Parses a SAGE .str file directly from a Python memoryview or bytes buffer");
 
         sub.def("scan_str_for_errors", [](const std::filesystem::path& file_path) {
