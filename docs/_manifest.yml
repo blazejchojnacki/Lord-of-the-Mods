@@ -1,0 +1,308 @@
+project: lotm
+version: 0.10.0
+
+groups:
+  expose:
+    - README.md
+    - docs/CONTRIBUTING.md
+    - docs/ROADMAP.md
+    - docs/SECURITY.md
+    - docs/api/big.md
+    - docs/api/game_ui.md
+    - docs/api/ini.md
+    - docs/api/lua.md
+    - docs/api/pipeline.md
+    - docs/api/strings.md
+    - docs/api/workspace.md
+    - docs/cli.md
+    - docs/python-api.md
+    - docs/sage-engine.md
+    - src/lotm/_core/__init__.pyi
+    - src/lotm/_core/big.pyi
+    - src/lotm/_core/ini.pyi
+    - src/lotm/_core/lua.pyi
+    - src/lotm/_core/strings.pyi
+    - src/lotm/__init__.py
+    - src/lotm/big/__init__.py
+    - src/lotm/ini/__init__.py
+    - src/lotm/lua/__init__.py
+    - src/lotm/pipeline/__init__.py
+    - src/lotm/strings/__init__.py
+    - src/lotm/workspace/__init__.py
+
+  core:
+    - .github/workflows/ci.yml
+    - .github/workflows/release.yml
+    - .gitignore
+    - CMakeLists.txt
+    - CMakePresets.json
+    - docs/CHANGELOG.md
+    - docs/_manifest.yml
+    - docs/coverage-log.md
+    - include/core/encoding.hpp
+    - include/core/endian.hpp
+    - include/core/exceptions.hpp
+    - include/core/mmap_file.hpp
+    - include/core/path_utils.hpp
+    - include/core/sage_limits.hpp
+    - include/core/stable_vector.hpp
+    - include/core/string_utils.hpp
+    - include/core/text_utils.hpp
+    - pyproject.toml
+    - src/bindings/CMakeLists.txt
+    - src/bindings/bind_core.cpp
+    - src/bindings/lua_warnings.hpp
+    - src/bindings/main.cpp
+    - src/bindings/py_utils.hpp
+    - src/core/CMakeLists.txt
+    - src/core/encoding.cpp
+    - src/core/mmap_file.cpp
+    - src/lotm/__main__.py
+    - src/lotm/_io.py
+    - src/lotm/cli.py
+    - src/lotm/py.typed
+    - tests/CMakeLists.txt
+    - tests/cpp/core/test_core_io.cpp
+    - tests/cpp/core/test_endian.cpp
+    - tests/cpp/core/test_path_utils.cpp
+    - tests/cpp/main.cpp
+    - tests/python/test_contract_guardrails.py
+    - tests/python/test_encoding_to_bytes.py
+    - tests/python/test_ini_strings_ergonomics.py
+    - tests/python/test_roundtrip_and_parity.py
+    - tests/python/test_umbrella_cli.py
+    - tests/python/test_version_sync.py
+
+  misc:
+    # pipeline
+    - src/lotm/pipeline/editor.py
+    - src/lotm/pipeline/openers.py
+    - src/lotm/pipeline/stages.py
+    - tests/python/pipeline/conftest.py
+    - tests/python/pipeline/test_editor.py
+    - tests/python/pipeline/test_lua_pipeline.py
+    - tests/python/pipeline/test_openers.py
+    - tests/python/pipeline/test_session_and_encoding.py
+    - tests/python/pipeline/test_stages.py
+    # game-ui
+    - src/lotm/game_ui/__init__.py
+    - src/lotm/game_ui/apt.py
+    - tests/python/game_ui/test_apt_scanner.py
+
+  big-src:
+    - include/big/big_archive.hpp
+    - include/big/big_diff.hpp
+    - include/big/big_overlay.hpp
+    - include/big/big_packer.hpp
+    - include/big/exceptions.hpp
+    - include/big/types.hpp
+    - src/big/CMakeLists.txt
+    - src/big/big_archive.cpp
+    - src/big/big_diff.cpp
+    - src/big/big_overlay.cpp
+    - src/big/big_packer.cpp
+    - src/big/big_staging.cpp
+    - src/big/big_staging.hpp
+    - src/big/big_writer.cpp
+    - src/bindings/bind_big.cpp
+    # py
+    - docs/big4-format.md
+    - examples/demo_archive_diff.py
+    - examples/demo_delta_patch.py
+    - examples/demo_in_memory_packing.py
+    - examples/demo_sage_overlay.py
+    - examples/demo_selective_extraction.py
+    - src/lotm/big/__main__.py
+    - src/lotm/big/_paths.py
+    - src/lotm/big/cli.py
+    - src/lotm/big/differ.py
+    - src/lotm/big/overlay.py
+    - src/lotm/big/packer.py
+    - src/lotm/big/unpacker.py
+
+  big-tests:
+    - tests/cpp/big/test_big_archive.cpp
+    - tests/cpp/big/test_big_diff.cpp
+    - tests/cpp/big/test_big_overlay.cpp
+    - tests/cpp/big/test_big_packer.cpp
+    - tests/cpp/big/test_big_safe_mode.cpp
+    - tests/cpp/big/test_utils.hpp
+    # py
+    - tests/python/big/conftest.py
+    - tests/python/big/test_big_api.py
+    - tests/python/big/test_big_cli.py
+    - tests/python/big/test_big_diff_overlay.py
+    - tests/python/big/test_big_import.py
+    - tests/python/big/test_big_offset_and_extract.py
+
+  ini-src-cpp:
+    - docs/ini-parser.md
+    - examples/demo_ini_roundtrip.py
+    - include/ini/ast.hpp
+    - include/ini/delimiter_group.hpp
+    - include/ini/diagnostics.hpp
+    - include/ini/exceptions.hpp
+    - include/ini/lexer.hpp
+    - include/ini/parser.hpp
+    - include/ini/schema.hpp
+    - include/ini/schema_rules.hpp
+    - src/bindings/bind_ini.cpp
+    - src/ini/CMakeLists.txt
+    - src/ini/ast.cpp
+    - src/ini/diagnostics.cpp
+    - src/ini/file_io.cpp
+    - src/ini/include_resolver.cpp
+    - src/ini/ini_parser.cpp
+    - src/ini/parser_utils.hpp
+    - src/ini/repair.cpp
+    - src/ini/serializer.cpp
+    - src/ini/validation_rules.hpp
+
+  ini-src-py:
+    - src/lotm/ini/cli.py
+    - src/lotm/ini/diagnostics.py
+    - src/lotm/ini/formatter.py
+    - src/lotm/ini/parser.py
+
+  ini-tests-cpp:
+    - tests/cpp/ini/test_ast.cpp
+    - tests/cpp/ini/test_diagnostics_repair.cpp
+    - tests/cpp/ini/test_encoding.cpp
+    - tests/cpp/ini/test_include.cpp
+    - tests/cpp/ini/test_ini.cpp
+    - tests/cpp/ini/test_io.cpp
+    - tests/cpp/ini/test_lexer.cpp
+    - tests/cpp/ini/test_memory.cpp
+    - tests/cpp/ini/test_recognize.cpp
+    - tests/cpp/ini/test_schema.cpp
+    - tests/cpp/ini/test_serializer.cpp
+    - tests/cpp/ini/test_utils.hpp
+
+  ini-tests-py:
+    - tests/python/ini/conftest.py
+    - tests/python/ini/test_ini_ast.py
+    - tests/python/ini/test_ini_cli.py
+    - tests/python/ini/test_ini_diagnostics.py
+    - tests/python/ini/test_ini_formatter.py
+    - tests/python/ini/test_ini_import.py
+    - tests/python/ini/test_ini_parser.py
+
+  strings:
+    - include/strings/exceptions.hpp
+    - include/strings/str_ast.hpp
+    - include/strings/str_parser.hpp
+    - src/bindings/bind_strings.cpp
+    - src/lotm/strings/cli.py
+    - src/lotm/strings/diagnostics.py
+    - src/lotm/strings/formatter.py
+    - src/lotm/strings/parser.py
+    - src/strings/CMakeLists.txt
+    - src/strings/str_ast.cpp
+    - src/strings/str_parser.cpp
+    - src/strings/str_serializer.cpp
+    - tests/cpp/strings/test_str_ast.cpp
+    - tests/cpp/strings/test_str_parser.cpp
+    - tests/python/strings/conftest.py
+    - tests/python/strings/test_strings_ast.py
+    - tests/python/strings/test_strings_cli.py
+    - tests/python/strings/test_strings_diagnostics.py
+    - tests/python/strings/test_strings_formatter.py
+    - tests/python/strings/test_strings_import.py
+    - tests/python/strings/test_strings_parser.py
+
+  lua:
+    - docs/lua-support.md
+    - examples/demo_lua_workflow.py
+    - include/lua/ast.hpp
+    - include/lua/dialect.hpp
+    - include/lua/dialects/lua_40.hpp
+    - include/lua/exceptions.hpp
+    - include/lua/formatter.hpp
+    - include/lua/lexer.hpp
+    - include/lua/linter.hpp
+    - include/lua/options.hpp
+    - include/lua/sage_api.hpp
+    - src/bindings/bind_lua.cpp
+    - src/lotm/lua/cli.py
+    - src/lotm/lua/diagnostics.py
+    - src/lotm/lua/formatter.py
+    - src/lotm/lua/parser.py
+    - src/lotm/lua/refactor.py
+    - src/lua/CMakeLists.txt
+    - src/lua/formatter.cpp
+    - src/lua/lexer.cpp
+    - src/lua/linter.cpp
+    - src/lua/parser.cpp
+    - src/lua/refactor.cpp
+
+  lua-tests:
+    - tests/cpp/lua/test_lua_formatter.cpp
+    - tests/cpp/lua/test_lua_lexer.cpp
+    - tests/cpp/lua/test_lua_linter.cpp
+    - tests/cpp/lua/test_lua_parser.cpp
+    - tests/cpp/lua/test_lua_refactor.cpp
+    - tests/python/lua/test_lua_cli.py
+    - tests/python/lua/test_lua_diagnostics.py
+    - tests/python/lua/test_lua_formatter.py
+    - tests/python/lua/test_lua_import.py
+    - tests/python/lua/test_lua_parser.py
+    - tests/python/lua/test_lua_refactor.py
+
+  workspace-src:
+    - src/lotm/workspace/diagnostic_types.py
+    - src/lotm/workspace/diagnostics.py
+    - src/lotm/workspace/duplicates.py
+    - src/lotm/workspace/index.py
+    - src/lotm/workspace/load_order.py
+    - src/lotm/workspace/preprocessor.py
+    - src/lotm/workspace/sources.py
+    - src/lotm/workspace/tracer.py
+
+  workspace-tests:
+    - tests/python/workspace/test_diagnostics.py
+    - tests/python/workspace/test_index_and_tracer.py
+    - tests/python/workspace/test_load_order.py
+    - tests/python/workspace/test_lua_workspace.py
+    - tests/python/workspace/test_preprocessor.py
+    - tests/python/workspace/test_workspace_v2.py
+
+  tools:
+    - docs/tools.md
+    - tools/CMakeLists.txt
+    - tools/ini_schema_analyzer.py
+    - tools/ini_validator.cpp
+    - tools/schema_suite/__init__.py
+    - tools/schema_suite/analyzer.py
+    - tools/schema_suite/evaluator.py
+    - tools/schema_suite/loader.py
+    - tools/schema_suite/reporter.py
+    - tools/schema_suite/usage.py
+
+  agents:
+    - .agents/.gitignore
+    - .agents/agents-guidelines.md
+    - .agents/agents/lotm-architect.md
+    - .agents/agents/lotm-reviewer.md
+    - .agents/agents/lotm-test-engineer.md
+    - .agents/hooks.json
+    - .agents/hooks/post_edit_format.py
+    - .agents/hooks/pre_tool_guard.py
+    - .agents/hooks/stop_lint_gate.py
+    - .agents/rules/00-workspace.md
+    - .agents/rules/cpp-core.md
+    - .agents/rules/python-api.md
+    - .agents/skills/agent-hub/SKILL.md
+    - .agents/skills/atomic-commit/SKILL.md
+    - .agents/skills/code-test/SKILL.md
+    - .agents/skills/code/SKILL.md
+    - .agents/skills/cpp-coverage/SKILL.md
+    - .agents/skills/cpp-coverage/scripts/cpp_coverage.py
+    - .agents/skills/design-and-implement/SKILL.md
+    - .agents/skills/error-correction/SKILL.md
+    - .agents/skills/implement-brief/SKILL.md
+    - .agents/skills/shell-commands/SKILL.md
+    - .agents/skills/verify-and-fix/SKILL.md
+    - .agents/skills/verify-and-fix/scripts/verify.py
+
+exclude:
+  - LICENSE.md
