@@ -20,7 +20,7 @@ namespace lotm::map {
 
     inline constexpr std::size_t MAX_MAP_COMPRESSED_SIZE = 128ULL * 1024ULL * 1024ULL;
     inline constexpr std::size_t MAX_MAP_UNCOMPRESSED_SIZE = 256ULL * 1024ULL * 1024ULL;
-    inline constexpr std::uint64_t MAX_MAP_AMPLIFICATION_RATIO = 20ULL;
+    inline constexpr std::uint64_t MAX_MAP_AMPLIFICATION_RATIO = 64ULL;
     inline constexpr std::size_t MAX_MAP_CHUNK_DEPTH = 32;
     inline constexpr std::size_t MAX_MAP_TOC_ENTRIES = 65536;
 

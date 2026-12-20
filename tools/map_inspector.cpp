@@ -535,7 +535,7 @@ namespace {
                 ++probe.leaf_fail;
                 return;
             }
-            if (ptype == 18u) {
+            if (ptype == 16u) {
                 if (payload.size() - pos < 12u) {
                     ++probe.leaf_fail;
                     return;
