@@ -82,7 +82,7 @@ jobs:
             & $venvLotm lua --help | Out-Null
             & $venvLotmBig --help | Out-Null
             & $venvPython -m lotm --help | Out-Null
-            & $venvPython -c "import lotm, lotm.big, lotm.game_ui, lotm.ini, lotm.lua, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+            & $venvPython -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
           }
           finally {
             Pop-Location
@@ -127,7 +127,7 @@ jobs:
           lotm --help | Out-Null
           lotm lua --help | Out-Null
           lotm-big --help | Out-Null
-          python -c "import lotm, lotm.big, lotm.game_ui, lotm.ini, lotm.lua, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+          python -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
 
   publish-release:
     name: Publish to PyPI and Create GitHub Release
