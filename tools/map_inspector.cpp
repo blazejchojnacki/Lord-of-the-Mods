@@ -14,6 +14,7 @@
 #include <map/exceptions.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -45,7 +47,38 @@ namespace {
         std::cerr
             << "Usage: lotm_map_inspector <map-file|directory|big-archive> "
             << "[--tree] [--toc] [--world-info] [--objects] [--all-objects] "
+            << "[--hex <name1,name2|*> ...] [--hex-limit <bytes>] [--hex-max-matches <count>] "
             << "[--filter <glob>] [--dump-uncompressed <out.map>]\n";
+    }
+
+    [[nodiscard]] bool parse_size_arg(std::string_view arg, std::size_t& out) noexcept {
+        if (arg.empty()) {
+            return false;
+        }
+        std::size_t value = 0;
+        const auto [ptr, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), value);
+        if (ec != std::errc{} || ptr != arg.data() + arg.size()) {
+            return false;
+        }
+        out = value;
+        return true;
+    }
+
+    void append_csv_names(std::string_view csv, std::vector<std::string>& out) {
+        std::size_t pos = 0;
+        while (pos <= csv.size()) {
+            const std::size_t comma = csv.find(',', pos);
+            const std::string_view token = (comma == std::string_view::npos)
+                ? csv.substr(pos)
+                : csv.substr(pos, comma - pos);
+            if (!token.empty()) {
+                out.emplace_back(token);
+            }
+            if (comma == std::string_view::npos) {
+                break;
+            }
+            pos = comma + 1;
+        }
     }
 
     [[nodiscard]] std::string format_dict_value(const lotm::map::MapDictEntry& entry) {
@@ -64,6 +97,38 @@ namespace {
                 return "\"" + v + "\"";
             }
             }, entry.value);
+    }
+
+    void print_hex_slice(std::span<const std::uint8_t> slice, std::size_t base_offset) {
+        const auto saved_flags = std::cout.flags();
+        const char saved_fill = std::cout.fill();
+
+        for (std::size_t row = 0; row < slice.size(); row += 16u) {
+            std::cout << "  " << std::hex << std::setfill('0') << std::setw(8)
+                << (base_offset + row) << ": ";
+
+            for (std::size_t col = 0; col < 16u; ++col) {
+                if (row + col < slice.size()) {
+                    std::cout << std::setw(2) << static_cast<unsigned int>(slice[row + col]) << ' ';
+                }
+                else {
+                    std::cout << "   ";
+                }
+                if (col == 7u) {
+                    std::cout << ' ';
+                }
+            }
+
+            std::cout << " |";
+            for (std::size_t col = 0; col < 16u && row + col < slice.size(); ++col) {
+                const std::uint8_t byte = slice[row + col];
+                std::cout << ((byte >= 0x20u && byte <= 0x7Eu) ? static_cast<char>(byte) : '.');
+            }
+            std::cout << "|\n";
+        }
+
+        std::cout.flags(saved_flags);
+        std::cout.fill(saved_fill);
     }
 
     void collect_chunk_stats(
@@ -141,8 +206,71 @@ namespace {
         bool show_world_info{ false };
         bool show_objects{ false };
         bool show_all_objects{ false };
+        std::vector<std::string> hex_chunks{};
+        std::size_t hex_limit{ 512u };
+        std::size_t hex_max_matches{ 2u };
         fs::path dump_path{};
     };
+
+    [[nodiscard]] bool matches_hex_filter(
+        std::string_view chunk_name,
+        const std::vector<std::string>& hex_chunks
+    ) noexcept {
+        for (const auto& pattern : hex_chunks) {
+            if (pattern == "*" || pattern == chunk_name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void dump_matching_chunks_hex(
+        const std::vector<lotm::map::MapChunk>& chunks,
+        const InspectOptions& opts
+    ) {
+        if (opts.hex_chunks.empty()) {
+            return;
+        }
+
+        std::map<std::pair<std::string, std::uint16_t>, std::size_t> shown_counts;
+        std::vector<const lotm::map::MapChunk*> stack;
+        for (std::size_t i = chunks.size(); i > 0; --i) {
+            stack.push_back(&chunks[i - 1]);
+        }
+
+        while (!stack.empty()) {
+            const auto* c = stack.back();
+            stack.pop_back();
+
+            if (matches_hex_filter(c->name, opts.hex_chunks)) {
+                auto& shown = shown_counts[{ c->name, c->version }];
+                if (opts.hex_max_matches == 0u || shown < opts.hex_max_matches) {
+                    ++shown;
+                    std::cout << "\n[HEX #" << shown << "] " << c->name << " v" << c->version
+                        << " (" << c->data.size() << " B, offset 0x"
+                        << std::hex << c->offset << std::dec << ")\n";
+
+                    const std::span<const std::uint8_t> data(c->data);
+                    const bool dump_full = (opts.hex_limit == 0u) ||
+                        (opts.hex_limit >= (data.size() + 1u) / 2u);
+
+                    if (dump_full) {
+                        print_hex_slice(data, 0u);
+                    }
+                    else {
+                        print_hex_slice(data.subspan(0u, opts.hex_limit), 0u);
+                        const std::size_t tail_offset = data.size() - opts.hex_limit;
+                        std::cout << "  ... (" << (tail_offset - opts.hex_limit) << " B omitted) ...\n";
+                        print_hex_slice(data.subspan(tail_offset, opts.hex_limit), tail_offset);
+                    }
+                }
+            }
+
+            for (std::size_t i = c->children.size(); i > 0; --i) {
+                stack.push_back(&c->children[i - 1]);
+            }
+        }
+    }
 
     void inspect_loaded_map(
         std::string_view label,
@@ -237,6 +365,10 @@ namespace {
             }
         }
 
+        if (!opts.hex_chunks.empty()) {
+            dump_matching_chunks_hex(map_file.chunks(), opts);
+        }
+
         if (!opts.dump_path.empty()) {
             std::ofstream out(opts.dump_path, std::ios::binary);
             if (!out.is_open()) {
@@ -281,6 +413,25 @@ int main(int argc, char* argv[]) {
         else if (arg == "--all-objects") {
             opts.show_objects = true;
             opts.show_all_objects = true;
+        }
+        else if (arg == "--hex") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: --hex requires a comma-separated chunk name list or '*'.\n";
+                return EXIT_FAILURE;
+            }
+            append_csv_names(argv[++i], opts.hex_chunks);
+        }
+        else if (arg == "--hex-limit") {
+            if (i + 1 >= argc || !parse_size_arg(argv[++i], opts.hex_limit)) {
+                std::cerr << "Error: --hex-limit requires a non-negative integer.\n";
+                return EXIT_FAILURE;
+            }
+        }
+        else if (arg == "--hex-max-matches") {
+            if (i + 1 >= argc || !parse_size_arg(argv[++i], opts.hex_max_matches)) {
+                std::cerr << "Error: --hex-max-matches requires a non-negative integer.\n";
+                return EXIT_FAILURE;
+            }
         }
         else if (arg == "--filter") {
             if (i + 1 >= argc) {
