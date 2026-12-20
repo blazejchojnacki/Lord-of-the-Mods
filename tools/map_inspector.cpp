@@ -48,23 +48,6 @@ namespace {
         bool has_children{ false };
     };
 
-    struct BlendProbeSample {
-        std::string map_label{};
-        std::uint16_t version{ 0 };
-        std::uint32_t width{ 0 };
-        std::uint32_t height{ 0 };
-        std::uint32_t cell_count{ 0 };
-        std::size_t total_size{ 0 };
-        std::size_t tex_header_offset{ 0 };
-        std::size_t after_tex_offset{ 0 };
-        std::uint32_t num_bitmap_tiles{ 0 };
-        std::uint32_t num_blended_tiles{ 0 };
-        std::uint32_t num_cliff_info{ 0 };
-        std::uint32_t texture_class_count{ 0 };
-        std::vector<std::string> sample_textures{};
-        std::vector<std::uint8_t> after_tex_head{};
-    };
-
     struct RawChunkSample {
         std::string map_label{};
         std::string chunk_name{};
@@ -74,26 +57,26 @@ namespace {
         std::vector<std::uint8_t> bytes{};
     };
 
+    struct BlendGridStats {
+        std::string map_label{};
+        std::uint16_t version{ 0 };
+        std::uint32_t width{ 0 };
+        std::uint32_t height{ 0 };
+        std::vector<std::size_t> extra_byte_nonzero{};
+        std::vector<std::size_t> bitfield_nonzero{};
+    };
+
     struct P1ProbeSummary {
-        std::size_t blend_found{ 0 };
-        std::size_t blend_missing{ 0 };
-        std::set<std::tuple<std::uint16_t, std::uint32_t, std::uint32_t>> blend_seen_dims{};
-        std::vector<BlendProbeSample> blend_samples{};
-        std::vector<std::string> blend_failures{};
+        std::size_t blend_exact_ok{ 0 };
+        std::size_t blend_exact_fail{ 0 };
+        std::vector<std::string> blend_anomalies{};
+        std::vector<RawChunkSample> blend_fail_samples{};
+        std::vector<BlendGridStats> blend_grid_samples{};
 
-        std::set<std::uint8_t> sides_lead_bytes{};
-        std::size_t sides_ok{ 0 };
-        std::size_t sides_fail{ 0 };
-        std::size_t sides_with_build_items{ 0 };
-        std::vector<RawChunkSample> sides_build_samples{};
-
-        std::size_t build_lists_total{ 0 };
-        std::size_t build_lists_nonempty{ 0 };
-        std::vector<RawChunkSample> build_list_samples{};
-
-        std::size_t poly_triggers_total{ 0 };
-        std::size_t poly_triggers_nonempty{ 0 };
-        std::vector<RawChunkSample> poly_trigger_samples{};
+        std::size_t poly_ok{ 0 };
+        std::size_t poly_fail{ 0 };
+        std::size_t trigger_area_ok{ 0 };
+        std::size_t trigger_area_fail{ 0 };
 
         std::size_t groups_ok{ 0 };
         std::size_t groups_fail{ 0 };
@@ -101,12 +84,9 @@ namespace {
         std::size_t scripts_fail{ 0 };
         std::size_t leaf_ok{ 0 };
         std::size_t leaf_fail{ 0 };
-        std::size_t coord3d_params{ 0 };
-        std::size_t v4_nondefault_headers{ 0 };
         std::map<std::tuple<std::string, std::uint16_t, std::size_t>, std::size_t> leaf_tail_sizes{};
-        std::map<std::uint32_t, std::size_t> param_type_counts{};
-        std::vector<std::string> v4_header_samples{};
-        std::vector<std::string> script_errors{};
+        std::vector<RawChunkSample> script_anomaly_samples{};
+        std::vector<RawChunkSample> script_fail_samples{};
     };
 
     void print_usage() {
@@ -145,15 +125,6 @@ namespace {
         pos += 4u;
         out = lotm::core::from_little_endian(raw);
         return true;
-    }
-
-    [[nodiscard]] std::uint32_t peek_u32_le(
-        std::span<const std::uint8_t> buf,
-        std::size_t offset
-    ) noexcept {
-        std::uint32_t raw = 0;
-        std::memcpy(&raw, buf.data() + offset, sizeof(raw));
-        return lotm::core::from_little_endian(raw);
     }
 
     [[nodiscard]] bool read_ascii_u16(
@@ -253,17 +224,14 @@ namespace {
         std::cout.fill(saved_fill);
     }
 
-    [[nodiscard]] bool is_printable_ascii(std::string_view s) noexcept {
-        if (s.empty()) {
-            return false;
-        }
-        for (const char ch : s) {
-            const auto u = static_cast<unsigned char>(ch);
-            if (u < 0x20u || u > 0x7Eu) {
-                return false;
+    [[nodiscard]] std::size_t count_nonzero(std::span<const std::uint8_t> slice) noexcept {
+        std::size_t count = 0;
+        for (const std::uint8_t b : slice) {
+            if (b != 0u) {
+                ++count;
             }
         }
-        return true;
+        return count;
     }
 
     void probe_blend_tile_data(
@@ -282,216 +250,233 @@ namespace {
         }
 
         const std::span<const std::uint8_t> data(bt_chunk->data);
-        if (data.size() < 40u) {
-            ++probe.blend_missing;
+        std::size_t pos = 0;
+        std::uint32_t cell_count = 0;
+        if (!read_u32_le(data, pos, cell_count)) {
+            ++probe.blend_exact_fail;
             return;
         }
-        const std::uint32_t cell_count = peek_u32_le(data, 0u);
-        const std::size_t min_start = (std::min)(
-            data.size(),
-            static_cast<std::size_t>(4u) + static_cast<std::size_t>(cell_count) * 8u
-            );
 
-        bool found = false;
-        for (std::size_t off = min_start; off + 36u <= data.size(); ++off) {
-            if (peek_u32_le(data, off + 16u) != 0u || peek_u32_le(data, off + 28u) != 0u) {
-                continue;
+        const std::size_t n = static_cast<std::size_t>(hm->width) * static_cast<std::size_t>(hm->height);
+        const std::size_t row_bits = (static_cast<std::size_t>(hm->width) + 7u) / 8u;
+        const std::size_t bitfield_bytes = row_bits * static_cast<std::size_t>(hm->height);
+
+        std::size_t bytes_per_cell = 0;
+        std::size_t bitfield_count = 0;
+        if (bt_chunk->version == 14u) {
+            bytes_per_cell = 14u;
+            bitfield_count = 4u;
+        }
+        else if (bt_chunk->version == 15u) {
+            bytes_per_cell = 14u;
+            bitfield_count = 5u;
+        }
+        else if (bt_chunk->version == 18u) {
+            bytes_per_cell = 15u;
+            bitfield_count = 6u;
+        }
+        else {
+            ++probe.blend_exact_fail;
+            return;
+        }
+
+        const std::size_t tex_hdr_off = 4u + bytes_per_cell * n + bitfield_count * bitfield_bytes;
+        if (tex_hdr_off + 16u > data.size()) {
+            ++probe.blend_exact_fail;
+            return;
+        }
+
+        // Capture non-zero byte counts for each plane on the first 3 maps per corpus
+        if (probe.blend_grid_samples.size() < 3u) {
+            BlendGridStats gs;
+            gs.map_label = std::string(map_label);
+            gs.version = bt_chunk->version;
+            gs.width = hm->width;
+            gs.height = hm->height;
+
+            // After 4 * (2*N) = 8*N (tiles, blends, extra_blends, cliff_info), inspect remaining planes
+            // Try layout: remaining (bytes_per_cell - 8) * N as individual N-byte slices, then bitfields
+            std::size_t gpos = 4u + 8u * n;
+            const std::size_t rem_planes = bytes_per_cell - 8u;
+            for (std::size_t p = 0; p < rem_planes; ++p) {
+                gs.extra_byte_nonzero.push_back(count_nonzero(data.subspan(gpos, n)));
+                gpos += n;
             }
-            const std::uint32_t num_bitmap = peek_u32_le(data, off);
-            const std::uint32_t num_blended = peek_u32_le(data, off + 4u);
-            const std::uint32_t num_cliff = peek_u32_le(data, off + 8u);
-            const std::uint32_t class_count = peek_u32_le(data, off + 12u);
-
-            if (num_bitmap == 0u || num_bitmap > 65536u ||
-                num_blended == 0u || num_blended > 262144u ||
-                num_cliff == 0u || num_cliff > 262144u ||
-                class_count == 0u || class_count > 512u) {
-                continue;
+            for (std::size_t b = 0; b < bitfield_count; ++b) {
+                gs.bitfield_nonzero.push_back(count_nonzero(data.subspan(gpos, bitfield_bytes)));
+                gpos += bitfield_bytes;
             }
+            probe.blend_grid_samples.push_back(std::move(gs));
+        }
 
-            std::size_t pos = off + 16u;
-            std::uint32_t expected_first = 0u;
-            bool valid_table = true;
-            std::vector<std::string> sample_names;
+        pos = tex_hdr_off;
+        std::uint32_t num_bitmap = 0;
+        std::uint32_t num_blended = 0;
+        std::uint32_t num_cliff = 0;
+        std::uint32_t class_count = 0;
+        (void)read_u32_le(data, pos, num_bitmap);
+        (void)read_u32_le(data, pos, num_blended);
+        (void)read_u32_le(data, pos, num_cliff);
+        (void)read_u32_le(data, pos, class_count);
 
-            for (std::uint32_t i = 0; i < class_count; ++i) {
-                std::uint32_t first_tile = 0u;
-                std::uint32_t num_tiles = 0u;
-                std::uint32_t tile_width = 0u;
-                std::uint32_t unk = 0u;
-                std::string tex_name;
-                if (!read_u32_le(data, pos, first_tile) ||
-                    !read_u32_le(data, pos, num_tiles) ||
-                    !read_u32_le(data, pos, tile_width) ||
-                    !read_u32_le(data, pos, unk) ||
-                    !read_ascii_u16(data, pos, tex_name)) {
-                    valid_table = false;
-                    break;
-                }
-                if (first_tile != expected_first ||
-                    num_tiles == 0u ||
-                    tile_width == 0u || tile_width > 32u ||
-                    tile_width * tile_width != num_tiles ||
-                    unk != 0u ||
-                    tex_name.size() > 128u ||
-                    !is_printable_ascii(tex_name)) {
-                    valid_table = false;
-                    break;
-                }
-                expected_first += num_tiles;
-                if (sample_names.size() < 4u) {
-                    sample_names.push_back(std::move(tex_name));
-                }
-            }
+        bool ok = true;
+        std::string anomaly_note;
+        std::uint32_t expected_first = 0;
 
-            if (valid_table && expected_first == num_bitmap) {
-                found = true;
-                ++probe.blend_found;
-
-                const auto key = std::make_tuple(bt_chunk->version, hm->width, hm->height);
-                if (!probe.blend_seen_dims.contains(key) && probe.blend_samples.size() < 12u) {
-                    probe.blend_seen_dims.insert(key);
-                    BlendProbeSample sample;
-                    sample.map_label = std::string(map_label);
-                    sample.version = bt_chunk->version;
-                    sample.width = hm->width;
-                    sample.height = hm->height;
-                    sample.cell_count = cell_count;
-                    sample.total_size = data.size();
-                    sample.tex_header_offset = off;
-                    sample.after_tex_offset = pos;
-                    sample.num_bitmap_tiles = num_bitmap;
-                    sample.num_blended_tiles = num_blended;
-                    sample.num_cliff_info = num_cliff;
-                    sample.texture_class_count = class_count;
-                    sample.sample_textures = std::move(sample_names);
-                    const std::size_t head_len = (std::min<std::size_t>)(data.size() - pos, 64u);
-                    sample.after_tex_head.assign(
-                        data.begin() + static_cast<std::ptrdiff_t>(pos),
-                        data.begin() + static_cast<std::ptrdiff_t>(pos + head_len)
-                    );
-                    probe.blend_samples.push_back(std::move(sample));
-                }
+        for (std::uint32_t i = 0; i < class_count; ++i) {
+            std::uint32_t first_tile = 0;
+            std::uint32_t num_tiles = 0;
+            std::uint32_t tile_width = 0;
+            std::uint32_t unk = 0;
+            std::string tex_name;
+            if (!read_u32_le(data, pos, first_tile) ||
+                !read_u32_le(data, pos, num_tiles) ||
+                !read_u32_le(data, pos, tile_width) ||
+                !read_u32_le(data, pos, unk) ||
+                !read_ascii_u16(data, pos, tex_name)) {
+                ok = false;
+                anomaly_note = "truncated TextureClass #" + std::to_string(i);
                 break;
+            }
+            if (first_tile != expected_first || tile_width * tile_width != num_tiles || unk != 0u) {
+                if (anomaly_note.empty()) {
+                    std::ostringstream oss;
+                    oss << map_label << " class#" << i << " \"" << tex_name << "\": first=" << first_tile
+                        << " (exp " << expected_first << ") num_tiles=" << num_tiles
+                        << " width=" << tile_width << " unk=" << unk;
+                    anomaly_note = oss.str();
+                }
+            }
+            expected_first += num_tiles;
+        }
+
+        if (ok) {
+            const std::size_t expected_tail =
+                (num_blended > 0u ? static_cast<std::size_t>(num_blended - 1u) * 18u : 0u) +
+                (num_cliff > 0u ? static_cast<std::size_t>(num_cliff - 1u) * 38u : 0u) + 8u;
+            const std::size_t actual_tail = data.size() - pos;
+            if (actual_tail != expected_tail) {
+                ok = false;
+                anomaly_note = std::string(map_label) + ": tail mismatch actual=" +
+                    std::to_string(actual_tail) + " expected=" + std::to_string(expected_tail);
             }
         }
 
-        if (!found) {
-            ++probe.blend_missing;
-            if (probe.blend_failures.size() < 5u) {
-                probe.blend_failures.push_back(
-                    std::string(map_label) + " (v" + std::to_string(bt_chunk->version) +
-                    ", " + std::to_string(hm->width) + "x" + std::to_string(hm->height) +
-                    ", size=" + std::to_string(data.size()) + ")"
+        if (ok) {
+            ++probe.blend_exact_ok;
+            if (!anomaly_note.empty() && probe.blend_anomalies.size() < 12u) {
+                probe.blend_anomalies.push_back(std::move(anomaly_note));
+            }
+        }
+        else {
+            ++probe.blend_exact_fail;
+            if (probe.blend_anomalies.size() < 12u) {
+                probe.blend_anomalies.push_back("FAIL " + anomaly_note);
+            }
+            if (probe.blend_fail_samples.size() < 2u) {
+                const std::size_t dump_len = (std::min<std::size_t>)(data.size() - tex_hdr_off, 256u);
+                RawChunkSample sample;
+                sample.map_label = std::string(map_label);
+                sample.chunk_name = "BlendTileData@tex_hdr";
+                sample.version = bt_chunk->version;
+                sample.total_size = data.size();
+                sample.base_offset = tex_hdr_off;
+                sample.bytes.assign(
+                    data.begin() + static_cast<std::ptrdiff_t>(tex_hdr_off),
+                    data.begin() + static_cast<std::ptrdiff_t>(tex_hdr_off + dump_len)
                 );
+                probe.blend_fail_samples.push_back(std::move(sample));
             }
         }
     }
 
-    void probe_sides_build_polygons(
-        std::string_view map_label,
+    void probe_polygons_and_triggers(
         const lotm::map::MapFile& map_file,
         P1ProbeSummary& probe
     ) {
-        if (const auto* sides = map_file.find_chunk("SidesList")) {
-            const std::span<const std::uint8_t> data(sides->data);
-            std::size_t pos = 0;
-            bool ok = false;
-            if (data.size() >= 5u) {
-                probe.sides_lead_bytes.insert(data[pos++]);
-                std::uint32_t side_count = 0;
-                if (read_u32_le(data, pos, side_count)) {
-                    ok = true;
-                    for (std::uint32_t i = 0; i < side_count; ++i) {
-                        std::size_t consumed = 0;
-                        const auto dict = lotm::map::decode_dict(data, map_file.toc_map(), pos, &consumed);
-                        if (!dict.has_value()) {
-                            ok = false;
-                            break;
-                        }
-                        pos += consumed;
-                        std::uint32_t build_count = 0;
-                        if (!read_u32_le(data, pos, build_count)) {
-                            ok = false;
-                            break;
-                        }
-                        if (build_count > 0u) {
-                            ++probe.sides_with_build_items;
-                            if (probe.sides_build_samples.size() < 2u) {
-                                const std::size_t dump_len = (std::min<std::size_t>)(data.size() - pos, 512u);
-                                RawChunkSample sample;
-                                sample.map_label = std::string(map_label);
-                                sample.chunk_name = "SidesList[side " + std::to_string(i) +
-                                    ", build_count=" + std::to_string(build_count) + "]";
-                                sample.version = sides->version;
-                                sample.total_size = data.size();
-                                sample.base_offset = pos;
-                                sample.bytes.assign(
-                                    data.begin() + static_cast<std::ptrdiff_t>(pos),
-                                    data.begin() + static_cast<std::ptrdiff_t>(pos + dump_len)
-                                );
-                                probe.sides_build_samples.push_back(std::move(sample));
-                            }
-                            ok = true;
-                            pos = data.size();
-                            break;
-                        }
-                    }
-                    if (ok && pos != data.size()) {
-                        ok = false;
-                    }
-                }
-            }
-            if (ok) {
-                ++probe.sides_ok;
-            }
-            else {
-                ++probe.sides_fail;
-            }
-        }
-
-        if (const auto* bl = map_file.find_chunk("BuildLists")) {
-            ++probe.build_lists_total;
-            const std::span<const std::uint8_t> data(bl->data);
-            std::size_t pos = 0;
-            std::uint32_t side_count = 0;
-            if (read_u32_le(data, pos, side_count)) {
-                const std::size_t empty_size = 4u + static_cast<std::size_t>(side_count) * 8u;
-                if (data.size() > empty_size) {
-                    ++probe.build_lists_nonempty;
-                    if (probe.build_list_samples.size() < 2u) {
-                        const std::size_t dump_len = (std::min<std::size_t>)(data.size(), 512u);
-                        RawChunkSample sample;
-                        sample.map_label = std::string(map_label);
-                        sample.chunk_name = "BuildLists";
-                        sample.version = bl->version;
-                        sample.total_size = data.size();
-                        sample.base_offset = 0u;
-                        sample.bytes.assign(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(dump_len));
-                        probe.build_list_samples.push_back(std::move(sample));
-                    }
-                }
-            }
-        }
-
         if (const auto* poly = map_file.find_chunk("PolygonTriggers")) {
-            ++probe.poly_triggers_total;
             const std::span<const std::uint8_t> data(poly->data);
             std::size_t pos = 0;
             std::uint32_t count = 0;
-            if (read_u32_le(data, pos, count) && count > 0u) {
-                ++probe.poly_triggers_nonempty;
-                if (probe.poly_trigger_samples.size() < 2u) {
-                    const std::size_t dump_len = (std::min<std::size_t>)(data.size(), 512u);
-                    RawChunkSample sample;
-                    sample.map_label = std::string(map_label);
-                    sample.chunk_name = "PolygonTriggers";
-                    sample.version = poly->version;
-                    sample.total_size = data.size();
-                    sample.base_offset = 0u;
-                    sample.bytes.assign(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(dump_len));
-                    probe.poly_trigger_samples.push_back(std::move(sample));
+            bool ok = read_u32_le(data, pos, count);
+            for (std::uint32_t i = 0; ok && i < count; ++i) {
+                std::string name;
+                std::string layer;
+                std::uint32_t id = 0;
+                std::uint32_t river_start = 0;
+                if (!read_ascii_u16(data, pos, name) ||
+                    !read_ascii_u16(data, pos, layer) ||
+                    !read_u32_le(data, pos, id) ||
+                    data.size() - pos < 2u) {
+                    ok = false;
+                    break;
                 }
+                pos += 2u; // is_water, is_river
+                if (!read_u32_le(data, pos, river_start)) {
+                    ok = false;
+                    break;
+                }
+                for (int t = 0; t < 6; ++t) {
+                    std::string tex;
+                    if (!read_ascii_u16(data, pos, tex)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok || data.size() - pos < 17u) {
+                    ok = false;
+                    break;
+                }
+                pos += 17u; // u8 + u32 color + 3 floats
+                std::uint32_t pt_count = 0;
+                if (!read_u32_le(data, pos, pt_count)) {
+                    ok = false;
+                    break;
+                }
+                const std::size_t pt_bytes = static_cast<std::size_t>(pt_count) * 12u;
+                if (pt_bytes > data.size() - pos) {
+                    ok = false;
+                    break;
+                }
+                pos += pt_bytes;
+            }
+            if (ok && pos == data.size()) {
+                ++probe.poly_ok;
+            }
+            else {
+                ++probe.poly_fail;
+            }
+        }
+
+        if (const auto* ta = map_file.find_chunk("TriggerAreas")) {
+            const std::span<const std::uint8_t> data(ta->data);
+            std::size_t pos = 0;
+            std::uint32_t count = 0;
+            bool ok = read_u32_le(data, pos, count);
+            for (std::uint32_t i = 0; ok && i < count; ++i) {
+                std::string name;
+                std::string layer;
+                std::uint32_t id = 0;
+                std::uint32_t pt_count = 0;
+                if (!read_ascii_u16(data, pos, name) ||
+                    !read_ascii_u16(data, pos, layer) ||
+                    !read_u32_le(data, pos, id) ||
+                    !read_u32_le(data, pos, pt_count)) {
+                    ok = false;
+                    break;
+                }
+                const std::size_t pt_bytes = static_cast<std::size_t>(pt_count) * 8u + 4u;
+                if (pt_bytes > data.size() - pos) {
+                    ok = false;
+                    break;
+                }
+                pos += pt_bytes;
+            }
+            if (ok && pos == data.size()) {
+                ++probe.trigger_area_ok;
+            }
+            else {
+                ++probe.trigger_area_fail;
             }
         }
     }
@@ -524,6 +509,7 @@ namespace {
         const std::string& chunk_name,
         std::uint16_t version,
         std::span<const std::uint8_t> payload,
+        const std::unordered_map<std::uint32_t, std::string>& toc_map,
         P1ProbeSummary& probe
     ) {
         std::size_t pos = 0;
@@ -534,35 +520,27 @@ namespace {
             !read_u32_le(payload, pos, name_key) ||
             !read_u32_le(payload, pos, param_count)) {
             ++probe.leaf_fail;
-            if (probe.script_errors.size() < 10u) {
-                probe.script_errors.push_back(
-                    std::string(map_label) + ": truncated " + chunk_name + " v" + std::to_string(version)
-                );
-            }
             return;
         }
+
+        const std::uint32_t key_id = name_key >> 8u;
+        const auto key_it = toc_map.find(key_id);
+        const std::string op_name = (key_it != toc_map.end())
+            ? key_it->second
+            : ("<op_id_" + std::to_string(key_id) + ">");
 
         for (std::uint32_t i = 0; i < param_count; ++i) {
             std::uint32_t ptype = 0;
             if (!read_u32_le(payload, pos, ptype)) {
                 ++probe.leaf_fail;
-                if (probe.script_errors.size() < 10u) {
-                    probe.script_errors.push_back(
-                        std::string(map_label) + ": truncated param type in " + chunk_name +
-                        " v" + std::to_string(version) + " param #" + std::to_string(i)
-                    );
-                }
                 return;
             }
-            ++probe.param_type_counts[ptype];
-
-            if (ptype == 18u) { // COORD3D: 3 IEEE-754 floats (x, y, z)
+            if (ptype == 18u) {
                 if (payload.size() - pos < 12u) {
                     ++probe.leaf_fail;
                     return;
                 }
                 pos += 12u;
-                ++probe.coord3d_params;
             }
             else {
                 std::uint32_t raw_int = 0;
@@ -572,12 +550,17 @@ namespace {
                     !read_u32_le(payload, pos, raw_real) ||
                     !read_ascii_u16(payload, pos, str_val)) {
                     ++probe.leaf_fail;
-                    if (probe.script_errors.size() < 10u) {
-                        probe.script_errors.push_back(
-                            std::string(map_label) + ": failed param #" + std::to_string(i) +
-                            " (ptype=" + std::to_string(ptype) + ") in " + chunk_name +
-                            " v" + std::to_string(version) + " (size=" + std::to_string(payload.size()) + ")"
-                        );
+                    if (probe.script_fail_samples.size() < 4u) {
+                        RawChunkSample sample;
+                        sample.map_label = std::string(map_label);
+                        sample.chunk_name = chunk_name + " (" + op_name + ", params=" +
+                            std::to_string(param_count) + ", fail@" + std::to_string(i) +
+                            " ptype=" + std::to_string(ptype) + ")";
+                        sample.version = version;
+                        sample.total_size = payload.size();
+                        sample.base_offset = 0u;
+                        sample.bytes.assign(payload.begin(), payload.end());
+                        probe.script_fail_samples.push_back(std::move(sample));
                     }
                     return;
                 }
@@ -587,6 +570,21 @@ namespace {
         const std::size_t tail = payload.size() - pos;
         ++probe.leaf_ok;
         ++probe.leaf_tail_sizes[{ chunk_name, version, tail }];
+
+        const std::size_t expected_tail =
+            (chunk_name == "Condition") ? (version >= 6u ? 8u : 0u) :
+            (version >= 3u ? 4u : 0u);
+        if (tail != expected_tail && probe.script_anomaly_samples.size() < 6u) {
+            RawChunkSample sample;
+            sample.map_label = std::string(map_label);
+            sample.chunk_name = chunk_name + " (" + op_name + ", params=" +
+                std::to_string(param_count) + ", tail=" + std::to_string(tail) + " B)";
+            sample.version = version;
+            sample.total_size = payload.size();
+            sample.base_offset = 0u;
+            sample.bytes.assign(payload.begin(), payload.end());
+            probe.script_anomaly_samples.push_back(std::move(sample));
+        }
     }
 
     void probe_script_node(
@@ -617,7 +615,7 @@ namespace {
                     ++probe.groups_fail;
                     continue;
                 }
-                pos += 2u; // active, is_subroutine
+                pos += 2u;
 
                 bool ok = true;
                 while (pos < item.payload.size()) {
@@ -637,12 +635,6 @@ namespace {
                 }
                 else {
                     ++probe.groups_fail;
-                    if (probe.script_errors.size() < 10u) {
-                        probe.script_errors.push_back(
-                            std::string(map_label) + ": failed ScriptGroup v" +
-                            std::to_string(item.version) + " '" + group_name + "'"
-                        );
-                    }
                 }
             }
             else if (item.name == "Script") {
@@ -659,7 +651,7 @@ namespace {
                     ++probe.scripts_fail;
                     continue;
                 }
-                pos += 6u; // is_active, is_one_shot, easy, normal, hard, is_subroutine
+                pos += 6u;
 
                 if (item.version >= 2u) {
                     std::uint32_t delay = 0;
@@ -673,29 +665,13 @@ namespace {
                         ++probe.scripts_fail;
                         continue;
                     }
-                    std::uint32_t u_v4 = 0;
-                    (void)read_u32_le(item.payload, pos, u_v4);
-                    const std::uint8_t b1 = item.payload[pos++];
-                    const std::uint8_t b2 = item.payload[pos++];
-                    const std::uint8_t b3 = item.payload[pos++];
+                    pos += 7u;
                     std::string s4;
                     std::string s5;
                     if (!read_ascii_u16(item.payload, pos, s4) ||
                         !read_ascii_u16(item.payload, pos, s5)) {
                         ++probe.scripts_fail;
                         continue;
-                    }
-                    if (u_v4 != 0u || b1 != 0u || b2 != 0u || b3 != 1u || !s4.empty() || s5 != "ALL") {
-                        ++probe.v4_nondefault_headers;
-                        if (probe.v4_header_samples.size() < 5u) {
-                            std::ostringstream oss;
-                            oss << map_label << " '" << s_name << "': u32=" << u_v4
-                                << " flags=[" << static_cast<unsigned int>(b1) << ','
-                                << static_cast<unsigned int>(b2) << ','
-                                << static_cast<unsigned int>(b3) << "] s4=\"" << s4
-                                << "\" s5=\"" << s5 << "\"";
-                            probe.v4_header_samples.push_back(oss.str());
-                        }
                     }
                 }
 
@@ -722,14 +698,14 @@ namespace {
                                 ok = false;
                                 break;
                             }
-                            probe_script_leaf(map_label, cond_name, cond_ver, cond_payload, probe);
+                            probe_script_leaf(map_label, cond_name, cond_ver, cond_payload, toc_map, probe);
                         }
                         if (!ok) {
                             break;
                         }
                     }
                     else if (child_name == "ScriptAction" || child_name == "ScriptActionFalse") {
-                        probe_script_leaf(map_label, child_name, child_ver, child_payload, probe);
+                        probe_script_leaf(map_label, child_name, child_ver, child_payload, toc_map, probe);
                     }
                     else {
                         ok = false;
@@ -742,12 +718,6 @@ namespace {
                 }
                 else {
                     ++probe.scripts_fail;
-                    if (probe.script_errors.size() < 10u) {
-                        probe.script_errors.push_back(
-                            std::string(map_label) + ": failed Script v" +
-                            std::to_string(item.version) + " '" + s_name + "'"
-                        );
-                    }
                 }
             }
         }
@@ -759,7 +729,7 @@ namespace {
         P1ProbeSummary& probe
     ) {
         probe_blend_tile_data(map_label, map_file, probe);
-        probe_sides_build_polygons(map_label, map_file, probe);
+        probe_polygons_and_triggers(map_file, probe);
 
         if (const auto* psl = map_file.find_chunk("PlayerScriptsList")) {
             for (const auto& sl : psl->children) {
@@ -771,96 +741,59 @@ namespace {
     }
 
     void print_p1_probe_report(const P1ProbeSummary& probe) {
-        std::cout << "\n================ P1 BINARY LAYOUT PROBE ================\n";
-        std::cout << "BlendTileData: matched=" << probe.blend_found
-            << " missing=" << probe.blend_missing << '\n';
-        for (const auto& s : probe.blend_samples) {
-            const std::size_t grid_bytes = s.tex_header_offset - 4u;
-            const std::size_t base_8 = static_cast<std::size_t>(s.cell_count) * 8u;
-            const std::size_t extra = (grid_bytes >= base_8) ? (grid_bytes - base_8) : 0u;
-            const std::size_t row_bits = (static_cast<std::size_t>(s.width) + 7u) / 8u;
-            const std::size_t tail = s.total_size - s.after_tex_offset;
-            std::cout << "  [Blend v" << s.version << "] " << s.width << "x" << s.height
-                << " (" << s.map_label << ")\n"
-                << "    tex_hdr_off=" << s.tex_header_offset
-                << " grid_bytes=" << grid_bytes
-                << " extra_over_8N=" << extra
-                << " extra/H=" << (s.height > 0 ? static_cast<double>(extra) / static_cast<double>(s.height) : 0.0)
-                << " row_bits=" << row_bits
-                << " | bmp=" << s.num_bitmap_tiles
-                << " blend=" << s.num_blended_tiles
-                << " cliff=" << s.num_cliff_info
-                << " classes=" << s.texture_class_count
-                << " tail_after_tex=" << tail << " B\n";
-            std::cout << "    textures:";
-            for (const auto& t : s.sample_textures) {
-                std::cout << " \"" << t << "\"";
+        std::cout << "\n================ P1 FINAL VERIFICATION PROBE ================\n";
+        std::cout << "BlendTileData deterministic formula: ok=" << probe.blend_exact_ok
+            << " fail=" << probe.blend_exact_fail << '\n';
+        for (const auto& gs : probe.blend_grid_samples) {
+            std::cout << "  [Planes v" << gs.version << "] " << gs.width << "x" << gs.height
+                << " (" << gs.map_label << ")\n    extra_byte_planes_nz=[";
+            for (std::size_t i = 0; i < gs.extra_byte_nonzero.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ", ";
+                }
+                std::cout << gs.extra_byte_nonzero[i];
             }
-            std::cout << "\n    after_tex_head:\n";
-            print_hex_slice(s.after_tex_head, s.after_tex_offset);
-        }
-        for (const auto& f : probe.blend_failures) {
-            std::cout << "  [Blend MISSING] " << f << '\n';
-        }
-
-        std::cout << "\nSidesList v6: ok=" << probe.sides_ok
-            << " fail=" << probe.sides_fail
-            << " sides_with_build_items=" << probe.sides_with_build_items
-            << " lead_bytes=[";
-        bool first_b = true;
-        for (const std::uint8_t b : probe.sides_lead_bytes) {
-            if (!first_b) {
-                std::cout << ',';
+            std::cout << "]\n    bitfields_nz=[";
+            for (std::size_t i = 0; i < gs.bitfield_nonzero.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ", ";
+                }
+                std::cout << gs.bitfield_nonzero[i];
             }
-            std::cout << static_cast<unsigned int>(b);
-            first_b = false;
+            std::cout << "]\n";
         }
-        std::cout << "]\n";
-        for (const auto& s : probe.sides_build_samples) {
-            std::cout << "  [SAMPLE] " << s.map_label << " " << s.chunk_name
+        for (const auto& note : probe.blend_anomalies) {
+            std::cout << "  [Blend Note] " << note << '\n';
+        }
+        for (const auto& s : probe.blend_fail_samples) {
+            std::cout << "  [Blend FAIL HEX] " << s.map_label << " " << s.chunk_name
                 << " v" << s.version << " (total=" << s.total_size << " B)\n";
             print_hex_slice(s.bytes, s.base_offset);
         }
 
-        std::cout << "\nBuildLists v1: total=" << probe.build_lists_total
-            << " nonempty=" << probe.build_lists_nonempty << '\n';
-        for (const auto& s : probe.build_list_samples) {
-            std::cout << "  [SAMPLE] " << s.map_label << " " << s.chunk_name
-                << " v" << s.version << " (total=" << s.total_size << " B)\n";
-            print_hex_slice(s.bytes, s.base_offset);
-        }
+        std::cout << "\nPolygonTriggers v5: ok=" << probe.poly_ok << " fail=" << probe.poly_fail << '\n';
+        std::cout << "TriggerAreas v1:    ok=" << probe.trigger_area_ok
+            << " fail=" << probe.trigger_area_fail << '\n';
 
-        std::cout << "\nPolygonTriggers v5: total=" << probe.poly_triggers_total
-            << " nonempty=" << probe.poly_triggers_nonempty << '\n';
-        for (const auto& s : probe.poly_trigger_samples) {
-            std::cout << "  [SAMPLE] " << s.map_label << " " << s.chunk_name
-                << " v" << s.version << " (total=" << s.total_size << " B)\n";
-            print_hex_slice(s.bytes, s.base_offset);
-        }
-
-        std::cout << "\nScripts AST Probe:\n"
+        std::cout << "\nScripts AST:\n"
             << "  ScriptGroup: ok=" << probe.groups_ok << " fail=" << probe.groups_fail << '\n'
-            << "  Script:      ok=" << probe.scripts_ok << " fail=" << probe.scripts_fail
-            << " (v4 non-default headers=" << probe.v4_nondefault_headers << ")\n"
-            << "  Leaves:      ok=" << probe.leaf_ok << " fail=" << probe.leaf_fail
-            << " (COORD3D params=" << probe.coord3d_params << ")\n";
+            << "  Script:      ok=" << probe.scripts_ok << " fail=" << probe.scripts_fail << '\n'
+            << "  Leaves:      ok=" << probe.leaf_ok << " fail=" << probe.leaf_fail << '\n';
         for (const auto& [key, count] : probe.leaf_tail_sizes) {
             std::cout << "    " << std::get<0>(key) << " v" << std::get<1>(key)
                 << " tail=" << std::get<2>(key) << " B : count=" << count << '\n';
         }
-        if (!probe.v4_header_samples.empty()) {
-            std::cout << "  v4 Non-Default Header Samples:\n";
-            for (const auto& sample : probe.v4_header_samples) {
-                std::cout << "    " << sample << '\n';
-            }
+        for (const auto& s : probe.script_anomaly_samples) {
+            std::cout << "\n  [SCRIPT TAIL SAMPLE] " << s.map_label << " | " << s.chunk_name
+                << " v" << s.version << " (" << s.total_size << " B)\n";
+            print_hex_slice(s.bytes, s.base_offset);
         }
-        if (!probe.script_errors.empty()) {
-            std::cout << "  Script Probe Errors:\n";
-            for (const auto& err : probe.script_errors) {
-                std::cout << "    " << err << '\n';
-            }
+        for (const auto& s : probe.script_fail_samples) {
+            std::cout << "\n  [SCRIPT FAIL SAMPLE] " << s.map_label << " | " << s.chunk_name
+                << " v" << s.version << " (" << s.total_size << " B)\n";
+            print_hex_slice(s.bytes, s.base_offset);
         }
-        std::cout << "========================================================\n";
+        std::cout << "=============================================================\n";
     }
 
     void collect_chunk_stats(
