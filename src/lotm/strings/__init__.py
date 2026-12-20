@@ -28,10 +28,19 @@ from lotm._core.strings import (
     CommentNode as CommentNode,
 )
 from lotm._core.strings import (
+    EncodeResult as EncodeResult,
+)
+from lotm._core.strings import (
+    EncodingError as EncodingError,
+)
+from lotm._core.strings import (
     StatementNode as StatementNode,
 )
 from lotm._core.strings import (
     StrAmbiguousMatchError as StrAmbiguousMatchError,
+)
+from lotm._core.strings import (
+    StrDiagnostic as StrDiagnostic,
 )
 from lotm._core.strings import (
     StrDocument as StrDocument,
@@ -97,9 +106,12 @@ __all__ = [
     "SAGE_MAX_IDENTIFIER_LEN",
     "SUPPORTED_EXTENSIONS",
     "CommentNode",
+    "EncodeResult",
+    "EncodingError",
     "StatementNode",
     "StrAmbiguousMatchError",
     "StrChildNode",
+    "StrDiagnostic",
     "StrDocEntry",
     "StrDocument",
     "StrEntry",

@@ -11,6 +11,7 @@
 
 #include <strings/str_ast.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -29,13 +30,15 @@ namespace lotm::strings {
         [[nodiscard]] static StrDocument parse_file(
             std::string_view file_path,
             bool strict = false,
-            std::optional<std::string_view> file_content = std::nullopt
+            std::optional<std::string_view> file_content = std::nullopt,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         [[nodiscard]] static StrDocument parse_buffer(
             std::string_view file_path,
             std::span<const uint8_t> buffer,
-            bool strict = false
+            bool strict = false,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
     };
 

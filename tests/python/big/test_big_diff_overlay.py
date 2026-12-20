@@ -146,7 +146,13 @@ def test_create_patch_and_create_patch_to_memory(tmp_path: Path) -> None:
         progress_callback=record_progress(patch_cb_names),
     )
     assert patch_path.is_file()
-    assert patch_cb_names == ["data\\new_unit.ini", "data\\weapon.ini"]
+    assert patch_cb_names == [
+        "data\\armor.ini",
+        "data\\new_unit.ini",
+        "data\\weapon.ini",
+        "data\\new_unit.ini",
+        "data\\weapon.ini",
+    ]
 
     mem_cb_names: list[str] = []
     mem_patch = big.create_patch_to_memory(
@@ -202,7 +208,13 @@ def test_create_patch_and_create_patch_to_memory(tmp_path: Path) -> None:
             progress_callback=record_progress(cb_disk),
         )
 
-    assert cb_mem == ["data\\new_unit.ini", "data\\weapon.ini"]
+    assert cb_mem == [
+        "data\\armor.ini",
+        "data\\new_unit.ini",
+        "data\\weapon.ini",
+        "data\\new_unit.ini",
+        "data\\weapon.ini",
+    ]
     assert cb_disk == cb_mem
 
     # Error handling for overwriting input archives, missing parent dir, and missing input archives

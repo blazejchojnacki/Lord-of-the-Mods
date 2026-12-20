@@ -255,6 +255,8 @@ namespace lotm::python {
         nb::exception<lotm::ini::IniAmbiguousMatchError>(sub, "IniAmbiguousMatchError", exc_ini);
 
         sub.attr("LuaScriptWarning") = nb::borrow<nb::object>(get_or_create_lua_script_warning());
+        sub.attr("EncodeResult") = m.attr("EncodeResult");
+        sub.attr("EncodingError") = m.attr("EncodingError");
 
         nb::enum_<lotm::ini::Arity>(sub, "Arity", "Expected argument count constraint for a block header delimiter rule")
             .value("Zero", lotm::ini::Arity::Zero, "Expects 0 header arguments")
@@ -268,6 +270,22 @@ namespace lotm::python {
         sub.attr("SAGE_MAX_BLOCK_NAME_LEN") = lotm::ini::SAGE_MAX_BLOCK_NAME_LEN;
         sub.attr("SAGE_MAX_IDENTIFIER_LEN") = lotm::ini::SAGE_MAX_IDENTIFIER_LEN;
         sub.attr("DEFAULT_END") = std::string{ lotm::ini::DEFAULT_END };
+
+        nb::class_<lotm::ini::ChildDelimiterSpec>(
+            sub, "ChildDelimiterSpec", "Structured metadata for a permitted child delimiter rule under a DelimiterGroup"
+        )
+            .def_ro("raw_token", &lotm::ini::ChildDelimiterSpec::raw_token, "Raw schema rule string (e.g. 'Draw =', '= OVERRIDE')")
+            .def_ro("delimiter", &lotm::ini::ChildDelimiterSpec::delimiter, "Normalized delimiter keyword without leading/trailing '=' or arity hints")
+            .def_ro("expects_equals", &lotm::ini::ChildDelimiterSpec::expects_equals, "True if the rule canonically expects '=' in the block header")
+            .def_ro("is_structured_value", &lotm::ini::ChildDelimiterSpec::is_structured_value, "True for '= <Keyword>' structured-value blocks")
+            .def_ro("arity", &lotm::ini::ChildDelimiterSpec::arity, "Expected header argument count constraint")
+            .def_ro("is_optional_wrapper", &lotm::ini::ChildDelimiterSpec::is_optional_wrapper, "True if this delimiter belongs to an optional wrapper schema level")
+            .def("__eq__", [](const lotm::ini::ChildDelimiterSpec& self, const lotm::ini::ChildDelimiterSpec& other) {
+                return self == other;
+            })
+            .def("__repr__", [](const lotm::ini::ChildDelimiterSpec& self) {
+                return "<ChildDelimiterSpec raw_token='" + self.raw_token + "' delimiter='" + self.delimiter + "'>";
+            });
 
         nb::class_<lotm::ini::DelimiterGroup>(
             sub, "DelimiterGroup", "Immutable handle to a pre-compiled schema group of delimiter levels"
@@ -334,6 +352,22 @@ namespace lotm::python {
                 nb::kw_only(),
                 nb::arg("level") = nb::none(),
                 "Returns raw schema delimiter strings permitted directly inside parent_delimiter (or at level / L0)")
+            .def("allowed_child_specs", [](const lotm::ini::DelimiterGroup& self,
+                std::optional<std::string_view> parent_delimiter,
+                std::optional<Py_ssize_t> level) {
+                    std::optional<std::size_t> level_idx;
+                    if (level.has_value()) {
+                        if (*level < 0) {
+                            return std::vector<lotm::ini::ChildDelimiterSpec>{};
+                        }
+                        level_idx = static_cast<std::size_t>(*level);
+                    }
+                    return self.allowed_child_specs(parent_delimiter, level_idx);
+                },
+                nb::arg("parent_delimiter") = nb::none(),
+                nb::kw_only(),
+                nb::arg("level") = nb::none(),
+                "Returns structured ChildDelimiterSpec metadata for child blocks permitted directly inside parent_delimiter (or at level / L0)")
             .def("to_list", &lotm::ini::DelimiterGroup::to_strings,
                 "Materializes all compiled levels as a nested list of raw delimiter strings")
             .def("__len__", &lotm::ini::DelimiterGroup::size)
@@ -399,7 +433,8 @@ namespace lotm::python {
                 bool normalize_comments,
                 bool coalesce_blank_lines,
                 bool format_scripts,
-                std::optional<lotm::lua::LuaFormatOptions> lua_options) {
+                std::optional<lotm::lua::LuaFormatOptions> lua_options,
+                bool preserve_trailing_newline) {
                     new (t) lotm::ini::IniFormatOptions{
                         std::move(indent),
                         enforce_equals,
@@ -409,7 +444,8 @@ namespace lotm::python {
                         normalize_comments,
                         coalesce_blank_lines,
                         format_scripts,
-                        std::move(lua_options)
+                        std::move(lua_options),
+                        preserve_trailing_newline
                     };
                 },
                 nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
@@ -420,7 +456,8 @@ namespace lotm::python {
                 nb::arg("normalize_comments") = false,
                 nb::arg("coalesce_blank_lines") = false,
                 nb::arg("format_scripts") = false,
-                nb::arg("lua_options") = nb::none())
+                nb::arg("lua_options") = nb::none(),
+                nb::arg("preserve_trailing_newline") = false)
             .def_static("canonical", &lotm::ini::IniFormatOptions::canonical,
                 nb::kw_only(),
                 nb::arg("indent") = std::string{ lotm::ini::LEVEL_INDENT },
@@ -442,6 +479,8 @@ namespace lotm::python {
                 "Format embedded BeginScript Lua bodies using lotm.lua")
             .def_rw("lua_options", &lotm::ini::IniFormatOptions::lua_options,
                 "Optional LuaFormatOptions override for embedded BeginScript formatting (None inherits INI indent, comment, and blank-line settings)")
+            .def_rw("preserve_trailing_newline", &lotm::ini::IniFormatOptions::preserve_trailing_newline,
+                "Preserve original EOF trailing-newline state instead of emitting an extra blank line at EOF")
             .def("__eq__", [](const lotm::ini::IniFormatOptions& self, const lotm::ini::IniFormatOptions& other) {
             return self == other;
                 })
@@ -453,7 +492,8 @@ namespace lotm::python {
                 " normalize_statement_equals=" + std::string{ b(self.normalize_statement_equals) } +
                 " normalize_comments=" + std::string{ b(self.normalize_comments) } +
                 " coalesce_blank_lines=" + std::string{ b(self.coalesce_blank_lines) } +
-                " format_scripts=" + std::string{ b(self.format_scripts) } + ">";
+                " format_scripts=" + std::string{ b(self.format_scripts) } +
+                " preserve_trailing_newline=" + std::string{ b(self.preserve_trailing_newline) } + ">";
                 });
 
         nb::class_<lotm::ini::IniDiagnostic>(sub, "IniDiagnostic",
@@ -481,6 +521,7 @@ namespace lotm::python {
             .def_rw("text", &lotm::ini::CommentNode::text, "Raw comment text")
             .def_ro("source_line", &lotm::ini::CommentNode::source_line, "1-based opening source line (0 for synthetic nodes)")
             .def_ro("source_end_line", &lotm::ini::CommentNode::source_end_line, "1-based closing source line (0 for synthetic nodes)")
+            .def("clone", &lotm::ini::CommentNode::clone, "Returns a copy of this CommentNode")
             .def("__eq__", [](const lotm::ini::CommentNode& self, const lotm::ini::CommentNode& other) {
             return self == other;
                 })
@@ -501,6 +542,13 @@ namespace lotm::python {
             .def_prop_ro("has_equals", &lotm::ini::StatementNode::has_equals,
                 "True if the statement uses an '=' separator between key and value")
             .def_ro("source_line", &lotm::ini::StatementNode::source_line, "1-based source line (0 for synthetic nodes)")
+            .def("clone", &lotm::ini::StatementNode::clone, "Returns a copy of this StatementNode")
+            .def("set_key_value", &lotm::ini::StatementNode::set_key_value,
+                nb::arg("key"),
+                nb::arg("value"),
+                nb::kw_only(),
+                nb::arg("has_equals") = nb::none(),
+                "Mutates key and value in-place while preserving separator style when has_equals is None")
             .def("__eq__", [](const lotm::ini::StatementNode& self, const lotm::ini::StatementNode& other) {
             return self == other;
                 })
@@ -517,6 +565,7 @@ namespace lotm::python {
             .def_prop_ro("clean_path", &lotm::ini::IncludeNode::clean_path,
                 "Normalized path with surrounding quotes stripped and forward slashes")
             .def_ro("source_line", &lotm::ini::IncludeNode::source_line, "1-based source line (0 for synthetic nodes)")
+            .def("clone", &lotm::ini::IncludeNode::clone, "Returns a copy of this IncludeNode")
             .def("__eq__", [](const lotm::ini::IncludeNode& self, const lotm::ini::IncludeNode& other) {
             return self == other;
                 })
@@ -531,6 +580,7 @@ namespace lotm::python {
             .def_rw("text", &lotm::ini::DefineNode::text, "Macro definition text")
             .def_rw("comment", &lotm::ini::DefineNode::comment, "Optional inline comment")
             .def_ro("source_line", &lotm::ini::DefineNode::source_line, "1-based source line (0 for synthetic nodes)")
+            .def("clone", &lotm::ini::DefineNode::clone, "Returns a copy of this DefineNode")
             .def("__eq__", [](const lotm::ini::DefineNode& self, const lotm::ini::DefineNode& other) {
             return self == other;
                 })
@@ -585,6 +635,17 @@ namespace lotm::python {
             .def_rw("content", &lotm::ini::ScriptNode::content, "Raw script body lines")
             .def_ro("source_line", &lotm::ini::ScriptNode::source_line, "1-based opening source line (0 for synthetic nodes)")
             .def_ro("source_end_line", &lotm::ini::ScriptNode::source_end_line, "1-based closing source line (0 for synthetic or unclosed nodes)")
+            .def("clone", &lotm::ini::ScriptNode::clone, "Returns a copy of this ScriptNode")
+            .def("update", &lotm::ini::ScriptNode::update,
+                nb::kw_only(),
+                nb::arg("name") = nb::none(),
+                nb::arg("identifier") = nb::none(),
+                nb::arg("comment") = nb::none(),
+                nb::arg("header_comment") = nb::none(),
+                nb::arg("end_token") = nb::none(),
+                nb::arg("end_comment") = nb::none(),
+                nb::arg("content") = nb::none(),
+                "Atomically validates SAGE bounds and updates one or more ScriptNode fields in-place")
             .def("print", [](const lotm::ini::ScriptNode& self,
                 int level,
                 std::string_view file_type,
@@ -697,6 +758,19 @@ namespace lotm::python {
         cls_construct_level
             .def("clone", &lotm::ini::ConstructLevel::clone,
                 "Returns a deep copy of this ConstructLevel and all nested children")
+            .def("update", &lotm::ini::ConstructLevel::update,
+                nb::kw_only(),
+                nb::arg("delimiter") = nb::none(),
+                nb::arg("args") = nb::none(),
+                nb::arg("property") = nb::none(),
+                nb::arg("has_equals") = nb::none(),
+                nb::arg("comment") = nb::none(),
+                nb::arg("header_comment") = nb::none(),
+                nb::arg("end_token") = nb::none(),
+                nb::arg("end_comment") = nb::none(),
+                nb::arg("expects_equals") = nb::none(),
+                nb::arg("expected_arity") = nb::none(),
+                "Atomically validates SAGE bounds and updates one or more ConstructLevel fields in-place")
             .def("print", [](const lotm::ini::ConstructLevel& self,
                 int level,
                 std::string_view file_type,
@@ -741,14 +815,18 @@ namespace lotm::python {
             .def("__init__", [](lotm::ini::ConstructFile* t,
                 const std::filesystem::path& name,
                 bool strict,
-                std::optional<std::string> file_content) {
+                std::optional<std::string> file_content,
+                std::optional<Py_ssize_t> max_bytes) {
                     std::string name_str = to_utf8(name);
+                    const auto limit = parse_py_max_bytes(max_bytes, lotm::ini::MAX_INI_FILE_SIZE);
                     nb::gil_scoped_release release;
-                    new (t) lotm::ini::ConstructFile(std::move(name_str), strict, std::move(file_content));
+                    new (t) lotm::ini::ConstructFile(std::move(name_str), strict, std::move(file_content), limit);
                 },
                 nb::arg("name") = "",
                 nb::arg("strict") = false,
                 nb::arg("file_content") = nb::none(),
+                nb::kw_only(),
+                nb::arg("max_bytes") = nb::none(),
                 "Initializes and parses a SAGE .ini or .inc configuration document")
             .def("__init__", [](lotm::ini::ConstructFile* t,
                 const std::filesystem::path& name,
@@ -756,8 +834,10 @@ namespace lotm::python {
                 int start_level,
                 bool strict,
                 std::optional<std::string> file_content,
-                std::optional<std::size_t> active_group) {
+                std::optional<std::size_t> active_group,
+                std::optional<Py_ssize_t> max_bytes) {
                     std::string name_str = to_utf8(name);
+                    const auto limit = parse_py_max_bytes(max_bytes, lotm::ini::MAX_INI_FILE_SIZE);
                     nb::gil_scoped_release release;
                     lotm::ini::ConstructFile tmp;
                     tmp.name = std::move(name_str);
@@ -768,7 +848,7 @@ namespace lotm::python {
                     tmp.file_content = std::move(file_content);
                     if (!tmp.name.empty() &&
                         (tmp.file_content.has_value() || std::filesystem::is_regular_file(utf8_to_path(tmp.name)))) {
-                        tmp.construct_with_metadata();
+                        tmp.construct_with_metadata(limit);
                     }
                     new (t) lotm::ini::ConstructFile(std::move(tmp));
                 },
@@ -778,22 +858,39 @@ namespace lotm::python {
                 nb::arg("strict") = false,
                 nb::arg("file_content") = nb::none(),
                 nb::arg("active_group") = nb::none(),
+                nb::kw_only(),
+                nb::arg("max_bytes") = nb::none(),
                 "Initializes a ConstructFile with explicit metadata attributes")
             .def("__init__", [](lotm::ini::ConstructFile* t,
                 const std::filesystem::path& name,
                 bool strict,
-                nb::object file_buffer) {
+                nb::object file_buffer,
+                std::optional<Py_ssize_t> max_bytes) {
                     std::string name_str = to_utf8(name);
+                    const auto limit = parse_py_max_bytes(max_bytes, lotm::ini::MAX_INI_FILE_SIZE);
                     ScopedPyBuffer py_buf(file_buffer);
                     nb::gil_scoped_release release;
-                    new (t) lotm::ini::ConstructFile(std::move(name_str), strict, py_buf.as_span());
+                    new (t) lotm::ini::ConstructFile(std::move(name_str), strict, py_buf.as_span(), limit);
                 },
-                nb::arg("name"), nb::arg("strict"), nb::arg("file_buffer"),
+                nb::arg("name"),
+                nb::arg("strict"),
+                nb::arg("file_buffer"),
+                nb::kw_only(),
+                nb::arg("max_bytes") = nb::none(),
                 "Initializes and parses a configuration document from a Python memoryview or bytes buffer")
             .def_rw("name", &lotm::ini::ConstructFile::name, "File path or document name")
             .def_prop_ro("source_encoding",
                 [](const lotm::ini::ConstructFile& self) { return self.source_encoding; },
                 "Detected character encoding of the parsed source ('utf-8', 'utf-8-sig', 'cp1252', 'utf-16-le', 'utf-16-be')")
+            .def_prop_ro("source_line_ending",
+                [](const lotm::ini::ConstructFile& self) {
+                    return std::string{ lotm::core::line_ending_str(self.source_line_ending) };
+                },
+                "Dominant source line ending detected during parsing ('\\r\\n' or '\\n')")
+            .def_ro("has_bom", &lotm::ini::ConstructFile::has_bom,
+                "True when the parsed source began with a UTF-8 or UTF-16 Byte Order Mark")
+            .def_ro("has_trailing_newline", &lotm::ini::ConstructFile::has_trailing_newline,
+                "True when the parsed source ended with a trailing newline")
             .def_rw("delimiters", &lotm::ini::ConstructFile::delimiters, "Active and observed schema delimiter groups")
             .def_rw("active_group", &lotm::ini::ConstructFile::active_group,
                 "Index of the currently active DelimiterGroup in delimiters, or None")
@@ -831,6 +928,42 @@ namespace lotm::python {
         bind_ast_query_methods(cls_construct_file);
 
         cls_construct_file
+            .def("validate_move", [](const lotm::ini::ConstructFile& self,
+                nb::handle source_node,
+                nb::handle target_parent,
+                std::optional<Py_ssize_t> target_index) -> std::optional<std::string> {
+                    const void* source_ptr = extract_ast_node_ptr(source_node);
+
+                    const lotm::ini::ConstructLevel* target_lvl = nullptr;
+                    if (target_parent.is_none()) {
+                        target_lvl = nullptr;
+                    }
+                    else if (nb::isinstance<lotm::ini::ConstructFile>(target_parent)) {
+                        const auto& target_file = nb::cast<const lotm::ini::ConstructFile&>(target_parent);
+                        if (&target_file != &self) {
+                            return std::string{ "Target parent does not belong to this ConstructFile." };
+                        }
+                        target_lvl = nullptr;
+                    }
+                    else if (nb::isinstance<lotm::ini::ConstructLevel>(target_parent)) {
+                        target_lvl = &nb::cast<const lotm::ini::ConstructLevel&>(target_parent);
+                    }
+                    else {
+                        throw nb::type_error("validate_move() target_parent must be a ConstructFile, ConstructLevel, or None.");
+                    }
+
+                    std::optional<std::size_t> idx_opt = std::nullopt;
+                    if (target_index.has_value() && *target_index >= 0) {
+                        idx_opt = static_cast<std::size_t>(*target_index);
+                    }
+
+                    nb::gil_scoped_release release;
+                    return self.validate_move(source_ptr, target_lvl, idx_opt);
+                },
+                nb::arg("source_node"),
+                nb::arg("target_parent").none(),
+                nb::arg("target_index") = nb::none(),
+                "Validates whether moving source_node under target_parent is legal, returning None if valid or an error reason string")
             .def("validate", [](const lotm::ini::ConstructFile& self,
                 bool validate_scripts,
                 nb::handle lua_dialect) {
@@ -861,6 +994,36 @@ namespace lotm::python {
                 },
                 nb::arg("options") = nb::none(),
                 "Iteratively serializes the document back into formatted configuration text")
+            .def("to_bytes", [](const lotm::ini::ConstructFile& self,
+                const std::optional<lotm::ini::IniFormatOptions>& options,
+                std::optional<std::string_view> encoding,
+                std::optional<std::string_view> line_ending,
+                bool strict_encoding,
+                bool preserve_trailing_newline) {
+                    const auto parsed_le = parse_py_line_ending(line_ending);
+                    std::vector<std::string> script_warnings;
+                    lotm::core::EncodeResult result;
+                    {
+                        nb::gil_scoped_release release;
+                        result = self.to_bytes(
+                            options,
+                            encoding,
+                            parsed_le,
+                            strict_encoding,
+                            preserve_trailing_newline,
+                            &script_warnings
+                        );
+                    }
+                    emit_lua_warnings(script_warnings, 1);
+                    return result;
+                },
+                nb::arg("options") = nb::none(),
+                nb::kw_only(),
+                nb::arg("encoding") = nb::none(),
+                nb::arg("line_ending") = nb::none(),
+                nb::arg("strict_encoding") = true,
+                nb::arg("preserve_trailing_newline") = true,
+                "Serializes and encodes the configuration file into raw bytes preserving source encoding, BOM, and line endings")
             .def("__eq__", [](const lotm::ini::ConstructFile& self, const lotm::ini::ConstructFile& other) {
             return self == other;
                 })

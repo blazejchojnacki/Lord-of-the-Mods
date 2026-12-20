@@ -333,7 +333,7 @@ def test_analyze_workspace_script_cross_references_and_tracer_lua_usage(
     report = workspace.analyze_workspace(idx)
 
     # Upgrade referenced only from standalone .lua must NOT be flagged as an orphan construct
-    orphan_names = {(d.block_class, d.name) for d in report.orphan_constructs}
+    orphan_names = {(d.delimiter, d.args[0]) for d in report.orphan_constructs}
     assert ("Upgrade", "Upgrade_LuaOnly") not in orphan_names
     assert ("Upgrade", "Upgrade_Defined2") not in orphan_names
     assert ("Upgrade", "Upgrade_TrueOrphan") in orphan_names
@@ -453,7 +453,7 @@ def test_analyze_workspace_script_cross_references_and_tracer_lua_usage(
     assert no_scripts_report.missing_script_references == ()
     assert no_scripts_report.script_diagnostics == ()
     no_script_orphans = {
-        (d.block_class, d.name) for d in no_scripts_report.orphan_constructs
+        (d.delimiter, d.args[0]) for d in no_scripts_report.orphan_constructs
     }
     assert ("Upgrade", "Upgrade_LuaOnly") in no_script_orphans
 

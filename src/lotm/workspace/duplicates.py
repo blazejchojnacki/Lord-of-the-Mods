@@ -132,7 +132,7 @@ def _collect_duplicate_constructs(
         entry = index.get_entry(entry_key)
         assert entry is not None
 
-        for item in doc.items:
+        for item_idx, item in enumerate(doc.items):
             if not isinstance(item, ConstructLevel):
                 continue
             name = item.args[0].strip() if item.args else ""
@@ -143,14 +143,16 @@ def _collect_duplicate_constructs(
             group_key = (namespace.lower(), name.lower())
             if group_key not in canonical_labels:
                 canonical_labels[group_key] = (namespace, name)
-            block_ident = " ".join(item.args[1:]).strip() if len(item.args) > 1 else ""
             defn = ConstructDefinition(
-                block_class=norm_cls,
-                name=name,
-                identifier=block_ident,
+                property=item.property,
+                delimiter=norm_cls,
+                args=tuple(item.args),
                 source_entry=entry,
                 block_path=(),
                 is_top_level=True,
+                source_line=item.source_line,
+                source_end_line=item.source_end_line,
+                node_path=(item_idx,),
             )
             grouped[group_key].append((defn, item))
 

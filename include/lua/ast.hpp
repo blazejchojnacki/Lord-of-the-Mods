@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <core/encoding.hpp>
 #include <lua/dialect.hpp>
 #include <lua/exceptions.hpp>
 #include <lua/lexer.hpp>
@@ -92,6 +93,9 @@ namespace lotm::lua {
         std::string name{};
         std::string source{};
         std::string source_encoding{ "utf-8" };
+        lotm::core::LineEnding source_line_ending{ lotm::core::LineEnding::Lf };
+        bool has_bom{ false };
+        bool has_trailing_newline{ true };
         LuaDialectId dialect{ DEFAULT_LUA_DIALECT };
         bool allow_ini_comments{ false };
         std::vector<LuaFunctionInfo> functions{};
@@ -128,6 +132,17 @@ namespace lotm::lua {
          */
         [[nodiscard]] std::string print(const std::optional<LuaFormatOptions>& options = std::nullopt) const;
 
+        /**
+         * @brief Serializes and encodes the Lua document into raw bytes preserving source encoding, BOM, and line endings.
+         */
+        [[nodiscard]] lotm::core::EncodeResult to_bytes(
+            const std::optional<LuaFormatOptions>& options = std::nullopt,
+            std::optional<std::string_view> encoding = std::nullopt,
+            std::optional<lotm::core::LineEnding> line_ending = std::nullopt,
+            bool strict_encoding = true,
+            bool preserve_trailing_newline = true
+        ) const;
+
         [[nodiscard]] bool operator==(const LuaDocument&) const = default;
     };
 
@@ -141,7 +156,8 @@ namespace lotm::lua {
             bool strict = false,
             std::optional<std::string_view> file_content = std::nullopt,
             bool allow_ini_comments = false,
-            LuaDialectId dialect = DEFAULT_LUA_DIALECT
+            LuaDialectId dialect = DEFAULT_LUA_DIALECT,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         [[nodiscard]] static LuaDocument parse_buffer(
@@ -149,7 +165,8 @@ namespace lotm::lua {
             std::span<const std::uint8_t> buffer,
             bool strict = false,
             bool allow_ini_comments = false,
-            LuaDialectId dialect = DEFAULT_LUA_DIALECT
+            LuaDialectId dialect = DEFAULT_LUA_DIALECT,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         [[nodiscard]] static LuaDocument parse_string(

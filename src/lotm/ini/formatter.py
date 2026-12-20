@@ -71,6 +71,9 @@ def _merge_format_options(
         format_scripts=bool(options.format_scripts if options is not None else False)
         or format_scripts,
         lua_options=effective_lua_options,
+        preserve_trailing_newline=bool(
+            options.preserve_trailing_newline if options is not None else False
+        ),
     )
 
 
@@ -178,7 +181,12 @@ def format_ini(
 
     if output_path is not None:
         target_encoding = encoding if encoding is not None else doc.source_encoding
-        write_atomic_text(output_path, formatted, encoding=target_encoding)
+        write_atomic_text(
+            output_path,
+            formatted,
+            encoding=target_encoding,
+            line_ending=doc.source_line_ending,
+        )
     return formatted
 
 
@@ -350,5 +358,10 @@ def repair_ini(
 
     if output_path is not None:
         target_encoding = encoding if encoding is not None else doc.source_encoding
-        write_atomic_text(output_path, formatted, encoding=target_encoding)
+        write_atomic_text(
+            output_path,
+            formatted,
+            encoding=target_encoding,
+            line_ending=doc.source_line_ending,
+        )
     return formatted, repairs

@@ -74,20 +74,39 @@ namespace lotm::big {
         // Reads a single archive entry into memory by its internal path
         [[nodiscard]] std::vector<uint8_t> read_entry(
             std::string_view entry_name,
-            std::optional<std::size_t> max_bytes = std::nullopt
+            std::optional<std::size_t> max_bytes = std::nullopt,
+            std::size_t offset = 0
         ) const;
 
         // Reads a single archive entry into memory using its metadata record
         [[nodiscard]] std::vector<uint8_t> read_entry(
             const BigEntry& entry,
-            std::optional<std::size_t> max_bytes = std::nullopt
+            std::optional<std::size_t> max_bytes = std::nullopt,
+            std::size_t offset = 0
         ) const;
 
-        // Reads a single archive entry into a caller-allocated buffer (optionally bounded to max_bytes)
+        // Reads a single archive entry into a caller-allocated buffer (optionally bounded to max_bytes from offset)
         void read_entry_into(
             const BigEntry& entry,
             const BufferAllocator& allocator,
-            std::optional<std::size_t> max_bytes = std::nullopt
+            std::optional<std::size_t> max_bytes = std::nullopt,
+            std::size_t offset = 0
+        ) const;
+
+        // Extracts a single archive entry by internal path to destination_file and returns bytes written
+        uint64_t extract_entry_to_file(
+            std::string_view entry_name,
+            const std::filesystem::path& destination_file,
+            ProgressCallback progress_callback = {},
+            bool atomic = true
+        ) const;
+
+        // Extracts a single archive entry record to destination_file and returns bytes written
+        uint64_t extract_entry_to_file(
+            const BigEntry& entry,
+            const std::filesystem::path& destination_file,
+            ProgressCallback progress_callback = {},
+            bool atomic = true
         ) const;
 
         // Streams an entry's payload in chunks to the provided callback

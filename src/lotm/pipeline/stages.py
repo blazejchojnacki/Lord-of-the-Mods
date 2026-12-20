@@ -48,6 +48,7 @@ def _resolve_str_format_options(
             normalize_header_spacing=ini_options.normalize_header_spacing,
             normalize_comments=ini_options.normalize_comments,
             coalesce_blank_lines=ini_options.coalesce_blank_lines,
+            preserve_trailing_newline=ini_options.preserve_trailing_newline,
         )
     return StrFormatOptions()
 
@@ -138,7 +139,7 @@ class IniAstStage:
         return any(lower.endswith(ext) for ext in self.extensions)
 
     def apply(self, entry_name: str, payload: Buffer, *, strict: bool = False) -> bytes:
-        """Parse `payload` zero-copy into a `ConstructFile`, mutate it, and encode preserving source encoding."""
+        """Parse `payload` zero-copy into a `ConstructFile`, mutate it, and encode preserving source encoding and line endings."""
         doc = parse_ini(entry_name, strict=strict, file_content=payload)
         self.mutator(doc)
         rendered = (
@@ -147,7 +148,11 @@ class IniAstStage:
             else doc.print(self.format_options)
         )
         encoded, _ = encode_text_with_fallback(
-            rendered, doc.source_encoding, context=entry_name, stacklevel=3
+            rendered,
+            doc.source_encoding,
+            line_ending=doc.source_line_ending,
+            context=entry_name,
+            stacklevel=3,
         )
         return encoded
 
@@ -173,7 +178,7 @@ class StrAstStage:
         return _normalize_entry_path(entry_name).endswith(".str")
 
     def apply(self, entry_name: str, payload: Buffer, *, strict: bool = False) -> bytes:
-        """Parse `payload` zero-copy into a `StrDocument`, mutate it, and encode preserving source encoding."""
+        """Parse `payload` zero-copy into a `StrDocument`, mutate it, and encode preserving source encoding and line endings."""
         doc = parse_str(entry_name, strict=strict, file_content=payload)
         self.mutator(doc)
         rendered = (
@@ -182,7 +187,11 @@ class StrAstStage:
             else doc.print(self.format_options)
         )
         encoded, _ = encode_text_with_fallback(
-            rendered, doc.source_encoding, context=entry_name, stacklevel=3
+            rendered,
+            doc.source_encoding,
+            line_ending=doc.source_line_ending,
+            context=entry_name,
+            stacklevel=3,
         )
         return encoded
 
@@ -213,7 +222,7 @@ class FormatConfigStage:
         return any(lower.endswith(ext) for ext in self.extensions)
 
     def apply(self, entry_name: str, payload: Buffer, *, strict: bool = False) -> bytes:
-        """Parse `payload` zero-copy and serialize it preserving source encoding."""
+        """Parse `payload` zero-copy and serialize it preserving source encoding and line endings."""
         lower = _normalize_entry_path(entry_name)
         if lower.endswith(".str"):
             str_opts = _resolve_str_format_options(self.options, self.str_options)
@@ -221,6 +230,7 @@ class FormatConfigStage:
             encoded, _ = encode_text_with_fallback(
                 str_doc.print(str_opts),
                 str_doc.source_encoding,
+                line_ending=str_doc.source_line_ending,
                 context=entry_name,
                 stacklevel=3,
             )
@@ -230,6 +240,7 @@ class FormatConfigStage:
         encoded, _ = encode_text_with_fallback(
             ini_doc.print(ini_opts),
             ini_doc.source_encoding,
+            line_ending=ini_doc.source_line_ending,
             context=entry_name,
             stacklevel=3,
         )
@@ -263,7 +274,7 @@ class LuaAstStage:
         return _normalize_entry_path(entry_name).endswith(".lua")
 
     def apply(self, entry_name: str, payload: Buffer, *, strict: bool = False) -> bytes:
-        """Parse `payload` zero-copy into a `LuaDocument`, mutate it, and encode preserving source encoding."""
+        """Parse `payload` zero-copy into a `LuaDocument`, mutate it, and encode preserving source encoding and line endings."""
         doc = parse_lua(
             entry_name,
             strict=strict,
@@ -280,7 +291,11 @@ class LuaAstStage:
             )
         )
         encoded, _ = encode_text_with_fallback(
-            rendered, doc.source_encoding, context=entry_name, stacklevel=3
+            rendered,
+            doc.source_encoding,
+            line_ending=doc.source_line_ending,
+            context=entry_name,
+            stacklevel=3,
         )
         return encoded
 
@@ -313,7 +328,7 @@ class LuaFormatStage:
         return _normalize_entry_path(entry_name).endswith(".lua")
 
     def apply(self, entry_name: str, payload: Buffer, *, strict: bool = False) -> bytes:
-        """Parse `payload` zero-copy and format or minify preserving source encoding."""
+        """Parse `payload` zero-copy and format or minify preserving source encoding and line endings."""
         eff_opts = (
             self.options
             if self.options is not None
@@ -351,7 +366,11 @@ class LuaFormatStage:
                 entry_name, doc.source, eff_opts, stacklevel=4
             )
         encoded, _ = encode_text_with_fallback(
-            rendered, doc.source_encoding, context=entry_name, stacklevel=3
+            rendered,
+            doc.source_encoding,
+            line_ending=doc.source_line_ending,
+            context=entry_name,
+            stacklevel=3,
         )
         return encoded
 

@@ -45,4 +45,12 @@ namespace lotm::core {
         using CoreError::CoreError;
     };
 
+    /**
+     * @brief Thrown when text cannot be encoded into the requested encoding or the codec is unsupported.
+     */
+    class EncodingError : public CoreError {
+    public:
+        using CoreError::CoreError;
+    };
+
 } // namespace lotm::core

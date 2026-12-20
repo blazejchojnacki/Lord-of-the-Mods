@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,15 @@ from typing import Literal, Self, TypeAlias
 
 from lotm._core import big as _big
 from lotm.big._paths import _normalize_entry_path
+from lotm.game_ui import (
+    MAX_UI_FILE_SIZE,
+    AptStringReference,
+    extract_apt_str_keys,
+    extract_apt_str_keys_from_file,
+)
+from lotm.game_ui import (
+    SUPPORTED_EXTENSIONS as _UI_SUPPORTED_EXTENSIONS,
+)
 from lotm.ini import (
     SUPPORTED_EXTENSIONS as INI_EXTENSIONS,
 )
@@ -52,6 +61,7 @@ WORKSPACE_EXTENSIONS: tuple[str, ...] = (
     *STR_EXTENSIONS,
     *LUA_EXTENSIONS,
 )
+UI_EXTENSIONS: tuple[str, ...] = _UI_SUPPORTED_EXTENSIONS
 
 WorkspaceInput: TypeAlias = (
     str
@@ -61,6 +71,66 @@ WorkspaceInput: TypeAlias = (
     | Sequence[str | os.PathLike[str]]
 )
 IncludeStatus: TypeAlias = Literal["resolved", "missing", "security_violation"]
+WorkspacePhase: TypeAlias = Literal["indexing", "tracing", "analyzing"]
+
+
+class WorkspaceCancelledError(RuntimeError):
+    """Raised when a workspace operation is cancelled by its progress callback."""
+
+
+class WorkspaceDocumentsReleasedError(RuntimeError):
+    """Raised when an operation requires retained AST documents that were released."""
+
+
+@dataclass(frozen=True)
+class WorkspaceProgress:
+    """
+    Granular progress telemetry emitted during workspace indexing, tracing, and analysis.
+
+    Attributes
+    ----------
+    current_file : str
+        Virtual or workspace-relative path of the file currently being processed.
+    files_processed : int
+        Number of files processed so far in the active phase.
+    total_files : int
+        Total number of files scheduled for the active phase.
+    phase : Literal["indexing", "tracing", "analyzing"]
+        Active workspace pipeline phase.
+    """
+
+    current_file: str
+    files_processed: int
+    total_files: int
+    phase: WorkspacePhase
+
+
+ProgressCallback: TypeAlias = Callable[[WorkspaceProgress], bool | None]
+
+
+def _report_progress(
+    callback: ProgressCallback | None,
+    *,
+    current_file: str,
+    files_processed: int,
+    total_files: int,
+    phase: WorkspacePhase,
+) -> None:
+    """Invoke `callback` with a `WorkspaceProgress` snapshot and cancel if it returns `False`."""
+    if callback is None:
+        return
+    keep_going = callback(
+        WorkspaceProgress(
+            current_file=current_file,
+            files_processed=files_processed,
+            total_files=total_files,
+            phase=phase,
+        )
+    )
+    if keep_going is False:
+        raise WorkspaceCancelledError(
+            "Workspace operation cancelled by progress callback."
+        )
 
 
 @dataclass(frozen=True)
@@ -109,6 +179,25 @@ def _matches_glob(path_str: str, pattern: str | None) -> bool:
 def _normalize_disk_key(path: Path) -> str:
     """Normalize a resolved filesystem path for case-insensitive dictionary lookups on Windows."""
     return os.path.normcase(str(path.resolve()))
+
+
+def _discover_directory_archives(directory: Path) -> tuple[list[Path], list[Path]]:
+    """Discover top-level `*.big` and `lang/*.big` archives in deterministic SAGE alphabetical order."""
+    top_level: list[Path] = []
+    for child in directory.iterdir():
+        if child.is_file() and child.suffix.lower() == ".big":
+            top_level.append(child.resolve())
+    top_level.sort(key=lambda p: p.name.lower())
+
+    lang_archives: list[Path] = []
+    lang_dir = directory / "lang"
+    if lang_dir.is_dir():
+        for child in lang_dir.iterdir():
+            if child.is_file() and child.suffix.lower() == ".big":
+                lang_archives.append(child.resolve())
+        lang_archives.sort(key=lambda p: p.name.lower())
+
+    return top_level, lang_archives
 
 
 def _resolve_virtual_candidate(
@@ -161,6 +250,12 @@ class WorkspaceSource:
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root directory (on disk) or virtual prefix (in archives).
         Defaults to ``<source>/data/ini`` when present, otherwise the workspace or archive root.
+    overrides : Mapping[str, bytes] | None, default=None
+        Optional in-memory byte overrides keyed by virtual path (matched case-insensitively
+        with slash normalization), taking precedence over disk and archive payloads.
+    include_archives : bool, default=True
+        When `source` is a directory containing top-level ``*.big`` or ``lang/*.big`` archives,
+        automatically mount them in SAGE alphabetical order underneath loose disk files.
 
     Raises
     ------
@@ -182,6 +277,8 @@ class WorkspaceSource:
         source: WorkspaceInput,
         *,
         virtual_root: str | os.PathLike[str] | None = None,
+        overrides: Mapping[str, bytes] | None = None,
+        include_archives: bool = True,
     ) -> None:
         self._stack = ExitStack()
         self._closed = False
@@ -190,47 +287,137 @@ class WorkspaceSource:
         self._disk_virtual_root: Path | None = None
         self._virtual_root_key: str = ""
         self._archive_handle: _big.BigArchive | _big.BigOverlay | None = None
+        self._mounted_archives: tuple[Path, ...] = ()
         self._entries: list[WorkspaceEntry] = []
         self._entries_by_key: dict[str, WorkspaceEntry] = {}
         self._entries_by_disk_path: dict[str, WorkspaceEntry] = {}
-
-        if isinstance(source, (_big.BigArchive, _big.BigOverlay)):
-            if source.closed:
-                raise _big.BigArchiveError(
-                    "Cannot open WorkspaceSource on a closed archive or overlay."
+        self._ui_entries: list[WorkspaceEntry] = []
+        self._ui_entries_by_key: dict[str, WorkspaceEntry] = {}
+        self._overrides: dict[str, bytes] = {}
+        raw_overrides: dict[str, tuple[str, bytes]] = {}
+        if overrides is not None:
+            for raw_key, raw_bytes in overrides.items():
+                norm_key = _normalize_virtual_key(raw_key)
+                if not norm_key:
+                    continue
+                payload = bytes(raw_bytes)
+                self._overrides[norm_key] = payload
+                raw_overrides[norm_key] = (
+                    raw_key.replace("\\", "/").lstrip("/"),
+                    payload,
                 )
-            self._is_archive = True
-            self._archive_handle = source
-            self._index_archive_entries(virtual_root)
-        elif isinstance(source, (str, os.PathLike)):
-            src_path = Path(source)
-            if src_path.is_dir():
-                self._disk_root = src_path.resolve()
-                self._index_disk_entries(virtual_root)
-            elif src_path.is_file():
+
+        try:
+            if isinstance(source, (_big.BigArchive, _big.BigOverlay)):
+                if source.closed:
+                    raise _big.BigArchiveError(
+                        "Cannot open WorkspaceSource on a closed archive or overlay."
+                    )
                 self._is_archive = True
-                self._archive_handle = self._stack.enter_context(
-                    _big.BigArchive(src_path)
+                self._archive_handle = source
+                self._mounted_archives = (
+                    tuple(source.mounted_archives)
+                    if isinstance(source, _big.BigOverlay)
+                    else (source.file_path,)
                 )
                 self._index_archive_entries(virtual_root)
+            elif isinstance(source, (str, os.PathLike)):
+                src_path = Path(source)
+                if src_path.is_dir():
+                    self._disk_root = src_path.resolve()
+                    self._index_disk_entries(
+                        virtual_root, include_archives=include_archives
+                    )
+                elif src_path.is_file():
+                    self._is_archive = True
+                    opened_arc = self._stack.enter_context(_big.BigArchive(src_path))
+                    self._archive_handle = opened_arc
+                    self._mounted_archives = (opened_arc.file_path,)
+                    self._index_archive_entries(virtual_root)
+                else:
+                    raise FileNotFoundError(f"Workspace source not found: {src_path}")
             else:
-                raise FileNotFoundError(f"Workspace source not found: {src_path}")
-        else:
-            archive_paths = [Path(p) for p in source]
-            if not archive_paths:
-                raise ValueError("Archive source sequence cannot be empty.")
-            for arc_path in archive_paths:
-                if not arc_path.is_file():
-                    raise FileNotFoundError(f"Archive not found: {arc_path}")
-            self._is_archive = True
-            self._archive_handle = self._stack.enter_context(
-                _big.BigOverlay.from_archives(archive_paths)
-            )
-            self._index_archive_entries(virtual_root)
+                archive_paths = [Path(p) for p in source]
+                if not archive_paths:
+                    raise ValueError("Archive source sequence cannot be empty.")
+                for arc_path in archive_paths:
+                    if not arc_path.is_file():
+                        raise FileNotFoundError(f"Archive not found: {arc_path}")
+                self._is_archive = True
+                opened_ov = self._stack.enter_context(
+                    _big.BigOverlay.from_archives(archive_paths)
+                )
+                self._archive_handle = opened_ov
+                self._mounted_archives = tuple(opened_ov.mounted_archives)
+                self._index_archive_entries(virtual_root)
 
-    def _index_disk_entries(self, virtual_root: str | os.PathLike[str] | None) -> None:
-        """Populate entry maps and resolve `virtual_root` for a filesystem directory."""
+            if raw_overrides:
+                added_override = False
+                added_ui_override = False
+                for norm_key, (display_path, _) in raw_overrides.items():
+                    ext = Path(display_path).suffix.lower()
+                    if ext in WORKSPACE_EXTENSIONS:
+                        if norm_key in self._entries_by_key:
+                            continue
+                        entry = WorkspaceEntry(
+                            key=norm_key,
+                            path=display_path,
+                            extension=ext,
+                        )
+                        self._entries_by_key[norm_key] = entry
+                        self._entries.append(entry)
+                        added_override = True
+                    elif ext in UI_EXTENSIONS:
+                        if norm_key in self._ui_entries_by_key:
+                            continue
+                        ui_entry = WorkspaceEntry(
+                            key=norm_key,
+                            path=display_path,
+                            extension=ext,
+                        )
+                        self._ui_entries_by_key[norm_key] = ui_entry
+                        self._ui_entries.append(ui_entry)
+                        added_ui_override = True
+                if added_override:
+                    self._entries.sort(key=lambda e: e.key)
+                    if (
+                        virtual_root is None
+                        and self._is_archive
+                        and not self._virtual_root_key
+                    ):
+                        has_data_ini = any(
+                            e.key.startswith("data/ini/")
+                            for e in self._entries
+                            if e.extension in INI_EXTENSIONS
+                        )
+                        if has_data_ini:
+                            self._virtual_root_key = "data/ini"
+                if added_ui_override:
+                    self._ui_entries.sort(key=lambda e: e.key)
+        except BaseException:
+            self.close()
+            raise
+
+    def _index_disk_entries(
+        self,
+        virtual_root: str | os.PathLike[str] | None,
+        *,
+        include_archives: bool = True,
+    ) -> None:
+        """Populate entry maps (with optional composite `.big` layering) for a filesystem directory."""
         assert self._disk_root is not None
+
+        if include_archives:
+            top_archives, lang_archives = _discover_directory_archives(self._disk_root)
+            all_archives = [*top_archives, *lang_archives]
+            if all_archives:
+                opened_ov = self._stack.enter_context(
+                    _big.BigOverlay.from_archives(all_archives)
+                )
+                self._archive_handle = opened_ov
+                self._mounted_archives = tuple(opened_ov.mounted_archives)
+                self._populate_entries_from_handle(opened_ov)
+
         if virtual_root is not None:
             vroot_path = Path(virtual_root)
             if not vroot_path.is_absolute():
@@ -257,69 +444,123 @@ class WorkspaceSource:
         except ValueError:
             self._virtual_root_key = ""
 
+        # Layer loose disk files on top of mounted archives as one highest-priority override layer.
         disk_root = self._disk_root
+        all_exts = (*WORKSPACE_EXTENSIONS, *UI_EXTENSIONS)
         paths = sorted(
             (
                 p
                 for p in self._disk_root.rglob("*")
-                if p.is_file() and p.suffix.lower() in WORKSPACE_EXTENSIONS
+                if p.is_file() and p.suffix.lower() in all_exts
             ),
             key=lambda p: p.relative_to(disk_root).as_posix().lower(),
         )
         for path in paths:
             resolved = path.resolve()
             rel_posix = path.relative_to(self._disk_root).as_posix()
-            entry = WorkspaceEntry(
-                key=_normalize_virtual_key(rel_posix),
-                path=rel_posix,
-                extension=path.suffix.lower(),
-                disk_path=resolved,
+            norm_key = _normalize_virtual_key(rel_posix)
+            ext = path.suffix.lower()
+
+            if ext in WORKSPACE_EXTENSIONS:
+                prev = self._entries_by_key.get(norm_key)
+                override_count = (prev.override_count + 1) if prev is not None else 0
+                entry = WorkspaceEntry(
+                    key=norm_key,
+                    path=rel_posix,
+                    extension=ext,
+                    disk_path=resolved,
+                    override_count=override_count,
+                )
+                self._entries_by_key[norm_key] = entry
+                self._entries_by_disk_path[_normalize_disk_key(resolved)] = entry
+            else:
+                prev_ui = self._ui_entries_by_key.get(norm_key)
+                override_count = (
+                    (prev_ui.override_count + 1) if prev_ui is not None else 0
+                )
+                ui_entry = WorkspaceEntry(
+                    key=norm_key,
+                    path=rel_posix,
+                    extension=ext,
+                    disk_path=resolved,
+                    override_count=override_count,
+                )
+                self._ui_entries_by_key[norm_key] = ui_entry
+
+        self._entries = sorted(self._entries_by_key.values(), key=lambda e: e.key)
+        self._ui_entries = sorted(self._ui_entries_by_key.values(), key=lambda e: e.key)
+
+        if virtual_root is None and not self._virtual_root_key:
+            has_data_ini = any(
+                e.key.startswith("data/ini/")
+                for e in self._entries
+                if e.extension in INI_EXTENSIONS
             )
-            self._entries.append(entry)
-            self._entries_by_key[entry.key] = entry
-            self._entries_by_disk_path[_normalize_disk_key(resolved)] = entry
+            if has_data_ini:
+                self._virtual_root_key = "data/ini"
+
+    def _populate_entries_from_handle(
+        self, handle: _big.BigArchive | _big.BigOverlay
+    ) -> None:
+        """Index workspace and UI entries from an open `BigArchive` or `BigOverlay`."""
+        if isinstance(handle, _big.BigOverlay):
+            overlay_entries = sorted(
+                handle.get_entries(),
+                key=lambda e: _normalize_virtual_key(e.name),
+            )
+            for ov_entry in overlay_entries:
+                ext = Path(ov_entry.name.replace("\\", "/")).suffix.lower()
+                if ext in WORKSPACE_EXTENSIONS:
+                    entry = WorkspaceEntry(
+                        key=_normalize_virtual_key(ov_entry.name),
+                        path=ov_entry.name,
+                        extension=ext,
+                        source_archive=ov_entry.source_archive,
+                        override_count=int(ov_entry.override_count),
+                    )
+                    self._entries_by_key[entry.key] = entry
+                elif ext in UI_EXTENSIONS:
+                    ui_entry = WorkspaceEntry(
+                        key=_normalize_virtual_key(ov_entry.name),
+                        path=ov_entry.name,
+                        extension=ext,
+                        source_archive=ov_entry.source_archive,
+                        override_count=int(ov_entry.override_count),
+                    )
+                    self._ui_entries_by_key[ui_entry.key] = ui_entry
+        else:
+            arc_file = handle.file_path
+            raw_entries = sorted(
+                handle.get_entries(),
+                key=lambda e: _normalize_virtual_key(e.name),
+            )
+            for raw_entry in raw_entries:
+                ext = Path(raw_entry.name.replace("\\", "/")).suffix.lower()
+                if ext in WORKSPACE_EXTENSIONS:
+                    entry = WorkspaceEntry(
+                        key=_normalize_virtual_key(raw_entry.name),
+                        path=raw_entry.name,
+                        extension=ext,
+                        source_archive=arc_file,
+                    )
+                    self._entries_by_key[entry.key] = entry
+                elif ext in UI_EXTENSIONS:
+                    ui_entry = WorkspaceEntry(
+                        key=_normalize_virtual_key(raw_entry.name),
+                        path=raw_entry.name,
+                        extension=ext,
+                        source_archive=arc_file,
+                    )
+                    self._ui_entries_by_key[ui_entry.key] = ui_entry
 
     def _index_archive_entries(
         self, virtual_root: str | os.PathLike[str] | None
     ) -> None:
         """Populate entry maps and infer or normalize `virtual_root` for archive handles."""
         assert self._archive_handle is not None
-        if isinstance(self._archive_handle, _big.BigOverlay):
-            overlay_entries = sorted(
-                self._archive_handle.get_entries(),
-                key=lambda e: _normalize_virtual_key(e.name),
-            )
-            for ov_entry in overlay_entries:
-                ext = Path(ov_entry.name.replace("\\", "/")).suffix.lower()
-                if ext not in WORKSPACE_EXTENSIONS:
-                    continue
-                entry = WorkspaceEntry(
-                    key=_normalize_virtual_key(ov_entry.name),
-                    path=ov_entry.name,
-                    extension=ext,
-                    source_archive=ov_entry.source_archive,
-                    override_count=int(ov_entry.override_count),
-                )
-                self._entries.append(entry)
-                self._entries_by_key[entry.key] = entry
-        else:
-            arc_file = self._archive_handle.file_path
-            raw_entries = sorted(
-                self._archive_handle.get_entries(),
-                key=lambda e: _normalize_virtual_key(e.name),
-            )
-            for raw_entry in raw_entries:
-                ext = Path(raw_entry.name.replace("\\", "/")).suffix.lower()
-                if ext not in WORKSPACE_EXTENSIONS:
-                    continue
-                entry = WorkspaceEntry(
-                    key=_normalize_virtual_key(raw_entry.name),
-                    path=raw_entry.name,
-                    extension=ext,
-                    source_archive=arc_file,
-                )
-                self._entries.append(entry)
-                self._entries_by_key[entry.key] = entry
+        self._populate_entries_from_handle(self._archive_handle)
+        self._entries = sorted(self._entries_by_key.values(), key=lambda e: e.key)
+        self._ui_entries = sorted(self._ui_entries_by_key.values(), key=lambda e: e.key)
 
         if virtual_root is not None:
             raw_vroot = os.fspath(virtual_root).replace("\\", "/").strip("/")
@@ -353,6 +594,16 @@ class WorkspaceSource:
     def entries(self) -> tuple[WorkspaceEntry, ...]:
         """Return all discovered ``.ini``, ``.inc``, ``.str``, and ``.lua`` entries in deterministic order."""
         return tuple(self._entries)
+
+    @property
+    def ui_entries(self) -> tuple[WorkspaceEntry, ...]:
+        """Return all discovered ``.apt`` and ``.const`` UI entries in deterministic order."""
+        return tuple(self._ui_entries)
+
+    @property
+    def mounted_archives(self) -> tuple[Path, ...]:
+        """Return mounted ``.big`` archive paths in SAGE load order (empty for loose-only directories)."""
+        return self._mounted_archives
 
     def close(self) -> None:
         """Close any owned archive handles and mark this source closed."""
@@ -410,6 +661,35 @@ class WorkspaceSource:
             if entry.extension in ext_set and _matches_glob(entry.path, filter_pattern)
         ]
 
+    def list_ui_entries(
+        self,
+        *,
+        extensions: Sequence[str] = UI_EXTENSIONS,
+        filter_pattern: str = "*",
+    ) -> list[WorkspaceEntry]:
+        """
+        Return discovered ``.apt`` and ``.const`` UI entries filtered by extension and glob pattern.
+
+        Parameters
+        ----------
+        extensions : Sequence[str], default=UI_EXTENSIONS
+            Allowed lowercase UI extensions (``".apt"``, ``".const"``).
+        filter_pattern : str, default="*"
+            Optional glob pattern matched against each entry path.
+
+        Returns
+        -------
+        list[WorkspaceEntry]
+            Matching UI entries in deterministic sorted order.
+        """
+        self._ensure_open()
+        ext_set = {ext.lower() for ext in extensions}
+        return [
+            entry
+            for entry in self._ui_entries
+            if entry.extension in ext_set and _matches_glob(entry.path, filter_pattern)
+        ]
+
     def resolve_entry_path(
         self, target: str | os.PathLike[str]
     ) -> WorkspaceEntry | None:
@@ -454,7 +734,7 @@ class WorkspaceSource:
 
     def read_bytes(self, entry: WorkspaceEntry) -> bytes:
         """
-        Read raw bytes for `entry` from disk or the underlying archive/overlay.
+        Read raw bytes for `entry` from live overrides, disk, or the underlying archive/overlay.
 
         Parameters
         ----------
@@ -467,10 +747,48 @@ class WorkspaceSource:
             Raw file payload.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return self._overrides[entry.key]
         if entry.disk_path is not None:
             return entry.disk_path.read_bytes()
         assert self._archive_handle is not None
         return self._archive_handle.read_entry(entry.path)
+
+    def extract_ui_str_keys(
+        self,
+        entry: WorkspaceEntry,
+        *,
+        categories: Collection[str] | None = None,
+    ) -> list[AptStringReference]:
+        """
+        Extract ``CATEGORY:Identifier`` keys from a `.apt`/`.const` entry with bounded memory reads.
+
+        Parameters
+        ----------
+        entry : WorkspaceEntry
+            UI entry descriptor belonging to this source.
+        categories : Collection[str] | None, default=None
+            Optional case-insensitive allowlist of `.str` category prefixes.
+
+        Returns
+        -------
+        list[AptStringReference]
+            Extracted localization key references.
+        """
+        self._ensure_open()
+        if entry.key in self._overrides:
+            return extract_apt_str_keys(
+                self._overrides[entry.key], categories=categories
+            )
+        if entry.disk_path is not None:
+            return extract_apt_str_keys_from_file(
+                entry.disk_path, categories=categories
+            )
+        assert self._archive_handle is not None
+        raw = self._archive_handle.read_entry(
+            entry.path, max_bytes=MAX_UI_FILE_SIZE + 1
+        )
+        return extract_apt_str_keys(raw, categories=categories)
 
     def parse_ini(
         self, entry: WorkspaceEntry, *, strict: bool = False
@@ -491,6 +809,10 @@ class WorkspaceSource:
             Parsed configuration AST.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return parse_ini(
+                entry.path, strict=strict, file_content=self._overrides[entry.key]
+            )
         if entry.disk_path is not None:
             return parse_ini(entry.disk_path, strict=strict)
         raw = self.read_bytes(entry)
@@ -513,6 +835,10 @@ class WorkspaceSource:
             Parsed localization AST.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return parse_str(
+                entry.path, strict=strict, file_content=self._overrides[entry.key]
+            )
         if entry.disk_path is not None:
             return parse_str(entry.disk_path, strict=strict)
         raw = self.read_bytes(entry)
@@ -546,6 +872,14 @@ class WorkspaceSource:
             Parsed Lua script document.
         """
         self._ensure_open()
+        if entry.key in self._overrides:
+            return parse_lua(
+                entry.path,
+                strict=strict,
+                file_content=self._overrides[entry.key],
+                allow_ini_comments=allow_ini_comments,
+                dialect=dialect,
+            )
         if entry.disk_path is not None:
             return parse_lua(
                 entry.disk_path,
@@ -596,6 +930,12 @@ class WorkspaceSource:
             except IniSecurityError as exc:
                 return None, "security_violation", str(exc)
             except IniParseError as exc:
+                # Fall back to virtual entry map (e.g. in-memory overrides or composite archives)
+                virt_entry, virt_status, _ = self._resolve_virtual_include(
+                    node, current_entry
+                )
+                if virt_status == "resolved":
+                    return virt_entry, "resolved", None
                 return None, "missing", str(exc)
 
             disk_key = _normalize_disk_key(resolved_path)
@@ -616,6 +956,14 @@ class WorkspaceSource:
             )
             return external_entry, "resolved", None
 
+        return self._resolve_virtual_include(node, current_entry)
+
+    def _resolve_virtual_include(
+        self,
+        node: IncludeNode,
+        current_entry: WorkspaceEntry,
+    ) -> tuple[WorkspaceEntry | None, IncludeStatus, str | None]:
+        """Resolve an `IncludeNode` against `self._entries_by_key` under virtual-root chroot."""
         clean = node.clean_path
         if not clean:
             return None, "missing", f"Include file not found: {node.raw_path}"

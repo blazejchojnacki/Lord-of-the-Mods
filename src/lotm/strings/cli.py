@@ -14,15 +14,13 @@ import difflib
 import sys
 from pathlib import Path
 
-from lotm._io import write_atomic_text
+from lotm._io import LineEndingLiteral, decode_raw_bytes, write_atomic_text
 from lotm.strings.diagnostics import (
     _discover_str_targets,
-    _scan_single_str,
     inspect_str,
 )
 from lotm.strings.formatter import (
     StrFormatOptions,
-    _load_original_text,
     check_str_format,
 )
 from lotm.strings.parser import StrError, StrIoError, parse_str
@@ -85,18 +83,37 @@ def _handle_check(args: argparse.Namespace) -> int:
         or args.diff
     )
     check_format = bool(args.format or format_flags_set)
-    check_syntax = bool(args.syntax or not check_format)
+    check_warnings = bool(args.warnings)
+    check_syntax = bool(args.syntax or not (check_format or check_warnings))
     opts = _options_from_args(args)
 
     syntax_errors: dict[Path, list[str]] = {}
+    style_warnings: dict[Path, list[str]] = {}
     format_diffs: dict[Path, str] = {}
 
     for file_path in candidates:
-        if check_syntax:
-            errs = _scan_single_str(file_path, strict=False)
-            if errs:
-                syntax_errors[file_path] = errs
-        if check_format:
+        fatal_error = False
+        if check_syntax or check_warnings:
+            try:
+                doc = parse_str(file_path, strict=False)
+            except StrError as exc:
+                syntax_errors[file_path] = [
+                    f"Fatal error while processing {file_path}: {exc}"
+                ]
+                fatal_error = True
+            else:
+                if check_syntax and doc.errors:
+                    syntax_errors[file_path] = list(doc.errors)
+                if check_warnings:
+                    warns = [
+                        f"[{d.code}] line {d.line}: {d.message}"
+                        for d in doc.validate()
+                        if d.severity == "warning"
+                    ]
+                    if warns:
+                        style_warnings[file_path] = warns
+
+        if check_format and not fatal_error:
             try:
                 is_clean, diff_text = check_str_format(
                     file_path, strict=False, options=opts
@@ -110,29 +127,36 @@ def _handle_check(args: argparse.Namespace) -> int:
                     format_diffs[file_path] = diff_text
 
     total_files = len(candidates)
-    issue_files = set(syntax_errors) | set(format_diffs)
+    issue_files = set(syntax_errors) | set(style_warnings) | set(format_diffs)
     clean_files = total_files - len(issue_files)
 
     summary_parts = [f"Checked {total_files} file(s): {clean_files} clean"]
     if check_syntax or syntax_errors:
         summary_parts.append(f"{len(syntax_errors)} with syntax errors")
+    if check_warnings:
+        summary_parts.append(f"{len(style_warnings)} with warnings")
     if check_format:
         summary_parts.append(f"{len(format_diffs)} would reformat")
     lines: list[str] = [", ".join(summary_parts) + "."]
 
     for file_path in candidates:
         errs = syntax_errors.get(file_path, [])
+        warns = style_warnings.get(file_path, [])
         file_diff = format_diffs.get(file_path)
-        if not errs and file_diff is None:
+        if not errs and not warns and file_diff is None:
             continue
         tags: list[str] = []
         if errs:
             tags.append(f"{len(errs)} error(s)")
+        if warns:
+            tags.append(f"{len(warns)} warning(s)")
         if file_diff is not None:
             tags.append("needs formatting")
         lines.append(f"\n[{file_path}] ({', '.join(tags)}):")
         for err in errs:
             lines.append(f"  - {err}")
+        for warn in warns:
+            lines.append(f"  - [warning] {warn}")
         if file_diff is not None and args.diff:
             lines.append(file_diff.rstrip("\n"))
 
@@ -181,8 +205,14 @@ def _handle_fix(args: argparse.Namespace) -> int:
 
     for file_path in candidates:
         doc = parse_str(file_path, strict=args.strict)
-        original = _load_original_text(file_path, None)
-        new_text = doc.print(opts) if do_format else original
+        raw_bytes = file_path.read_bytes()
+        original = decode_raw_bytes(raw_bytes)
+        if do_format:
+            new_text = doc.print(opts)
+            target_line_ending: LineEndingLiteral | None = doc.source_line_ending
+        else:
+            new_text = original
+            target_line_ending = None
         target_encoding = "utf-8" if do_reencode else doc.source_encoding
         text_changed = original != new_text
         encoding_changed = do_reencode and doc.source_encoding != "utf-8"
@@ -200,11 +230,26 @@ def _handle_fix(args: argparse.Namespace) -> int:
                 print("".join(diff_lines), end="")
 
         if not args.dry_run:
+            payload_text = (
+                new_text
+                if do_format
+                else decode_raw_bytes(raw_bytes, normalize_newlines=False)
+            )
             if args.output:
                 dest_path = Path(args.output)
-                write_atomic_text(dest_path, new_text, encoding=target_encoding)
+                write_atomic_text(
+                    dest_path,
+                    payload_text,
+                    encoding=target_encoding,
+                    line_ending=target_line_ending,
+                )
             elif changed:
-                write_atomic_text(file_path, new_text, encoding=target_encoding)
+                write_atomic_text(
+                    file_path,
+                    payload_text,
+                    encoding=target_encoding,
+                    line_ending=target_line_ending,
+                )
 
     if args.dry_run:
         print(f"Would format {changed_count} of {len(candidates)} file(s) (dry-run).")
@@ -270,7 +315,7 @@ def register_subparser(
 
     check_parser = subparsers.add_parser(
         "check",
-        help="Read-only syntax and formatting check for .str files or directories.",
+        help="Read-only syntax, warning, and formatting check for .str files or directories.",
     )
     check_parser.add_argument(
         "target",
@@ -285,6 +330,11 @@ def register_subparser(
         "--syntax",
         action="store_true",
         help="Check for structural and header syntax errors.",
+    )
+    check_parser.add_argument(
+        "--warnings",
+        action="store_true",
+        help="Check for localisation warnings such as duplicate keys.",
     )
     check_parser.add_argument(
         "--format",

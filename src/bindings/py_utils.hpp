@@ -13,11 +13,14 @@
 #include <nanobind/make_iterator.h>
 #include <nanobind/stl/vector.h>
 
+#include <core/encoding.hpp>
 #include <core/stable_vector.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -70,6 +73,40 @@ namespace lotm::python {
             );
         }
     };
+
+    /**
+     * @brief Parses an optional Python line_ending literal ('\n' or '\r\n') into lotm::core::LineEnding.
+     */
+    [[nodiscard]] inline std::optional<lotm::core::LineEnding> parse_py_line_ending(
+        const std::optional<std::string_view>& value
+    ) {
+        if (!value.has_value()) {
+            return std::nullopt;
+        }
+        const auto parsed = lotm::core::parse_line_ending(*value);
+        if (!parsed.has_value()) {
+            throw nanobind::value_error("Invalid line_ending (expected '\\n' or '\\r\\n').");
+        }
+        return *parsed;
+    }
+
+    /**
+     * @brief Validates an optional Python `max_bytes` ceiling against `[0, hard_cap]`.
+     */
+    [[nodiscard]] inline std::optional<std::size_t> parse_py_max_bytes(
+        const std::optional<Py_ssize_t>& max_bytes,
+        std::size_t hard_cap = lotm::core::MAX_TEXT_FILE_SIZE
+    ) {
+        if (!max_bytes.has_value()) {
+            return std::nullopt;
+        }
+        if (*max_bytes < 0 || static_cast<std::size_t>(*max_bytes) > hard_cap) {
+            throw nanobind::value_error(
+                ("max_bytes must be between 0 and " + std::to_string(hard_cap) + ".").c_str()
+            );
+        }
+        return static_cast<std::size_t>(*max_bytes);
+    }
 
     /**
      * @brief Normalizes signed Python sequence indices with bounds validation.

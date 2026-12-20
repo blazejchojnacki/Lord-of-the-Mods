@@ -572,7 +572,9 @@ namespace lotm::ini {
             ? std::string_view{ name }.substr(name.size() - 4)
             : std::string_view{ ".ini" };
 
-        for (const auto& item : items) {
+        const std::size_t item_count = items.size();
+        for (std::size_t idx = 0; idx < item_count; ++idx) {
+            const auto& item = items[idx];
             const SerializableNodeRef ref = to_serializable_ref(item);
             std::string item_str = serialize_iterative(
                 std::span<const SerializableNodeRef>{&ref, 1},
@@ -591,14 +593,48 @@ namespace lotm::ini {
                 }
             }
             output.append(item_view);
-            if (!std::holds_alternative<const DefineNode*>(ref)) {
+            const bool is_last = (idx + 1 == item_count);
+            if (!std::holds_alternative<const DefineNode*>(ref) &&
+                !(options.preserve_trailing_newline && is_last)) {
                 if (!options.coalesce_blank_lines || !output.ends_with("\n\n")) {
                     output.push_back('\n');
                 }
             }
         }
 
+        if (options.preserve_trailing_newline && !has_trailing_newline && output.ends_with('\n')) {
+            output.pop_back();
+        }
+
         return output;
+    }
+
+    lotm::core::EncodeResult ConstructFile::to_bytes(
+        const std::optional<IniFormatOptions>& options,
+        std::optional<std::string_view> encoding,
+        std::optional<lotm::core::LineEnding> line_ending,
+        bool strict_encoding,
+        bool preserve_trailing_newline,
+        std::vector<std::string>* warnings_out
+    ) const {
+        IniFormatOptions opts = options.value_or(IniFormatOptions{});
+        opts.preserve_trailing_newline = preserve_trailing_newline;
+        const std::string rendered = print(opts, warnings_out);
+
+        lotm::core::SourceTextMetadata meta{};
+        meta.encoding = lotm::core::parse_encoding_name(source_encoding).value_or(lotm::core::TextEncoding::Utf8);
+        meta.line_ending = source_line_ending;
+        meta.has_bom = has_bom;
+        meta.has_trailing_newline = has_trailing_newline;
+
+        return lotm::core::encode_text(
+            rendered,
+            meta,
+            encoding,
+            line_ending,
+            strict_encoding,
+            name
+        );
     }
 
 } // namespace lotm::ini

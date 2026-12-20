@@ -14,14 +14,13 @@ import difflib
 import sys
 from pathlib import Path
 
-from lotm._io import write_atomic_text
+from lotm._io import LineEndingLiteral, decode_raw_bytes, write_atomic_text
 from lotm.ini.diagnostics import (
     _discover_scan_targets,
     inspect_ini,
 )
 from lotm.ini.formatter import (
     IniFormatOptions,
-    _load_original_text,
     check_ini_format,
 )
 from lotm.ini.parser import IniError, IniIoError, IniParseError, parse_ini
@@ -276,8 +275,14 @@ def _handle_fix(args: argparse.Namespace) -> int:
     for file_path in candidates:
         doc = parse_ini(file_path, strict=strict_parse)
         repairs = doc.repair(unsafe=bool(args.unsafe_fixes)) if do_repair else []
-        original = _load_original_text(file_path, None)
-        new_text = doc.print(opts) if (do_format or repairs) else original
+        raw_bytes = file_path.read_bytes()
+        original = decode_raw_bytes(raw_bytes)
+        if do_format or repairs:
+            new_text = doc.print(opts)
+            target_line_ending: LineEndingLiteral | None = doc.source_line_ending
+        else:
+            new_text = original
+            target_line_ending = None
         target_encoding = "utf-8" if do_reencode else doc.source_encoding
         text_changed = original != new_text
         encoding_changed = do_reencode and doc.source_encoding != "utf-8"
@@ -295,11 +300,26 @@ def _handle_fix(args: argparse.Namespace) -> int:
                 print("".join(diff_lines), end="")
 
         if not args.dry_run:
+            payload_text = (
+                new_text
+                if (do_format or repairs)
+                else decode_raw_bytes(raw_bytes, normalize_newlines=False)
+            )
             if args.output:
                 dest_path = Path(args.output)
-                write_atomic_text(dest_path, new_text, encoding=target_encoding)
+                write_atomic_text(
+                    dest_path,
+                    payload_text,
+                    encoding=target_encoding,
+                    line_ending=target_line_ending,
+                )
             elif changed:
-                write_atomic_text(file_path, new_text, encoding=target_encoding)
+                write_atomic_text(
+                    file_path,
+                    payload_text,
+                    encoding=target_encoding,
+                    line_ending=target_line_ending,
+                )
 
     if args.dry_run:
         print(f"Would fix {changed_count} of {len(candidates)} file(s) (dry-run).")

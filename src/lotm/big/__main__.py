@@ -7,6 +7,8 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from __future__ import annotations
+
 from lotm.big.cli import cli_entry
 
 if __name__ == "__main__":  # pragma: no cover

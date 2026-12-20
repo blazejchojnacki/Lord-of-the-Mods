@@ -74,6 +74,9 @@ namespace lotm::ini {
     public:
         std::string name{};
         std::string source_encoding{ "utf-8" };
+        lotm::core::LineEnding source_line_ending{ lotm::core::LineEnding::Lf };
+        bool has_bom{ false };
+        bool has_trailing_newline{ true };
         std::vector<DelimiterGroup> delimiters{};
         std::optional<std::size_t> active_group{};
         int start_level{ 0 };
@@ -90,13 +93,15 @@ namespace lotm::ini {
         explicit ConstructFile(
             std::string file_name,
             bool is_strict = false,
-            std::optional<std::string> content = std::nullopt
+            std::optional<std::string> content = std::nullopt,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         explicit ConstructFile(
             std::string file_name,
             bool is_strict,
-            std::span<const uint8_t> buffer
+            std::span<const uint8_t> buffer,
+            std::optional<std::size_t> max_bytes = std::nullopt
         );
 
         /**
@@ -106,6 +111,9 @@ namespace lotm::ini {
             ConstructFile copy;
             copy.name = name;
             copy.source_encoding = source_encoding;
+            copy.source_line_ending = source_line_ending;
+            copy.has_bom = has_bom;
+            copy.has_trailing_newline = has_trailing_newline;
             copy.delimiters = delimiters;
             copy.active_group = active_group;
             copy.start_level = start_level;
@@ -118,8 +126,11 @@ namespace lotm::ini {
             return copy;
         }
 
-        void construct(bool preserve_metadata = false);
-        void construct_with_metadata();
+        void construct(
+            bool preserve_metadata = false,
+            std::optional<std::size_t> max_bytes = std::nullopt
+        );
+        void construct_with_metadata(std::optional<std::size_t> max_bytes = std::nullopt);
 
         [[nodiscard]] ConstructLevel* find_block(
             std::string_view target_delimiter,
@@ -222,6 +233,18 @@ namespace lotm::ini {
         bool move_to(const void* node_ptr, ConstructFile& destination, std::size_t index);
         bool move_to(const void* node_ptr, ConstructLevel& destination, std::size_t index);
 
+        /**
+         * @brief Validates whether moving `source_ptr` under `target_parent` (nullptr for file root)
+         *        respects ownership, cycles, schema nesting, non-stackable optional wrappers,
+         *        .inc start_level, ScriptNode depth, and MAX_INI_DEPTH.
+         * @return `std::nullopt` if valid, or a human-readable rejection reason string.
+         */
+        [[nodiscard]] std::optional<std::string> validate_move(
+            const void* source_ptr,
+            const ConstructLevel* target_parent = nullptr,
+            std::optional<std::size_t> target_index = std::nullopt
+        ) const;
+
         [[nodiscard]] std::vector<IniDiagnostic> validate(
             bool validate_scripts = true,
             lotm::lua::LuaDialectId lua_dialect = lotm::lua::DEFAULT_LUA_DIALECT
@@ -230,6 +253,15 @@ namespace lotm::ini {
 
         [[nodiscard]] std::string print(
             const IniFormatOptions& options = {},
+            std::vector<std::string>* warnings_out = nullptr
+        ) const;
+
+        [[nodiscard]] lotm::core::EncodeResult to_bytes(
+            const std::optional<IniFormatOptions>& options = std::nullopt,
+            std::optional<std::string_view> encoding = std::nullopt,
+            std::optional<lotm::core::LineEnding> line_ending = std::nullopt,
+            bool strict_encoding = true,
+            bool preserve_trailing_newline = true,
             std::vector<std::string>* warnings_out = nullptr
         ) const;
 
@@ -275,7 +307,7 @@ namespace lotm::ini {
         void construct_from_utf8_view(
             std::string_view content_view,
             bool preserve_metadata = false,
-            lotm::core::TextEncoding detected_encoding = lotm::core::TextEncoding::Utf8
+            const lotm::core::SourceTextMetadata& source_meta = {}
         );
         void append_to_active_context(AstNode node);
         void flush_pending_comment(PendingComment& pending_comment);

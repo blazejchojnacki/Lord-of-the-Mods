@@ -16,6 +16,11 @@ from .editor import (
     TransformResult,
     transform_archive,
 )
+from .openers import (
+    open_ini_from_big,
+    open_lua_from_big,
+    open_str_from_big,
+)
 from .stages import (
     EntryStage,
     FormatConfigStage,
@@ -38,5 +43,8 @@ __all__ = [
     "LuaValidateStage",
     "StrAstStage",
     "TransformResult",
+    "open_ini_from_big",
+    "open_lua_from_big",
+    "open_str_from_big",
     "transform_archive",
 ]

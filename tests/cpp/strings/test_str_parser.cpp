@@ -267,6 +267,15 @@ TEST_CASE("StrParser error diagnostics, panic-mode recovery, I/O errors, and sec
         CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "OBJECT:A\nOBJECT:B\nEnd\n"), StrParseError);
         CHECK_THROWS_AS(StrParser::parse_file("broken.str", true, "GUI:Unclosed\n\"Unclosed\"\n"), StrParseError);
         CHECK_THROWS_AS(StrParser::parse_file("bare.str", true, "GUI\n    \"Bare\"\nEnd\n"), StrParseError);
+
+        // Leniently parsed unclosed .str entries keep end_token empty and do not fabricate 'End' on print()
+        const StrDocument unclosed_doc = StrParser::parse_file(
+            "unclosed.str", false, "OBJECT:OpenEntry\n    \"Text\"\n"
+        );
+        REQUIRE(unclosed_doc.entries.size() == 1);
+        const auto& open_entry = std::get<StrEntry>(unclosed_doc.entries[0]);
+        CHECK(open_entry.end_token.empty());
+        CHECK(open_entry.print() == "OBJECT:OpenEntry\n    \"Text\"\n");
     }
 
     SECTION("scan_str_for_errors reports clean files, structural errors, and fatal exceptions") {
@@ -281,5 +290,40 @@ TEST_CASE("StrParser error diagnostics, panic-mode recovery, I/O errors, and sec
         const auto fatal = scan_str_for_errors(lotm::core::to_utf8(temp.root() / "missing.str"));
         REQUIRE(fatal.size() == 1);
         CHECK(fatal[0].find("Fatal error while processing") != std::string::npos);
+    }
+
+    SECTION("StrDocument tracks source_line_ending, has_bom, preserve_trailing_newline, and to_bytes()") {
+        const std::string crlf_str =
+            "OBJECT:A\r\n"
+            "    \"Alpha\"\r\n"
+            "End\r\n\r\n"
+            "OBJECT:B\r\n"
+            "    \"Beta\"\r\n"
+            "End";
+        const StrDocument doc = StrParser::parse_file("lotr.str", true, crlf_str);
+        CHECK(doc.source_encoding == "utf-8");
+        CHECK(doc.source_line_ending == lotm::core::LineEnding::CrLf);
+        CHECK_FALSE(doc.has_bom);
+        CHECK_FALSE(doc.has_trailing_newline);
+
+        // Default print() keeps legacy End\n\n
+        CHECK(doc.print().ends_with("End\n\n"));
+
+        // preserve_trailing_newline=true matches original EOF (no trailing newline)
+        StrFormatOptions preserve_opts{};
+        preserve_opts.preserve_trailing_newline = true;
+        CHECK(doc.print(preserve_opts) == "OBJECT:A\n    \"Alpha\"\nEnd\n\nOBJECT:B\n    \"Beta\"\nEnd");
+
+        // to_bytes() preserves CRLF and absent trailing newline
+        const auto encoded = doc.to_bytes();
+        CHECK(encoded.encoding == "utf-8");
+        CHECK(encoded.data == "OBJECT:A\r\n    \"Alpha\"\r\nEnd\r\n\r\nOBJECT:B\r\n    \"Beta\"\r\nEnd");
+
+        // Single trailing newline stays single trailing newline (no End\n\n drift)
+        const StrDocument doc_nl = StrParser::parse_file("nl.str", true, "\xEF\xBB\xBFOBJECT:A\n    \"Hi\"\nEnd\n");
+        CHECK(doc_nl.has_bom);
+        CHECK(doc_nl.has_trailing_newline);
+        CHECK(doc_nl.to_bytes().data == "\xEF\xBB\xBFOBJECT:A\n    \"Hi\"\nEnd\n");
+        CHECK(doc_nl.to_bytes(std::nullopt, "utf-8").data == "OBJECT:A\n    \"Hi\"\nEnd\n");
     }
 }
