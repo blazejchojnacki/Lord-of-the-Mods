@@ -115,9 +115,30 @@ target_compile_options(lotm_lua_tests PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
 )
 
+# Map (.map)
+add_executable(lotm_map_tests
+    cpp/main.cpp
+    cpp/map/test_refpack.cpp
+    cpp/map/test_map_chunks.cpp
+)
+
+target_link_libraries(lotm_map_tests PRIVATE
+    lotm_core
+    lotm_map
+    Catch2::Catch2
+)
+
+target_compile_features(lotm_map_tests PRIVATE cxx_std_20)
+
+target_compile_options(lotm_map_tests PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive->
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
+)
+
 include(CTest)
 include(Catch)
 catch_discover_tests(lotm_big_tests)
 catch_discover_tests(lotm_ini_tests)
 catch_discover_tests(lotm_strings_tests)
 catch_discover_tests(lotm_lua_tests)
+catch_discover_tests(lotm_map_tests)

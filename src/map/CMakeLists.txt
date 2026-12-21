@@ -1,5 +1,5 @@
 # @file src/map/CMakeLists.txt
-# @brief CMake for EA SAGE .map prototype engine (lotm_map)
+# @brief CMake for EA SAGE .map engine (lotm_map)
 #
 # Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 # Part of the Lord of the Mods (lotm) project.
@@ -7,7 +7,9 @@
 
 add_library(lotm_map STATIC
     refpack.cpp
+    dict.cpp
     chunk.cpp
+    references.cpp
 )
 
 set_target_properties(lotm_map PROPERTIES
