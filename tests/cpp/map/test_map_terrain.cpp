@@ -22,6 +22,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace lotm::map;
@@ -486,5 +488,11 @@ TEST_CASE("lotm::map decode_blend_tile_data decodes v14/v15/v18, masks, and mini
         const std::uint32_t huge_cliffs = lotm::core::to_little_endian(1000u);
         std::memcpy(forged_cliffs.data.data() + chdr_off + 8u, &huge_cliffs, sizeof(huge_cliffs));
         CHECK_THROWS_AS((void)decode_blend_tile_data(forged_cliffs, 2u, 2u), MapParseError);
+
+        // Overflow-safe TextureClass tile range lookup (32-bit wraparound guard)
+        MapBlendTileData wrap_bt;
+        wrap_bt.texture_classes.push_back(MapTextureClass{ 0xFFFFFFFEu, 10u, 4u, 0u, "WrapTex" });
+        CHECK_FALSE(wrap_bt.texture_class_index_for_tile(static_cast<std::uint16_t>(1u)).has_value());
+        CHECK_FALSE(wrap_bt.texture_class_index_for_tile(static_cast<std::uint16_t>(0x3FFCu)).has_value());
     }
 }
