@@ -71,7 +71,7 @@ namespace lotm::map {
     /**
      * @brief Encodes `entries` into SAGE binary Dict format using an existing read-only `name_to_id` map.
      *
-     * @throws MapParseError If a key name cannot be resolved, variant/type mismatches, or bounds overflow.
+     * @throws MapParseError If a key name cannot be resolved (and `key_id == 0`), variant/type mismatches, or bounds overflow.
      * @throws MapSecurityError If a key ID exceeds the 24-bit SAGE packed key limit.
      */
     [[nodiscard]] std::vector<std::uint8_t> encode_dict(

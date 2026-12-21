@@ -173,8 +173,8 @@ namespace lotm::map {
             if (payload.size() > (std::numeric_limits<std::uint32_t>::max)()) {
                 throw MapSecurityError("Serialized CkMp chunk payload exceeds 32-bit size limit.");
             }
-            if (payload.size() > MAX_MAP_UNCOMPRESSED_SIZE ||
-                target.size() + 10u + payload.size() > MAX_MAP_UNCOMPRESSED_SIZE) {
+            if (target.size() > MAX_MAP_UNCOMPRESSED_SIZE - 10u ||
+                payload.size() > MAX_MAP_UNCOMPRESSED_SIZE - 10u - target.size()) {
                 throw MapSecurityError(
                     "Serialized CkMp map exceeds maximum limit (" +
                     std::to_string(MAX_MAP_UNCOMPRESSED_SIZE) + " bytes)."
@@ -255,9 +255,10 @@ namespace lotm::map {
             );
         }
 
-        map_file.toc_.reserve(toc_count);
-        map_file.id_to_name_.reserve(toc_count);
-        map_file.name_to_id_.reserve(toc_count);
+        const std::size_t toc_reserve = (std::min<std::size_t>)(toc_count, (buf.size() - pos) / 5u);
+        map_file.toc_.reserve(toc_reserve);
+        map_file.id_to_name_.reserve(toc_reserve);
+        map_file.name_to_id_.reserve(toc_reserve);
 
         for (std::uint32_t i = 0; i < toc_count; ++i) {
             if (pos >= buf.size()) {
@@ -343,10 +344,12 @@ namespace lotm::map {
                 chunk.offset = chunk_offset;
                 chunk.data_size = data_size;
                 chunk.is_container = recurse || (pure_container && data_size == 0u);
-                chunk.data.assign(
-                    buf.begin() + static_cast<std::ptrdiff_t>(payload_start),
-                    buf.begin() + static_cast<std::ptrdiff_t>(payload_end)
-                );
+                if (!recurse) {
+                    chunk.data.assign(
+                        buf.begin() + static_cast<std::ptrdiff_t>(payload_start),
+                        buf.begin() + static_cast<std::ptrdiff_t>(payload_end)
+                    );
+                }
 
                 task.target->push_back(std::move(chunk));
                 if (recurse) {

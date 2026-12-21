@@ -17,6 +17,7 @@
 #include <core/exceptions.hpp>
 #include <core/mmap_file.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -565,14 +566,28 @@ namespace lotm::map {
                 return;
             }
 
-            const std::uint64_t cells = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
-            const std::uint64_t row_bits = (static_cast<std::uint64_t>(width) + 7ULL) / 8ULL;
-            const std::uint64_t bitfield_bytes = row_bits * static_cast<std::uint64_t>(height);
-            const std::uint64_t tex_hdr_off = 4ULL + bytes_per_cell * cells + bitfield_count * bitfield_bytes;
-
-            if (tex_hdr_off > payload.size() || payload.size() - static_cast<std::size_t>(tex_hdr_off) < 16u) {
+            const std::uint64_t w = static_cast<std::uint64_t>(width);
+            const std::uint64_t h = static_cast<std::uint64_t>(height);
+            if (payload.size() < 20u) {
                 return;
             }
+            const std::uint64_t max_body = static_cast<std::uint64_t>(payload.size() - 20u);
+            const std::uint64_t max_cells = max_body / bytes_per_cell;
+            if (w > max_cells / h) {
+                return;
+            }
+            const std::uint64_t cells = w * h;
+            const std::uint64_t cell_bytes = cells * bytes_per_cell;
+            const std::uint64_t row_bits = (w + 7ULL) / 8ULL;
+            const std::uint64_t remaining_after_cells = max_body - cell_bytes;
+            if (row_bits > remaining_after_cells / h) {
+                return;
+            }
+            const std::uint64_t bitfield_bytes = row_bits * h;
+            if (bitfield_bytes > remaining_after_cells / bitfield_count) {
+                return;
+            }
+            const std::uint64_t tex_hdr_off = 4ULL + cell_bytes + bitfield_count * bitfield_bytes;
 
             std::size_t pos = static_cast<std::size_t>(tex_hdr_off);
             std::uint32_t num_bitmap = 0;
@@ -641,8 +656,9 @@ namespace lotm::map {
             );
         }
 
+        const std::size_t toc_reserve = (std::min<std::size_t>)(toc_count, (buf.size() - pos) / 5u);
         std::unordered_map<std::uint32_t, std::string> toc_map;
-        toc_map.reserve(toc_count);
+        toc_map.reserve(toc_reserve);
         for (std::uint32_t i = 0; i < toc_count; ++i) {
             if (pos >= buf.size()) {
                 throw MapParseError("Truncated CkMp TOC entry string length.");

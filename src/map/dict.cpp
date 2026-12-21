@@ -14,6 +14,7 @@
 #include <core/encoding.hpp>
 #include <core/endian.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -238,7 +239,7 @@ namespace lotm::map {
         }
 
         std::vector<MapDictEntry> entries;
-        entries.reserve(pair_count);
+        entries.reserve((std::min<std::size_t>)(pair_count, (payload.size() - pos) / 5u));
 
         for (std::uint16_t i = 0; i < pair_count; ++i) {
             std::uint32_t packed_key = 0;
@@ -345,6 +346,10 @@ namespace lotm::map {
             }
         }
 
+        std::vector<TocEntry> pending_toc;
+        std::unordered_map<std::uint32_t, std::string> pending_id_to_name;
+        std::unordered_map<std::string, std::uint32_t> pending_name_to_id;
+
         std::vector<std::uint8_t> out;
         out.reserve(2u + entries.size() * 12u);
         append_u16_le(out, static_cast<std::uint16_t>(entries.size()));
@@ -353,11 +358,15 @@ namespace lotm::map {
             std::uint32_t key_id = entry.key_id;
             if (!entry.key_name.empty()) {
                 const auto it = name_to_id.find(entry.key_name);
+                const auto pending_it = pending_name_to_id.find(entry.key_name);
                 if (it != name_to_id.end()) {
                     key_id = it->second;
                 }
+                else if (pending_it != pending_name_to_id.end()) {
+                    key_id = pending_it->second;
+                }
                 else {
-                    if (toc.size() >= MAX_MAP_TOC_ENTRIES) {
+                    if (toc.size() + pending_toc.size() >= MAX_MAP_TOC_ENTRIES) {
                         throw MapSecurityError(
                             "CkMp TOC entry count exceeds limit (" +
                             std::to_string(MAX_MAP_TOC_ENTRIES) + ")."
@@ -366,7 +375,10 @@ namespace lotm::map {
                     if (entry.key_name.size() > 255u) {
                         throw MapParseError("TOC key name exceeds 255 bytes.");
                     }
-                    if (key_id == 0u || id_to_name.contains(key_id)) {
+                    if (key_id > MAX_MAP_TOC_ID) {
+                        throw MapSecurityError("CkMp TOC key ID exceeds 24-bit limit.");
+                    }
+                    if (key_id == 0u || id_to_name.contains(key_id) || pending_id_to_name.contains(key_id)) {
                         if (max_id >= MAX_MAP_TOC_ID) {
                             throw MapSecurityError("CkMp TOC ID space exhausted.");
                         }
@@ -375,12 +387,23 @@ namespace lotm::map {
                     else if (key_id > max_id) {
                         max_id = key_id;
                     }
-                    toc.push_back(TocEntry{ key_id, entry.key_name });
-                    id_to_name.emplace(key_id, entry.key_name);
-                    name_to_id.emplace(entry.key_name, key_id);
+                    pending_toc.push_back(TocEntry{ key_id, entry.key_name });
+                    pending_id_to_name.emplace(key_id, entry.key_name);
+                    pending_name_to_id.emplace(entry.key_name, key_id);
                 }
             }
             encode_dict_value(entry, key_id, out);
+        }
+
+        if (!pending_toc.empty()) {
+            toc.reserve(toc.size() + pending_toc.size());
+            id_to_name.reserve(id_to_name.size() + pending_toc.size());
+            name_to_id.reserve(name_to_id.size() + pending_toc.size());
+            for (auto& new_entry : pending_toc) {
+                id_to_name.emplace(new_entry.id, new_entry.name);
+                name_to_id.emplace(new_entry.name, new_entry.id);
+                toc.push_back(std::move(new_entry));
+            }
         }
 
         return out;
