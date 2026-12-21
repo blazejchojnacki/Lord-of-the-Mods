@@ -1,7 +1,7 @@
 # Lord-of-the-Mods
 # Command-Line Interface (CLI)
 
-`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, and check, fix, and inspect SAGE `.ini`/`.inc` configuration files, `.lua` script files, and `.str` localization files.
+`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, and check, fix, and inspect SAGE `.ini`/`.inc` configuration files, `.lua` script files, and `.str` localisation files.
 
 ## 1. Quick Reference
 
@@ -17,7 +17,7 @@
 | `lotm lua check <target> [--syntax] [--lint] [--format] [--diff] [--lua-version <ver>] [--allow-ini-comments] [-o <report>] [flags]` | Read-only syntax, dialect-compatibility, SAGE API lint, and formatting check for `.lua` files or directories |
 | `lotm lua fix [target] [--format] [--minify] [--to-utf8] [--lua-version <ver>] [--allow-ini-comments] [flags]` | Format, minify, or re-encode `.lua` files (prints help when invoked without action flags) |
 | `lotm lua inspect <file> [--strict] [--show-warnings] [--warn-as-error] [--lua-version <ver>] [--allow-ini-comments]` | Display Lua dialect, functions, call sites, SAGE API usage, and diagnostics |
-| `lotm strings check <target> [--syntax] [--format] [--diff] [-o <report>] [flags]` | Read-only syntax and formatting check for `.str` files or directories |
+| `lotm strings check <target> [--syntax] [--warnings] [--format] [--diff] [-o <report>] [flags]` | Read-only syntax, duplicate-key warning, and formatting check for `.str` files or directories |
 | `lotm strings fix [target] [--format] [--to-utf8] [-o <out>] [--strict] [--dry-run] [--diff] [flags]` | Format or re-encode `.str` files (prints help when invoked without action flags) |
 | `lotm strings inspect <file> [--strict]` | Display `.str` entry counts, category breakdown, and structural errors |
 | `python -m lotm ...` | Fallback umbrella module execution |
@@ -27,7 +27,7 @@
 
 ## 2. Packing Archives (`lotm big pack`)
 
-Compresses a folder structure into a `.big` archive, automatically normalizing path separators, sorting the index table alphabetically for SAGE binary search compatibility, and applying EA `L219` header padding.
+Compresses a folder structure into a `.big` archive, automatically normalising path separators, sorting the index table alphabetically for SAGE binary search compatibility, and applying EA `L219` header padding.
 
 ```cmd
 lotm big pack "mod_workspace/data" -o "my_mod.big"
@@ -42,7 +42,7 @@ lotm big pack "mod_workspace/data" -o "my_mod.big"
 
 ## 3. Unpacking Archives (`lotm big unpack`)
 
-Extracts entries from a BIG4 container while enforcing path sanitization, amplification ratio quotas, and Win32 device checks.
+Extracts entries from a BIG4 container while enforcing path sanitisation, amplification ratio quotas, and Win32 device checks.
 
 ```cmd
 lotm big unpack "my_mod.big" -o "workspace_dump" -f "data/ini/*.ini"
@@ -108,20 +108,20 @@ lotm ini check "mod_workspace/data/ini" --syntax --warnings --format --canonical
 * `--diff`: Display unified diffs for files needing formatting (implies `--format`).
 * `-o`, `--output`: Optional destination file path to write the check report atomically.
 * `--enforce-equals`: Emit canonical `=` for delimiters that canonically expect `=`.
-* `--normalize-ends`: Normalize closing keywords (`END`, `end`) to `"End"` and script closures to `"EndScript"`.
+* `--normalize-ends`: Normalise closing keywords (`END`, `end`) to `"End"` and script closures to `"EndScript"`.
 * `--normalize-headers`: Collapse extra whitespace in block and script headers.
-* `--normalize-equals`: Normalize spacing around `=` in key-value statements to `Key = Value`.
-* `--normalize-comments`: Normalize comment prefixes (`//` or `;`) to canonical `; `.
+* `--normalize-equals`: Normalise spacing around `=` in key-value statements to `Key = Value`.
+* `--normalize-comments`: Normalise comment prefixes (`//` or `;`) to canonical `; `.
 * `--coalesce-blank-lines`: Collapse runs of multiple consecutive blank lines into a single blank line.
 * `--format-scripts`: Format embedded `BeginScript`/`EndScript` Lua bodies using `lotm.lua` (implies `--format`).
 * `--lua-version`: Target Lua dialect version for embedded `BeginScript` validation and formatting (default: `4.0`).
-* `--canonical`: Enable all style normalization rules at once (including `--format-scripts`).
+* `--canonical`: Enable all style normalisation rules at once (including `--format-scripts`).
 
 ---
 
 ## 7. Fixing & Formatting Configuration Files (`lotm ini fix`)
 
-Formats, repairs, and/or re-encodes a single `.ini`/`.inc` file or directory tree atomically in-place (or to an explicit `-o` path for a single file). When invoked without any action flag (`--format`, `--repair`, `--unsafe-fixes`, `--tidy`, `--to-utf8`, or style flags), `lotm ini fix` prints its help text and exits with code `0` without modifying disk.
+Formats, repairs, and/or re-encodes a single `.ini`/`.inc` file or directory tree atomically in-place (or to an explicit `-o` path for a single file) while preserving detected line endings (`\r\n` vs `\n`). When invoked without any action flag (`--format`, `--repair`, `--unsafe-fixes`, `--tidy`, `--to-utf8`, or style flags), `lotm ini fix` prints its help text and exits with code `0` without modifying disk.
 
 ```cmd
 lotm ini fix "mod_workspace/data/ini" --tidy --dry-run --diff
@@ -131,24 +131,24 @@ lotm ini fix "mod_workspace/data/ini" --unsafe-fixes --to-utf8
 
 **Options:**
 * `target`: Path to a `.ini`/`.inc` file or directory to fix (Positional; required whenever an action flag is supplied).
-* `--format`: Apply lossless 4-space indentation formatting (combine with style flags for normalization).
+* `--format`: Apply lossless 4-space indentation formatting (combine with style flags for normalisation).
 * `--repair`: Apply safe non-destructive AST repairs (`unclosed-block`, `stray-end`, `missing-equals`, `unexpected-equals`). Without `--format` or style flags, clean files requiring no repairs are left untouched.
 * `--unsafe-fixes`: Implies `--repair` and moves excess header tokens into inline `; ` comments (preserving existing comments).
 * `--tidy`: Shorthand for `--canonical --repair` (applies canonical formatting and safe repairs only; never implies `--unsafe-fixes`).
-* `--to-utf8`: Re-encode output as UTF-8 instead of preserving the detected `source_encoding` (when passed alone without `--format` or repairs, re-encodes legacy files without reformatting indentation).
+* `--to-utf8`: Re-encode output as UTF-8 instead of preserving the detected `source_encoding` (when passed alone without `--format` or repairs, re-encodes legacy files verbatim without altering indentation or line endings).
 * `--no-recursive`: Only fix `.ini`/`.inc` files directly inside `target` when `target` is a directory.
 * `-o`, `--output`: Destination file path (only valid when fixing a single `.ini` or `.inc` file).
 * `--strict`: Abort if structural parse errors exist when formatting without `--repair`.
 * `--dry-run`: Preview how many files would change without modifying disk.
 * `--diff`: Print unified diffs for files whose text changes.
-* `--enforce-equals`, `--normalize-ends`, `--normalize-headers`, `--normalize-equals`, `--normalize-comments`, `--coalesce-blank-lines`, `--format-scripts`, `--canonical`: Style normalization toggles matching `lotm ini check` (any style flag implies `--format`; `--canonical` and `--tidy` include `--format-scripts`).
+* `--enforce-equals`, `--normalize-ends`, `--normalize-headers`, `--normalize-equals`, `--normalize-comments`, `--coalesce-blank-lines`, `--format-scripts`, `--canonical`: Style normalisation toggles matching `lotm ini check` (any style flag implies `--format`; `--canonical` and `--tidy` include `--format-scripts`).
 * `--lua-version`: Target Lua dialect version for embedded `BeginScript` formatting (default: `4.0`).
 
 ---
 
 ## 8. Inspecting Configuration Files (`lotm ini inspect`)
 
-Parses a `.ini` or `.inc` configuration file and prints a structural summary report detailing the recognized starting nesting level, detected PascalCase schemas, `#define` count, `#include` count, top-level block frequency breakdown, and any non-strict errors or style warnings.
+Parses a `.ini` or `.inc` configuration file and prints a structural summary report detailing the recognised starting nesting level, detected PascalCase schemas, `#define` count, `#include` count, top-level block frequency breakdown, and any non-strict errors or style warnings.
 
 ```cmd
 lotm ini inspect "mod_workspace/data/ini/object/gondor/aragorn.ini" --show-warnings
@@ -162,32 +162,33 @@ lotm ini inspect "mod_workspace/data/ini/object/gondor/aragorn.ini" --show-warni
 
 ---
 
-## 9. Checking Localization Files (`lotm strings check`)
+## 9. Checking Localisation Files (`lotm strings check`)
 
-Runs a strictly read-only syntax and/or formatting check on a single `.str` file or directory tree. Exits with code `0` when all checked files are clean and code `1` when syntax errors or formatting changes are detected.
+Runs a strictly read-only syntax, warning, and/or formatting check on a single `.str` file or directory tree. Exits with code `0` when all checked files are clean and code `1` when syntax errors, warnings, or formatting changes are detected.
 
 ```cmd
-lotm strings check "mod_workspace/lang" --syntax --format --canonical --diff
+lotm strings check "mod_workspace/lang" --syntax --warnings --format --canonical --diff
 ```
 
 **Options:**
 * `target`: Path to a `.str` file or directory to check (Positional, Required).
 * `--no-recursive`: Only check `.str` files directly inside `target` when `target` is a directory.
-* `--syntax`: Check for structural and `<Category>:<Identifier>` header errors (enabled by default unless only format flags are passed).
+* `--syntax`: Check for structural and `<Category>:<Identifier>` header errors (enabled by default unless only format or warning flags are passed).
+* `--warnings`: Check for localisation warnings reported by `StrDocument.validate()` (such as duplicate keys).
 * `--format`: Check whether files match formatted output.
 * `--diff`: Print unified diffs for files that would be reformatted (implies `--format`).
 * `-o`, `--output`: Optional destination file path to write the check report atomically.
-* `--normalize-ends`: Normalize closing keywords (`END`, `end`) to `"End"`.
+* `--normalize-ends`: Normalise closing keywords (`END`, `end`) to `"End"`.
 * `--normalize-headers`: Collapse redundant whitespace in entry category and identifier headers.
-* `--normalize-comments`: Normalize comment prefixes (`//` or `;`) to canonical `; `.
+* `--normalize-comments`: Normalise comment prefixes (`//` or `;`) to canonical `; `.
 * `--coalesce-blank-lines`: Collapse runs of multiple consecutive blank lines into a single blank line.
-* `--canonical`: Enable all `.str` style normalization rules at once.
+* `--canonical`: Enable all `.str` style normalisation rules at once.
 
 ---
 
-## 10. Formatting Localization Files (`lotm strings fix`)
+## 10. Formatting Localisation Files (`lotm strings fix`)
 
-Formats and/or re-encodes a single `.str` file or directory tree atomically in-place (or to an explicit `-o` path for a single file). When invoked without any action flag (`--format`, `--to-utf8`, or style flags), `lotm strings fix` prints its help text and exits with code `0` without modifying disk.
+Formats and/or re-encodes a single `.str` file or directory tree atomically in-place (or to an explicit `-o` path for a single file) while preserving detected line endings (`\r\n` vs `\n`). When invoked without any action flag (`--format`, `--to-utf8`, or style flags), `lotm strings fix` prints its help text and exits with code `0` without modifying disk.
 
 ```cmd
 lotm strings fix "mod_workspace/lang" --format --dry-run --diff
@@ -196,20 +197,20 @@ lotm strings fix "mod_workspace/lang" --canonical --to-utf8
 
 **Options:**
 * `target`: Path to a `.str` file or directory to format (Positional; required whenever an action flag is supplied).
-* `--format`: Apply lossless indentation formatting (combine with style flags for normalization).
-* `--to-utf8`: Re-encode output as UTF-8 instead of preserving the detected `source_encoding` (when passed alone without `--format` or style flags, re-encodes legacy files without reformatting).
+* `--format`: Apply lossless indentation formatting (combine with style flags for normalisation).
+* `--to-utf8`: Re-encode output as UTF-8 instead of preserving the detected `source_encoding` (when passed alone without `--format` or style flags, re-encodes legacy files verbatim without altering indentation or line endings).
 * `--no-recursive`: Only fix `.str` files directly inside `target` when `target` is a directory.
 * `-o`, `--output`: Destination file path (only valid when fixing a single `.str` file).
 * `--strict`: Abort if any structural parse errors exist in an input file.
 * `--dry-run`: Preview how many files would change without modifying disk.
 * `--diff`: Print unified diffs for files whose text changes.
-* `--normalize-ends`, `--normalize-headers`, `--normalize-comments`, `--coalesce-blank-lines`, `--canonical`: Style normalization toggles matching `lotm strings check` (any style flag implies `--format`).
+* `--normalize-ends`, `--normalize-headers`, `--normalize-comments`, `--coalesce-blank-lines`, `--canonical`: Style normalisation toggles matching `lotm strings check` (any style flag implies `--format`).
 
 ---
 
-## 11. Inspecting Localization Files (`lotm strings inspect`)
+## 11. Inspecting Localisation Files (`lotm strings inspect`)
 
-Parses a `.str` localization file and prints entry counts, a sorted category frequency breakdown, and any non-strict structural errors.
+Parses a `.str` localisation file and prints entry counts, a sorted category frequency breakdown, and any non-strict structural errors.
 
 ```cmd
 lotm strings inspect "mod_workspace/lang/lotr.str" --strict
@@ -249,7 +250,7 @@ lotm lua check "mod_workspace/data/scripts" --syntax --lint --format --canonical
 
 ## 13. Formatting & Minifying Lua Scripts (`lotm lua fix`)
 
-Formats, minifies, and/or re-encodes a single `.lua` file or directory tree atomically in-place (or to an explicit `-o` path for a single file). When invoked without any action flag (`--format`, `--minify`, `--to-utf8`, or style flags), `lotm lua fix` prints its help text and exits with code `0` without modifying disk.
+Formats, minifies, and/or re-encodes a single `.lua` file or directory tree atomically in-place (or to an explicit `-o` path for a single file) while preserving detected line endings (`\r\n` vs `\n`). When invoked without any action flag (`--format`, `--minify`, `--to-utf8`, or style flags), `lotm lua fix` prints its help text and exits with code `0` without modifying disk.
 
 ```powershell
 lotm lua fix "mod_workspace/data/scripts" --canonical --dry-run --diff
@@ -260,7 +261,7 @@ lotm lua fix "mod_workspace/data/scripts/scripts.lua" --minify -o "release/scrip
 * `target`: Path to a `.lua` file or directory to fix (Positional; required whenever an action flag is supplied).
 * `--format`: Apply deterministic Lua formatting.
 * `--minify`: Strip comments and non-semantic whitespace for compact release packing (cannot be combined with `--format` or style flags).
-* `--to-utf8`: Re-encode output as UTF-8 instead of preserving the detected `source_encoding`.
+* `--to-utf8`: Re-encode output as UTF-8 instead of preserving the detected `source_encoding` (when passed alone, preserves original text and line endings verbatim).
 * `--no-recursive`: Only fix `.lua` files directly inside `target` when `target` is a directory.
 * `-o`, `--output`: Destination file path (only valid when fixing a single `.lua` file).
 * `--strict`: Abort on lexical, structural, or dialect-compatibility errors.

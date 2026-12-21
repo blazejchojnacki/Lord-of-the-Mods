@@ -119,6 +119,13 @@ namespace lotm::python {
             return static_cast<std::size_t>(*max_bytes);
         }
 
+        std::size_t parse_offset(Py_ssize_t offset) {
+            if (offset < 0) {
+                throw nb::value_error("offset must be non-negative.");
+            }
+            return static_cast<std::size_t>(offset);
+        }
+
         void warn_zero_max_bytes() {
             if (PyErr_WarnEx(
                 PyExc_UserWarning,
@@ -359,8 +366,9 @@ namespace lotm::python {
                 nb::arg("entry_name"),
                 nb::call_guard<nb::gil_scoped_release>(),
                 "Resolves the BigEntry metadata record for a specific internal path")
-            .def("read_entry", [](const lotm::big::BigArchive& self, std::string_view entry_name, std::optional<Py_ssize_t> max_bytes) {
+            .def("read_entry", [](const lotm::big::BigArchive& self, std::string_view entry_name, std::optional<Py_ssize_t> max_bytes, Py_ssize_t offset) {
             const auto limit = parse_max_bytes(max_bytes);
+            const std::size_t start_offset = parse_offset(offset);
             PythonBytesAllocator allocator;
             {
                 nb::gil_scoped_release release;
@@ -371,7 +379,8 @@ namespace lotm::python {
                 self.read_entry_into(
                     entry,
                     [&](std::size_t s) { return allocator.allocate(s); },
-                    limit
+                    limit,
+                    start_offset
                 );
             }
             if (limit.has_value() && *limit == 0) {
@@ -379,17 +388,19 @@ namespace lotm::python {
             }
             return allocator.steal();
                 },
-                nb::arg("entry"), nb::arg("max_bytes") = nb::none(),
+                nb::arg("entry"), nb::arg("max_bytes") = nb::none(), nb::kw_only(), nb::arg("offset") = 0,
                 "Reads a single entry by path directly into memory as a buffer-protocol bytes object")
-            .def("read_entry", [](const lotm::big::BigArchive& self, const lotm::big::BigEntry& entry, std::optional<Py_ssize_t> max_bytes) {
+            .def("read_entry", [](const lotm::big::BigArchive& self, const lotm::big::BigEntry& entry, std::optional<Py_ssize_t> max_bytes, Py_ssize_t offset) {
             const auto limit = parse_max_bytes(max_bytes);
+            const std::size_t start_offset = parse_offset(offset);
             PythonBytesAllocator allocator;
             {
                 nb::gil_scoped_release release;
                 self.read_entry_into(
                     entry,
                     [&](std::size_t s) { return allocator.allocate(s); },
-                    limit
+                    limit,
+                    start_offset
                 );
             }
             if (limit.has_value() && *limit == 0) {
@@ -397,8 +408,22 @@ namespace lotm::python {
             }
             return allocator.steal();
                 },
-                nb::arg("entry"), nb::arg("max_bytes") = nb::none(),
+                nb::arg("entry"), nb::arg("max_bytes") = nb::none(), nb::kw_only(), nb::arg("offset") = 0,
                 "Reads a single BigEntry record directly into memory as a buffer-protocol bytes object")
+            .def("extract_entry_to_file", [](const lotm::big::BigArchive& self, std::string_view entry_name, const std::filesystem::path& destination_file, nb::object cb, bool atomic) {
+            auto safe_cb = make_safe_progress_cb(cb);
+            nb::gil_scoped_release release;
+            return self.extract_entry_to_file(entry_name, destination_file, safe_cb, atomic);
+                },
+                nb::arg("entry_name"), nb::arg("destination_file"), nb::kw_only(), nb::arg("progress_callback") = nb::none(), nb::arg("atomic") = true,
+                "Extracts a single entry by path directly to destination_file and returns bytes written")
+            .def("extract_entry_to_file", [](const lotm::big::BigArchive& self, const lotm::big::BigEntry& entry, const std::filesystem::path& destination_file, nb::object cb, bool atomic) {
+            auto safe_cb = make_safe_progress_cb(cb);
+            nb::gil_scoped_release release;
+            return self.extract_entry_to_file(entry, destination_file, safe_cb, atomic);
+                },
+                nb::arg("entry_name"), nb::arg("destination_file"), nb::kw_only(), nb::arg("progress_callback") = nb::none(), nb::arg("atomic") = true,
+                "Extracts a single BigEntry record directly to destination_file and returns bytes written")
             .def("stream_entry", [](const lotm::big::BigArchive& self, std::string_view entry_name, nb::object cb) {
             auto safe_cb = make_safe_chunk_cb(cb);
             if (!safe_cb) return;
@@ -728,15 +753,17 @@ namespace lotm::python {
                 },
                 nb::arg("output_dir"), nb::arg("progress_callback") = nb::none(), nb::arg("filter_pattern").none() = "", nb::arg("create_directories") = true, nb::arg("safe_mode") = false,
                 "Extracts all effective winning overlay entries into the specified directory")
-            .def("read_entry", [](const lotm::big::BigOverlay& self, std::string_view entry_name, std::optional<Py_ssize_t> max_bytes) {
+            .def("read_entry", [](const lotm::big::BigOverlay& self, std::string_view entry_name, std::optional<Py_ssize_t> max_bytes, Py_ssize_t offset) {
             const auto limit = parse_max_bytes(max_bytes);
+            const std::size_t start_offset = parse_offset(offset);
             PythonBytesAllocator allocator;
             {
                 nb::gil_scoped_release release;
                 self.read_entry_into(
                     entry_name,
                     [&](std::size_t s) { return allocator.allocate(s); },
-                    limit
+                    limit,
+                    start_offset
                 );
             }
             if (limit.has_value() && *limit == 0) {
@@ -744,8 +771,15 @@ namespace lotm::python {
             }
             return allocator.steal();
                 },
-                nb::arg("entry_name"), nb::arg("max_bytes") = nb::none(),
+                nb::arg("entry_name"), nb::arg("max_bytes") = nb::none(), nb::kw_only(), nb::arg("offset") = 0,
                 "Reads the effective winning entry payload directly into memory as bytes")
+            .def("extract_entry_to_file", [](const lotm::big::BigOverlay& self, std::string_view entry_name, const std::filesystem::path& destination_file, nb::object cb, bool atomic) {
+            auto safe_cb = make_safe_progress_cb(cb);
+            nb::gil_scoped_release release;
+            return self.extract_entry_to_file(entry_name, destination_file, safe_cb, atomic);
+                },
+                nb::arg("entry_name"), nb::arg("destination_file"), nb::kw_only(), nb::arg("progress_callback") = nb::none(), nb::arg("atomic") = true,
+                "Extracts the effective winning entry payload directly to destination_file and returns bytes written")
             .def("stream_entry", [](const lotm::big::BigOverlay& self, std::string_view entry_name, nb::object cb) {
             auto safe_cb = make_safe_chunk_cb(cb);
             if (!safe_cb) return;

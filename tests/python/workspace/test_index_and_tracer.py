@@ -122,13 +122,13 @@ def test_workspace_index_constructs_and_str_definitions(tmp_path: Path) -> None:
 
     # Construct definitions by name: top-level vs nested, class filter, case sensitivity
     sword_defs = idx.find_construct_definitions("GondorSword")
-    assert {(d.block_class, d.source_entry.path) for d in sword_defs} == {
+    assert {(d.delimiter, d.source_entry.path) for d in sword_defs} == {
         ("Weapon", "data/ini/weapon.ini"),
         ("Object", "data/ini/object/gondor.ini"),
     }
     weapon_only = idx.find_construct_definitions("gondorsword", block_class="Weapon")
     assert len(weapon_only) == 1
-    assert weapon_only[0].block_class == "Weapon"
+    assert weapon_only[0].delimiter == "Weapon"
     assert idx.find_construct_definitions("gondorsword", case_sensitive=True) == []
     assert idx.find_construct_definitions("   ") == []
 
@@ -141,7 +141,7 @@ def test_workspace_index_constructs_and_str_definitions(tmp_path: Path) -> None:
     )
     assert len(nested_draws) == 1
     assert nested_draws[0].is_top_level is False
-    assert nested_draws[0].identifier == "ModuleTag_Draw"
+    assert nested_draws[0].args == ("W3DScriptedModelDraw", "ModuleTag_Draw")
 
     # Construct definitions by class
     assert len(idx.find_constructs_by_class("Weapon")) == 2
@@ -197,7 +197,7 @@ def test_trace_construct_usage_across_contexts(tmp_path: Path) -> None:
         ws_root, "GondorSword", block_class="Weapon"
     )
     assert len(sword_trace.definitions) == 1
-    assert sword_trace.definitions[0].block_class == "Weapon"
+    assert sword_trace.definitions[0].delimiter == "Weapon"
 
     ref_tuples = {
         (r.source_entry.path, r.context, r.property_key, r.enclosing_construct)

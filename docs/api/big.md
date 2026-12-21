@@ -16,7 +16,7 @@ The `lotm.big` package provides native C++20 packing, extraction, in-memory asse
 ## Progress Telemetry & Cancellation
 
 ### `ProgressReport`
-Immutable telemetry object delivered to `progress_callback` during packing, extraction, and delta patch generation:
+Immutable telemetry object delivered to `progress_callback` during packing, extraction, comparison, and delta patch generation:
 * **`entry_name: str`** — Internal archive path of the active entry.
 * **`bytes_transferred: int`** — Bytes processed for the active entry so far.
 * **`file_size: int`** — Total uncompressed byte size of the active entry.
@@ -37,7 +37,7 @@ def pack(
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
 ) -> None
 ```
-Packs a directory tree into a SAGE-compliant EA BIG4 archive atomically via a temporary sibling file (`.lotm_tmp`), normalizing separators to `\`, sorting the index table in case-sensitive ASCII order, and writing the EA `L219` padding block.
+Packs a directory tree into a SAGE-compliant EA BIG4 archive atomically via a temporary sibling file (`.lotm_tmp`), normalising separators to `\`, sorting the index table in case-sensitive ASCII order, and writing the EA `L219` padding block.
 
 * **`source_dir`**: Directory containing files to pack.
 * **`output_file`**: Destination `.big` file path.
@@ -101,7 +101,7 @@ Extracts entries from a BIG4 archive into `output_dir` after pre-flight bounds, 
 
 * **`big_path`**: Source `.big` archive file path.
 * **`output_dir`**: Target extraction directory.
-* **`filter_pattern`**: Optional case-insensitive glob pattern (e.g., `"data/ini/*.ini"`) supporting `*` and `?`, or an explicit `Sequence[str]` of virtual entry paths (matched case-insensitively with normalized slashes; missing entries emit a `UserWarning` and are skipped, and `[]` matches nothing cleanly).
+* **`filter_pattern`**: Optional case-insensitive glob pattern (e.g., `"data/ini/*.ini"`) supporting `*` and `?`, or an explicit `Sequence[str]` of virtual entry paths (matched case-insensitively with normalised slashes; missing entries emit a `UserWarning` and are skipped, and `[]` matches nothing cleanly).
 * **`progress_callback`**: Optional telemetry/cancellation callback.
 * **`create_directories`**: Automatically creates `output_dir` when `True`; raises `FileNotFoundError` when `False` and `output_dir` is missing.
 * **`safe_mode`**: When `True`, stages all extracted files into a hidden same-volume temporary directory (`.lotm_stg_*`) and commits them transactionally with backup-and-rollback on cancellation or mid-commit I/O errors. Leaves `output_dir` untouched on failure (requires temporary free disk space on the target volume equal to the extracted batch size).
@@ -161,9 +161,10 @@ Object-oriented reader and extractor supporting the context manager protocol (`w
   * `.close() -> None`: Releases the in-memory index and marks the handle closed.
 * **Methods**:
   * `get_entries(filter_pattern: str | Sequence[str] | None = "") -> list[BigEntry]`: Returns indexed entries, optionally filtered by glob pattern or exact path sequence.
-  * `resolve(entry_name: str) -> BigEntry`: $O(1)$ case-insensitive metadata lookup with slash normalization (raises `BigEntryNotFoundError` if absent).
-  * `read_entry(entry: str | BigEntry, max_bytes: int | None = None) -> bytes`: Reads a single entry directly into memory as `bytes` (Buffer Protocol compatible) while releasing the GIL. When `max_bytes` is set, reads at most `min(entry.size, max_bytes)` bytes while still validating full entry payload bounds (`BigFormatError`); raises `ValueError` if `max_bytes < 0` and emits a `UserWarning` returning `b""` when `max_bytes == 0`.
-  * `stream_entry(entry: str | BigEntry, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams an entry payload in up to 1 MiB zero-copy `memoryview` chunks (released automatically after each callback return) without materializing the entire asset in RAM; returning `False` stops streaming early without throwing.
+  * `resolve(entry_name: str) -> BigEntry`: $O(1)$ case-insensitive metadata lookup with slash normalisation (raises `BigEntryNotFoundError` if absent).
+  * `read_entry(entry: str | BigEntry, max_bytes: int | None = None, *, offset: int = 0) -> bytes`: Reads a single entry directly into memory as `bytes` (Buffer Protocol compatible) while releasing the GIL. Validates `0 <= offset <= entry.size` (`ValueError` otherwise) and full entry payload bounds (`BigFormatError`), reading `min(entry.size - offset, max_bytes)` bytes (or all remaining bytes when `max_bytes` is `None`) so large entries can be paginated without materialising them in RAM. Raises `ValueError` if `max_bytes < 0` and emits a `UserWarning` returning `b""` when `max_bytes == 0` (reading at `offset == entry.size` returns `b""` cleanly without warning).
+  * `extract_entry_to_file(entry_name: str | BigEntry, destination_file: str | os.PathLike[str], *, progress_callback=None, atomic: bool = True) -> int`: Streams a single entry directly to `destination_file` in up to 1 MiB chunks while releasing the GIL and returns the byte count written. When `atomic=True`, writes to a sibling `.lotm_tmp` file and commits atomically via Win32 `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)`, removing the temp file and leaving any pre-existing destination intact on `BigCancelledError` or I/O failure. Rejects self-overwrite of the open source archive (`ValueError`), symlink destinations (`BigSecurityError`), directory targets, and missing parent directories (`ValueError`).
+  * `stream_entry(entry: str | BigEntry, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams an entry payload in up to 1 MiB zero-copy `memoryview` chunks (released automatically after each callback return) without materialising the entire asset in RAM; returning `False` stops streaming early without throwing.
   * `find_overwrites(output_dir, filter_pattern="") -> list[BigOverwriteEntry]`: Scans `output_dir` for existing file or directory collisions while releasing the GIL.
   * `extract_all(output_dir, progress_callback=None, filter_pattern="", create_directories=True, safe_mode=False) -> None`: Low-level native extraction routine used by `unpack()`.
 
@@ -229,7 +230,7 @@ def create_patch(
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
 ) -> None
 ```
-Writes a minimal standalone delta patch `.big` archive containing only entries that were added or modified in `target_archive`. Rejects overwriting any input or mounted overlay archive (`ValueError`).
+Writes a minimal standalone delta patch `.big` archive containing only entries that were added or modified in `target_archive`. Forwards `progress_callback` through both the comparison scan and final packing phases (supporting cooperative `BigCancelledError` cancellation in either phase). Rejects overwriting any input or mounted overlay archive (`ValueError`).
 
 ### `create_patch_to_memory(base_archive, target_archive, filter_pattern=None, progress_callback=None) -> bytes`
 ```python
@@ -240,7 +241,7 @@ def create_patch_to_memory(
     progress_callback: Callable[[ProgressReport], bool | None] | None = None,
 ) -> bytes
 ```
-In-memory counterpart to `create_patch()`, returning the serialized delta patch as `bytes`.
+In-memory counterpart to `create_patch()`, forwarding `progress_callback` across both comparison and packing phases and returning the serialised delta patch as `bytes`.
 
 ### `BigDiff`
 Low-level native comparison class exposing static overloads `BigDiff.compare(...)`, `BigDiff.create_patch(...)`, and `BigDiff.create_patch_to_memory(...)` for filesystem path pairs and all `BigArchive` / `BigOverlay` combinations.
@@ -267,7 +268,8 @@ Constructs a SAGE engine "last-wins" virtual file tree from either a directory (
   * `resolve_all(entry_name: str) -> list[BigOverlayEntry]`: Returns the full load-order override chain (oldest/base archive first, newest/winning archive last; raises `BigEntryNotFoundError` if absent).
   * `find_overwrites(output_dir, filter_pattern="") -> list[BigOverwriteEntry]`: Scans `output_dir` for existing file or directory collisions across winning overlay entries.
   * `extract_all(output_dir, progress_callback=None, filter_pattern="", create_directories=True, safe_mode=False) -> None`: Extracts winning overlay entries across mounted archives with optional transactional `safe_mode` rollback and `BigCancelledError` cancellation.
-  * `read_entry(entry_name: str, max_bytes: int | None = None) -> bytes`: Reads the winning payload (or bounded prefix) into memory.
+  * `read_entry(entry_name: str, max_bytes: int | None = None, *, offset: int = 0) -> bytes`: Reads the winning payload (or bounded slice starting at `offset`) into memory.
+  * `extract_entry_to_file(entry_name: str, destination_file: str | os.PathLike[str], *, progress_callback=None, atomic: bool = True) -> int`: Streams the effective winning overlay entry directly to `destination_file` (atomically via sibling `.lotm_tmp` when `atomic=True`) and returns bytes written, rejecting self-overwrite of any mounted archive (`ValueError`).
   * `stream_entry(entry_name: str, chunk_callback: Callable[[memoryview], bool | None]) -> None`: Streams the winning payload in chunks.
 
 Each `BigOverlayEntry` supports value semantics (`__eq__`, `__lt__`, `__hash__`) and exposes `.entry` (`BigEntry`), `.source_archive` (`Path`), `.override_count` (`int`), `.name`, `.size`, and `.offset`.

@@ -10,7 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 
 from lotm.ini import (
     AstNode,
@@ -33,6 +33,8 @@ from lotm.lua import (
 from .diagnostic_types import (
     _INHERITING_OBJECT_CLASSES_LOWER,
     CONSTRUCT_REFERENCE_PROPERTIES,
+    ENGINE_RESERVED_STR_CATEGORIES,
+    ENGINE_RESERVED_STR_PREFIXES,
     ENGINE_ROOT_CLASSES,
     EXTERNAL_ENTRYPOINT_CLASSES,
     OBJECT_TEMPLATE_CLASSES,
@@ -51,6 +53,7 @@ from .diagnostic_types import (
     ScriptReferenceKind,
     WorkspaceDiagnosticReport,
     _construct_namespace,
+    _is_engine_reserved_str_key,
     classify_construct_role,
 )
 from .duplicates import (
@@ -61,6 +64,7 @@ from .duplicates import (
 from .index import (
     WorkspaceIndex,
     _normalize_block_class,
+    _primary_construct_name,
 )
 from .preprocessor import (
     _format_block_label,
@@ -69,7 +73,14 @@ from .preprocessor import (
     _parse_define_text,
     _strip_script_comments,
 )
-from .sources import WorkspaceInput, WorkspaceSource
+from .sources import (
+    ProgressCallback,
+    WorkspaceDocumentsReleasedError,
+    WorkspaceInput,
+    WorkspaceSource,
+    _matches_glob,
+    _report_progress,
+)
 from .tracer import (
     _ensure_workspace_index,
     _extract_construct_tokens,
@@ -79,6 +90,8 @@ from .tracer import (
 
 __all__ = [
     "CONSTRUCT_REFERENCE_PROPERTIES",
+    "ENGINE_RESERVED_STR_CATEGORIES",
+    "ENGINE_RESERVED_STR_PREFIXES",
     "ENGINE_ROOT_CLASSES",
     "EXTERNAL_ENTRYPOINT_CLASSES",
     "OBJECT_TEMPLATE_CLASSES",
@@ -196,9 +209,12 @@ def _collect_missing_construct_references(
 ) -> tuple[MissingConstructReference, ...]:
     """Detect missing ChildObject/ObjectReskin parents and typed property targets."""
     defined_construct_keys: set[tuple[str, str]] = {
-        (_construct_namespace(d.block_class).lower(), d.name.lower())
+        (
+            _construct_namespace(d.delimiter).lower(),
+            _primary_construct_name(d).lower(),
+        )
         for d in index.constructs
-        if d.is_top_level and d.name
+        if d.is_top_level and _primary_construct_name(d)
     }
     defined_define_names: set[str] = {
         d.name.lower() for d in index.preprocessor.defines
@@ -214,12 +230,13 @@ def _collect_missing_construct_references(
         entry = index.get_entry(entry_key)
         assert entry is not None
         doc_is_root = doc.start_level == 0
-        stack: list[tuple[AstNode, tuple[str, ...]]] = [
-            (item, ()) for item in reversed(doc.items)
+        stack: list[tuple[AstNode, tuple[str, ...], tuple[int, ...]]] = [
+            (item, (), (item_idx,))
+            for item_idx, item in reversed(list(enumerate(doc.items)))
         ]
 
         while stack:
-            node, block_path = stack.pop()
+            node, block_path, node_path = stack.pop()
             enclosing = block_path[0] if block_path else None
 
             if isinstance(node, StatementNode):
@@ -247,6 +264,9 @@ def _collect_missing_construct_references(
                                         property_key=prop_key,
                                         enclosing_construct=enclosing,
                                         block_path=block_path,
+                                        source_line=node.source_line,
+                                        source_end_line=node.source_line,
+                                        node_path=node_path,
                                     )
                                 )
             elif isinstance(node, ConstructLevel):
@@ -273,11 +293,14 @@ def _collect_missing_construct_references(
                                     property_key=None,
                                     enclosing_construct=label,
                                     block_path=block_path,
+                                    source_line=node.source_line,
+                                    source_end_line=node.source_end_line,
+                                    node_path=node_path,
                                 )
                             )
                 child_path = (*block_path, label)
-                for child in reversed(node.items):
-                    stack.append((child, child_path))
+                for child_idx, child in reversed(list(enumerate(node.items))):
+                    stack.append((child, child_path, (*node_path, child_idx)))
 
     return tuple(missing)
 
@@ -514,10 +537,11 @@ def _collect_ini_script_targets(
     draw_scopes: dict[tuple[str, tuple[str, ...]], tuple[set[str], set[str], bool]] = {}
 
     for defn in index.constructs:
-        if not defn.name:
+        primary_name = _primary_construct_name(defn)
+        if not primary_name:
             continue
-        cls_lower = defn.block_class.lower()
-        name_lower = defn.name.lower()
+        cls_lower = defn.delimiter.lower()
+        name_lower = primary_name.lower()
         if defn.is_top_level:
             if cls_lower == "upgrade":
                 upgrades.add(name_lower)
@@ -815,10 +839,18 @@ def analyze_workspace(
     exclude_construct_classes: Collection[str] = (),
     reference_properties: Mapping[str, str] | None = None,
     include_scripts: bool = True,
+    include_ui: bool = True,
+    exclude_engine_str_keys: bool = True,
+    scan_binaries: bool = False,
+    binary_paths: Sequence[str | os.PathLike[str]] = (),
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
+    report_filter: str = "*",
+    report_orphans: bool | None = None,
     lua_dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
+    progress_callback: ProgressCallback | None = None,
+    include_archives: bool = True,
 ) -> WorkspaceDiagnosticReport:
     """
     Run orphan, missing-reference, patch-aware duplicate, and overlay diagnostics.
@@ -841,14 +873,37 @@ def analyze_workspace(
         Whether to scan standalone ``.lua`` files and ``BeginScript`` blocks for construct/``.str``
         references, cross-reference checks (``missing_script_references``), and Lua dialect/API
         diagnostics (``script_diagnostics``).
+    include_ui : bool, default=True
+        Whether to include ``.apt`` / ``.const`` UI references (``context="ui"``) when checking
+        ``.str`` localization usage and orphans.
+    exclude_engine_str_keys : bool, default=True
+        Whether to exempt engine-reserved ``.str`` categories and prefixes
+        (``ENGINE_RESERVED_STR_CATEGORIES``, ``ENGINE_RESERVED_STR_PREFIXES``) from
+        ``orphan_str_definitions``.
+    scan_binaries : bool, default=False
+        If True, also scan unpacked binaries (``game.dat``, ``*.exe``, ``*.dll``) in the
+        workspace root so binary-referenced ``.str`` keys are excluded from orphans.
+    binary_paths : Sequence[str | os.PathLike[str]], default=()
+        Optional explicit binary paths to scan for ``context="binary"`` ``.str`` references.
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root override when building a new index.
     strict : bool, default=False
         Whether to raise ``IniParseError`` / ``StrError`` / ``LuaError`` on malformed files when building a new index.
     filter_pattern : str, default="*"
         Optional glob pattern restricting indexed files when building a new index.
+    report_filter : str, default="*"
+        Optional glob pattern restricting which files' diagnostics are emitted after full-workspace
+        analysis, avoiding false-positive cross-file orphans during single-file linting.
+    report_orphans : bool | None, default=None
+        Explicit override for cross-file orphan diagnostics (``orphan_includes``,
+        ``orphan_constructs``, ``orphan_str_definitions``). When ``None``, orphans are automatically
+        suppressed if ``index.filter_pattern`` was narrowed (not ``"*"``).
     lua_dialect : LuaDialect | str, default="4.0"
         Target Lua version profile used when building a new index.
+    progress_callback : Callable[[WorkspaceProgress], bool | None] | None, default=None
+        Optional progress/cancellation callback invoked during indexing and analysis.
+    include_archives : bool, default=True
+        When `source_or_index` is a directory containing ``.big`` archives, automatically mount them.
 
     Returns
     -------
@@ -866,7 +921,18 @@ def analyze_workspace(
         strict=strict,
         filter_pattern=filter_pattern,
         lua_dialect=lua_dialect,
+        progress_callback=progress_callback,
+        include_archives=include_archives,
     )
+    if index.documents_released:
+        raise WorkspaceDocumentsReleasedError(
+            "Cannot analyze workspace after documents have been released."
+        )
+
+    emit_orphans = (
+        index.filter_pattern in ("", "*") if report_orphans is None else report_orphans
+    )
+    total_steps = 5
 
     # Unresolved and orphan .inc files
     unresolved_includes = tuple(index.preprocessor.get_unresolved_includes())
@@ -875,46 +941,90 @@ def analyze_workspace(
         for ref in index.preprocessor.includes
         if ref.resolved_entry is not None
     }
-    orphan_includes = tuple(
-        entry
-        for entry in index.scoped_entries
-        if entry.extension == ".inc" and entry.key not in included_target_keys
+    orphan_includes = (
+        tuple(
+            entry
+            for entry in index.scoped_entries
+            if entry.extension == ".inc" and entry.key not in included_target_keys
+        )
+        if emit_orphans
+        else ()
+    )
+    _report_progress(
+        progress_callback,
+        current_file="includes",
+        files_processed=1,
+        total_files=total_steps,
+        phase="analyzing",
     )
 
     # Orphan constructs restricted to active referenceable classes
-    base_classes = (
-        REFERENCEABLE_CONSTRUCT_CLASSES
-        if orphan_construct_classes is None
-        else orphan_construct_classes
-    )
-    active_orphan_classes = {
-        _normalize_block_class(c).lower() for c in base_classes
-    } - {_normalize_block_class(c).lower() for c in exclude_construct_classes}
+    if emit_orphans:
+        base_classes = (
+            REFERENCEABLE_CONSTRUCT_CLASSES
+            if orphan_construct_classes is None
+            else orphan_construct_classes
+        )
+        active_orphan_classes = {
+            _normalize_block_class(c).lower() for c in base_classes
+        } - {_normalize_block_class(c).lower() for c in exclude_construct_classes}
 
-    referenced_tokens = _collect_referenced_construct_tokens(
-        index, include_scripts=include_scripts
-    )
-    orphan_constructs = tuple(
-        defn
-        for defn in index.constructs
-        if defn.is_top_level
-        and defn.name
-        and defn.block_class.lower() in active_orphan_classes
-        and defn.name.lower() not in referenced_tokens
+        referenced_tokens = _collect_referenced_construct_tokens(
+            index, include_scripts=include_scripts
+        )
+        orphan_constructs = tuple(
+            defn
+            for defn in index.constructs
+            if defn.is_top_level
+            and _primary_construct_name(defn)
+            and defn.delimiter.lower() in active_orphan_classes
+            and _primary_construct_name(defn).lower() not in referenced_tokens
+        )
+    else:
+        orphan_constructs = ()
+    _report_progress(
+        progress_callback,
+        current_file="constructs",
+        files_processed=2,
+        total_files=total_steps,
+        phase="analyzing",
     )
 
     # Orphan and missing .str localization references
-    all_str_refs = collect_all_str_references(index, include_scripts=include_scripts)
+    all_str_refs = collect_all_str_references(
+        index,
+        include_scripts=include_scripts,
+        include_ui=include_ui,
+        scan_binaries=scan_binaries,
+        binary_paths=binary_paths,
+    )
     referenced_str_keys = {ref.key.lower() for ref in all_str_refs}
     defined_str_keys = {str_def.key.lower() for str_def in index.str_definitions}
 
-    orphan_str_definitions = tuple(
-        str_def
-        for str_def in index.str_definitions
-        if str_def.key.lower() not in referenced_str_keys
+    orphan_str_definitions = (
+        tuple(
+            str_def
+            for str_def in index.str_definitions
+            if str_def.key.lower() not in referenced_str_keys
+            and not (
+                exclude_engine_str_keys
+                and _is_engine_reserved_str_key(str_def.category, str_def.key)
+            )
+        )
+        if emit_orphans
+        else ()
     )
     missing_str_references = tuple(
-        ref for ref in all_str_refs if ref.key.lower() not in defined_str_keys
+        ref
+        for ref in all_str_refs
+        if ref.context != "binary" and ref.key.lower() not in defined_str_keys
+    )
+    _report_progress(
+        progress_callback,
+        current_file="strings",
+        files_processed=3,
+        total_files=total_steps,
+        phase="analyzing",
     )
 
     # Missing construct references
@@ -942,6 +1052,13 @@ def analyze_workspace(
         for entry in index.scoped_entries
         if entry.override_count > 0
     )
+    _report_progress(
+        progress_callback,
+        current_file="duplicates",
+        files_processed=4,
+        total_files=total_steps,
+        phase="analyzing",
+    )
 
     # Lua script cross-references and dialect/SAGE API diagnostics
     patched_object_names = {
@@ -955,9 +1072,87 @@ def analyze_workspace(
         else ()
     )
     script_diagnostics = _collect_script_diagnostics(index) if include_scripts else ()
+    _report_progress(
+        progress_callback,
+        current_file="scripts",
+        files_processed=5,
+        total_files=total_steps,
+        phase="analyzing",
+    )
+
+    parse_errors = index.parse_errors
+    if report_filter and report_filter != "*":
+        parse_errors = tuple(
+            e for e in parse_errors if _matches_glob(e.entry.path, report_filter)
+        )
+        unresolved_includes = tuple(
+            r
+            for r in unresolved_includes
+            if _matches_glob(r.source_entry.path, report_filter)
+        )
+        orphan_includes = tuple(
+            e for e in orphan_includes if _matches_glob(e.path, report_filter)
+        )
+        orphan_constructs = tuple(
+            d
+            for d in orphan_constructs
+            if _matches_glob(d.source_entry.path, report_filter)
+        )
+        orphan_str_definitions = tuple(
+            s
+            for s in orphan_str_definitions
+            if _matches_glob(s.source_entry.path, report_filter)
+        )
+        missing_construct_references = tuple(
+            m
+            for m in missing_construct_references
+            if _matches_glob(m.source_entry.path, report_filter)
+        )
+        missing_str_references = tuple(
+            r
+            for r in missing_str_references
+            if _matches_glob(r.source_entry.path, report_filter)
+        )
+        duplicate_constructs = tuple(
+            dup
+            for dup in duplicate_constructs
+            if any(
+                _matches_glob(d.source_entry.path, report_filter)
+                for d in dup.declarations
+            )
+        )
+        duplicate_defines = tuple(
+            dup
+            for dup in duplicate_defines
+            if any(
+                _matches_glob(d.source_entry.path, report_filter)
+                for d in dup.definitions
+            )
+        )
+        duplicate_str_definitions = tuple(
+            dup
+            for dup in duplicate_str_definitions
+            if any(
+                _matches_glob(d.source_entry.path, report_filter)
+                for d in dup.definitions
+            )
+        )
+        shadowed_entries = tuple(
+            s for s in shadowed_entries if _matches_glob(s.entry.path, report_filter)
+        )
+        missing_script_references = tuple(
+            m
+            for m in missing_script_references
+            if _matches_glob(m.source_entry.path, report_filter)
+        )
+        script_diagnostics = tuple(
+            s
+            for s in script_diagnostics
+            if _matches_glob(s.source_entry.path, report_filter)
+        )
 
     return WorkspaceDiagnosticReport(
-        parse_errors=index.parse_errors,
+        parse_errors=parse_errors,
         unresolved_includes=unresolved_includes,
         orphan_includes=orphan_includes,
         orphan_constructs=orphan_constructs,

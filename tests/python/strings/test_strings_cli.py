@@ -16,13 +16,13 @@ import pytest
 import lotm.cli as umbrella_cli
 
 
-def test_strings_cli_check_syntax_and_format(
+def test_strings_cli_check_syntax_warnings_and_format(
     str_mod_directory: Path,
     malformed_str_file: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Verify `lotm strings check` across clean, syntax-broken, unformatted, diff, report-output, and fatal inputs."""
+    """Verify `lotm strings check` across clean, warnings, syntax-broken, unformatted, diff, report-output, and fatal inputs."""
     # Clean syntax check on directory
     rc_clean = umbrella_cli.main(["strings", "check", str(str_mod_directory)])
     assert rc_clean == umbrella_cli.EXIT_SUCCESS
@@ -30,15 +30,29 @@ def test_strings_cli_check_syntax_and_format(
     assert "Checked 2 file(s): 2 clean, 0 with syntax errors." in stdout
     assert stderr == ""
 
-    # Already-formatted file passes --format check cleanly
+    # Already-formatted file passes --format and --warnings checks cleanly
     extra_file = str_mod_directory / "sub" / "extra.str"
     rc_fmt_ok = umbrella_cli.main(
-        ["strings", "check", str(extra_file), "--format", "--canonical"]
+        ["strings", "check", str(extra_file), "--format", "--canonical", "--warnings"]
     )
     assert rc_fmt_ok == umbrella_cli.EXIT_SUCCESS
     stdout_fmt_ok, stderr_fmt_ok = capsys.readouterr()
-    assert "1 clean, 0 would reformat." in stdout_fmt_ok
+    assert "1 clean, 0 with warnings, 0 would reformat." in stdout_fmt_ok
     assert stderr_fmt_ok == ""
+
+    # Duplicate-key file fails --warnings cleanly without modifying disk
+    dup_file = tmp_path / "duplicates.str"
+    dup_file.write_text(
+        'OBJECT:Hero\n    "Aragorn"\nEnd\n\nobject:hero\n    "Strider"\nEnd\n\n',
+        encoding="utf-8",
+    )
+    rc_warn = umbrella_cli.main(["strings", "check", str(dup_file), "--warnings"])
+    assert rc_warn == umbrella_cli.EXIT_ERROR
+    stdout_warn, stderr_warn = capsys.readouterr()
+    assert stdout_warn == ""
+    assert "Checked 1 file(s): 0 clean, 1 with warnings." in stderr_warn
+    assert "(1 warning(s)):" in stderr_warn
+    assert "[warning] [duplicate-key]" in stderr_warn
 
     # Unformatted file fails --format / --diff without mutating disk
     messy_file = tmp_path / "messy.str"
@@ -76,9 +90,14 @@ def test_strings_cli_check_syntax_and_format(
     stdout_out, _ = capsys.readouterr()
     assert "Check report written to" in stdout_out
 
-    # Format check on unsupported file catches StrError cleanly as a fatal finding
+    # Unsupported file triggers fatal StrError cleanly under both --syntax and --format
     bad_ext = tmp_path / "bad.txt"
     bad_ext.write_text("not a str", encoding="utf-8")
+    rc_fatal_syn = umbrella_cli.main(["strings", "check", str(bad_ext)])
+    assert rc_fatal_syn == umbrella_cli.EXIT_ERROR
+    _, stderr_fatal_syn = capsys.readouterr()
+    assert "Fatal error while processing" in stderr_fatal_syn
+
     rc_fatal = umbrella_cli.main(["strings", "check", str(bad_ext), "--format"])
     assert rc_fatal == umbrella_cli.EXIT_ERROR
     _, stderr_fatal = capsys.readouterr()

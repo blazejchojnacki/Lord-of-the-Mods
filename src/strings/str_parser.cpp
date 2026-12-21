@@ -124,14 +124,19 @@ namespace lotm::strings {
             std::string_view file_path,
             std::string_view content_view,
             bool strict,
-            lotm::core::TextEncoding detected_encoding
+            const lotm::core::SourceTextMetadata& source_meta
         ) {
             StrDocument doc;
             doc.name = std::string{ file_path };
-            doc.source_encoding = std::string{ lotm::core::encoding_name(detected_encoding) };
+            doc.source_encoding = std::string{ lotm::core::encoding_name(source_meta.encoding) };
+            doc.source_line_ending = source_meta.line_ending;
+            doc.has_bom = source_meta.has_bom;
+            doc.has_trailing_newline = source_meta.has_trailing_newline;
 
             std::optional<StrEntry> active_entry = std::nullopt;
             std::string last_comment;
+            std::size_t last_comment_start_line = 0;
+            std::size_t last_comment_end_line = 0;
             std::vector<std::string_view> words_scratch;
 
             struct OrphanSpan {
@@ -174,19 +179,29 @@ namespace lotm::strings {
 
                 if (code_trimmed.empty()) {
                     if (!inline_comment.empty()) {
-                        if (!last_comment.empty()) {
+                        if (last_comment.empty()) {
+                            last_comment_start_line = line_num;
+                        }
+                        else {
                             last_comment.push_back('\n');
                         }
                         last_comment.append(inline_comment);
+                        last_comment_end_line = line_num;
                     }
                     if (!last_comment.empty() && trim_view(raw_line).empty()) {
                         if (active_entry.has_value()) {
-                            active_entry->items.emplace_back(CommentNode{ std::move(last_comment) });
+                            active_entry->items.emplace_back(
+                                CommentNode{ std::move(last_comment), last_comment_start_line, last_comment_end_line }
+                            );
                         }
                         else {
-                            doc.entries.emplace_back(CommentNode{ std::move(last_comment) });
+                            doc.entries.emplace_back(
+                                CommentNode{ std::move(last_comment), last_comment_start_line, last_comment_end_line }
+                            );
                         }
                         last_comment.clear();
+                        last_comment_start_line = 0;
+                        last_comment_end_line = 0;
                     }
                     return;
                 }
@@ -229,22 +244,32 @@ namespace lotm::strings {
                         std::move(ident),
                         std::move(last_comment),
                         inline_comment,
-                        std::string{ DEFAULT_END },
                         "",
-                        {}
+                        "",
+                        {},
+                        line_num,
+                        0
                     };
                     last_comment.clear();
+                    last_comment_start_line = 0;
+                    last_comment_end_line = 0;
                     return;
                 }
 
                 if (!last_comment.empty()) {
                     if (active_entry.has_value()) {
-                        active_entry->items.emplace_back(CommentNode{ std::move(last_comment) });
+                        active_entry->items.emplace_back(
+                            CommentNode{ std::move(last_comment), last_comment_start_line, last_comment_end_line }
+                        );
                     }
                     else {
-                        doc.entries.emplace_back(CommentNode{ std::move(last_comment) });
+                        doc.entries.emplace_back(
+                            CommentNode{ std::move(last_comment), last_comment_start_line, last_comment_end_line }
+                        );
                     }
                     last_comment.clear();
+                    last_comment_start_line = 0;
+                    last_comment_end_line = 0;
                 }
 
                 split_whitespace_views(code_trimmed, words_scratch);
@@ -253,7 +278,9 @@ namespace lotm::strings {
                         if (orphan_span.has_value() && orphan_span->end_line > orphan_span->start_line) {
                             orphan_span->end_line = line_num;
                             flush_orphan_span();
-                            doc.entries.emplace_back(StatementNode{ join_views(words_scratch), inline_comment });
+                            doc.entries.emplace_back(
+                                StatementNode{ join_views(words_scratch), inline_comment, line_num, line_num }
+                            );
                             return;
                         }
                         flush_orphan_span();
@@ -265,18 +292,21 @@ namespace lotm::strings {
                         if (strict) {
                             throw StrParseError(err_msg);
                         }
-                        doc.entries.emplace_back(StatementNode{ join_views(words_scratch), inline_comment });
+                        doc.entries.emplace_back(
+                            StatementNode{ join_views(words_scratch), inline_comment, line_num, line_num }
+                        );
                     }
                     else {
                         active_entry->end_token = join_views(words_scratch);
                         active_entry->end_comment = inline_comment;
+                        active_entry->source_end_line = line_num;
                         doc.entries.emplace_back(std::move(*active_entry));
                         active_entry.reset();
                     }
                     return;
                 }
 
-                StatementNode stmt{ join_views(words_scratch), inline_comment };
+                StatementNode stmt{ join_views(words_scratch), inline_comment, line_num, line_num };
                 if (active_entry.has_value()) {
                     active_entry->items.emplace_back(std::move(stmt));
                 }
@@ -305,10 +335,14 @@ namespace lotm::strings {
 
             if (!last_comment.empty()) {
                 if (active_entry.has_value()) {
-                    active_entry->items.emplace_back(CommentNode{ std::move(last_comment) });
+                    active_entry->items.emplace_back(
+                        CommentNode{ std::move(last_comment), last_comment_start_line, last_comment_end_line }
+                    );
                 }
                 else {
-                    doc.entries.emplace_back(CommentNode{ std::move(last_comment) });
+                    doc.entries.emplace_back(
+                        CommentNode{ std::move(last_comment), last_comment_start_line, last_comment_end_line }
+                    );
                 }
                 last_comment.clear();
             }
@@ -334,10 +368,19 @@ namespace lotm::strings {
     StrDocument StrParser::parse_file(
         std::string_view file_path,
         bool strict,
-        std::optional<std::string_view> file_content
+        std::optional<std::string_view> file_content,
+        std::optional<std::size_t> max_bytes
     ) {
         if (!ends_with_ci(file_path, ".str")) {
             throw StrParseError("Invalid .str file path or extension: " + std::string{ file_path });
+        }
+
+        const std::size_t effective_max = max_bytes.value_or(MAX_STR_FILE_SIZE);
+        if (effective_max > MAX_STR_FILE_SIZE) {
+            throw std::invalid_argument(
+                "max_bytes (" + std::to_string(effective_max) +
+                ") exceeds MAX_STR_FILE_SIZE (" + std::to_string(MAX_STR_FILE_SIZE) + ")."
+            );
         }
 
         std::optional<lotm::core::MMapFile> mmap;
@@ -351,7 +394,7 @@ namespace lotm::strings {
                 throw StrIoError("Localization file not found: " + std::string{ file_path });
             }
             try {
-                mmap.emplace(fs_path, MAX_STR_FILE_SIZE);
+                mmap.emplace(fs_path, effective_max);
             }
             catch (const lotm::core::FileSizeLimitError& err) {
                 throw StrSecurityError(err.what());
@@ -364,29 +407,30 @@ namespace lotm::strings {
 
         std::string transcoded_buffer;
         std::string_view content_view;
-        lotm::core::TextEncoding detected = lotm::core::TextEncoding::Utf8;
+        lotm::core::SourceTextMetadata source_meta{};
         try {
             content_view = lotm::core::prepare_utf8_view(
-                raw_view, transcoded_buffer, MAX_STR_FILE_SIZE, &detected
+                raw_view, transcoded_buffer, effective_max, nullptr, &source_meta
             );
         }
         catch (const lotm::core::FileSizeLimitError& err) {
             throw StrSecurityError(err.what());
         }
 
-        return parse_utf8_view(file_path, content_view, strict, detected);
+        return parse_utf8_view(file_path, content_view, strict, source_meta);
     }
 
     StrDocument StrParser::parse_buffer(
         std::string_view file_path,
         std::span<const uint8_t> buffer,
-        bool strict
+        bool strict,
+        std::optional<std::size_t> max_bytes
     ) {
         const std::string_view raw_view(
             buffer.empty() ? "" : reinterpret_cast<const char*>(buffer.data()),
             buffer.size()
         );
-        return parse_file(file_path, strict, raw_view);
+        return parse_file(file_path, strict, raw_view, max_bytes);
     }
 
     std::vector<std::string> scan_str_for_errors(std::string_view file_path) {

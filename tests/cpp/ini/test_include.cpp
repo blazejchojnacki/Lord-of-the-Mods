@@ -8,8 +8,11 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+
 #include "ini/parser.hpp"
 #include "test_utils.hpp"
+#include <core/path_utils.hpp>
+
 #include <algorithm>
 
 using namespace lotm::ini;
@@ -64,11 +67,11 @@ TEST_CASE("Virtual chroot #include path validation and traversal defense", "[ini
 
     // Windows specific. Change for POSIX
     SECTION("Handles case-insensitive drive/folder matching on Windows") {
-        std::string upper_root_str = vroot.string();
+        std::string upper_root_str = lotm::core::to_utf8(vroot);
         std::ranges::transform(upper_root_str, upper_root_str.begin(), [](unsigned char c) {
             return static_cast<char>(std::toupper(c));
             });
         const IncludeNode local_node{ "\"local_macros.inc\"" };
-        CHECK_NOTHROW(validate_include(local_node, current_ini, fs::path{ upper_root_str }));
+        CHECK_NOTHROW(validate_include(local_node, current_ini, lotm::core::utf8_to_path(upper_root_str)));
     }
 }

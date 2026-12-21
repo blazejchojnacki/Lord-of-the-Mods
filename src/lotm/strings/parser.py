@@ -17,6 +17,7 @@ from lotm._core import strings as _strings
 
 CommentNode = _strings.CommentNode
 StatementNode = _strings.StatementNode
+StrDiagnostic = _strings.StrDiagnostic
 StrEntry = _strings.StrEntry
 StrDocument = _strings.StrDocument
 StrFormatOptions = _strings.StrFormatOptions
@@ -38,6 +39,7 @@ def parse_str(
     *,
     strict: bool = False,
     file_content: str | Buffer | None = None,
+    max_bytes: int | None = None,
 ) -> StrDocument:
     """
     Parse a SAGE `.str` localization file into a dedicated `StrDocument` AST.
@@ -52,6 +54,9 @@ def parse_str(
     file_content : str | Buffer | None, default=None
         Optional in-memory string or binary buffer protocol object (`bytes`, `bytearray`,
         `memoryview`). Reads via Win32 memory mapping from disk when `None`.
+    max_bytes : int | None, default=None
+        Optional upper bound in bytes (between ``0`` and ``MAX_STR_FILE_SIZE``) checked
+        on the opened handle before memory-mapping or parsing.
 
     Returns
     -------
@@ -65,7 +70,9 @@ def parse_str(
     StrIoError
         If `file_content` is `None` and the file cannot be opened or mapped from disk.
     StrSecurityError
-        If the file exceeds `MAX_STR_FILE_SIZE` or legacy 32-bit SAGE buffer limits.
+        If the file exceeds `max_bytes`, `MAX_STR_FILE_SIZE`, or legacy 32-bit SAGE buffer limits.
+    ValueError
+        If `max_bytes` is negative or exceeds `MAX_STR_FILE_SIZE`.
 
     Examples
     --------
@@ -74,5 +81,9 @@ def parse_str(
     1
     """
     if isinstance(file_content, Buffer):
-        return _strings.parse_str_buffer(os.fspath(file_path), strict, file_content)
-    return StrParser.parse_file(os.fspath(file_path), strict, file_content)
+        return _strings.parse_str_buffer(
+            os.fspath(file_path), strict, file_content, max_bytes=max_bytes
+        )
+    return StrParser.parse_file(
+        os.fspath(file_path), strict, file_content, max_bytes=max_bytes
+    )

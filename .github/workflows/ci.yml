@@ -154,7 +154,7 @@ jobs:
             & $venvLotm --help | Out-Null
             & $venvLotmBig --help | Out-Null
             & $venvPython -m lotm --help | Out-Null
-            & $venvPython -c "import lotm, lotm.big, lotm.ini, lotm.lua, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+            & $venvPython -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
             & $venvPython -m pip install mypy pytest
             & $venvPython -m mypy (Join-Path "${{ github.workspace }}" "src\lotm")
             & $venvPython -m pytest --doctest-modules --pyargs lotm
@@ -190,10 +190,7 @@ jobs:
           lotm-big overlay --help
           python -m lotm --help
           python -m lotm.big --help
-          python -c "import lotm.lua; assert hasattr(lotm.lua, 'parse_lua')"
-          python -c "import lotm.pipeline; assert hasattr(lotm.pipeline, 'ArchiveEditor')"
-          python -c "import lotm.strings; assert hasattr(lotm.strings, 'parse_str')"
-          python -c "import lotm.workspace; assert hasattr(lotm.workspace, 'analyze_workspace')"
+          python -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
 
   stable-abi-smoke-test:
     name: Stable ABI Smoke Test (Windows, Python ${{ matrix.python-version }})
@@ -226,4 +223,4 @@ jobs:
           lotm --help | Out-Null
           lotm lua --help | Out-Null
           lotm-big --help | Out-Null
-          python -c "import lotm, lotm.big, lotm.ini, lotm.lua, lotm.strings, lotm.pipeline, lotm.workspace; assert lotm.__version__"
+          python -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"

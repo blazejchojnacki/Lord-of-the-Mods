@@ -33,6 +33,9 @@ def test_pipeline_public_exports() -> None:
         "LuaValidateStage",
         "StrAstStage",
         "TransformResult",
+        "open_ini_from_big",
+        "open_lua_from_big",
+        "open_str_from_big",
         "transform_archive",
     }
     assert set(pipeline.__all__) == expected

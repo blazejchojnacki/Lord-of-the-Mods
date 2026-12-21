@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -69,6 +70,88 @@ namespace lotm::big::detail {
             }
             else {
                 ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+            }
+        }
+
+        void stream_entry_payload_to_stream(
+            std::ifstream& file,
+            const BigEntry& entry,
+            std::ofstream& out_file,
+            const std::filesystem::path& target_path,
+            std::vector<char>& buffer,
+            uint64_t& total_bytes_transferred,
+            uint64_t total_archive_size,
+            const ProgressCallback& progress_callback,
+            bool remove_on_cancel
+        ) {
+            if (entry.size > 0) {
+                file.seekg(entry.offset, std::ios::beg);
+                if (!file) {
+                    throw BigArchiveError("Failed to seek to offset for file: " + entry.name);
+                }
+
+                // Stream payload through reusable chunk buffer
+                uint32_t remaining = entry.size;
+                uint64_t file_bytes_transferred = 0;
+                while (remaining > 0) {
+                    const auto chunk_size = static_cast<std::streamsize>(
+                        std::min<std::size_t>(remaining, buffer.size()));
+                    file.read(buffer.data(), chunk_size);
+
+                    if (!file || file.gcount() != chunk_size) {
+                        throw BigArchiveError("Failed to read payload for file: " + entry.name);
+                    }
+
+                    out_file.write(buffer.data(), chunk_size);
+                    if (!out_file) {
+                        throw BigArchiveError("Failed to write extracted file: " + to_utf8(target_path));
+                    }
+
+                    remaining -= static_cast<uint32_t>(chunk_size);
+                    file_bytes_transferred += static_cast<uint64_t>(chunk_size);
+                    total_bytes_transferred += static_cast<uint64_t>(chunk_size);
+
+                    if (progress_callback) {
+                        const ProgressReport report{
+                            entry.name,
+                            file_bytes_transferred,
+                            entry.size,
+                            total_bytes_transferred,
+                            total_archive_size
+                        };
+                        if (!progress_callback(report)) {
+                            if (remove_on_cancel) {
+                                out_file.close();
+                                std::error_code rm_ec;
+                                std::filesystem::remove(target_path, rm_ec);
+                            }
+                            throw BigCancelledError("Operation cancelled by progress callback.");
+                        }
+                    }
+                }
+            }
+
+            out_file.flush();
+            if (!out_file) {
+                throw BigArchiveError("Failed to flush extracted file: " + to_utf8(target_path));
+            }
+
+            if (entry.size == 0 && progress_callback) {
+                const ProgressReport report{
+                    entry.name,
+                    0,
+                    0,
+                    total_bytes_transferred,
+                    total_archive_size
+                };
+                if (!progress_callback(report)) {
+                    if (remove_on_cancel) {
+                        out_file.close();
+                        std::error_code rm_ec;
+                        std::filesystem::remove(target_path, rm_ec);
+                    }
+                    throw BigCancelledError("Operation cancelled by progress callback.");
+                }
             }
         }
     } // namespace
@@ -193,71 +276,143 @@ namespace lotm::big::detail {
             throw BigArchiveError("Cannot create output file: " + to_utf8(target_path));
         }
 
-        if (entry.size > 0) {
-            file.seekg(entry.offset, std::ios::beg);
-            if (!file) {
-                throw BigArchiveError("Failed to seek to offset for file: " + entry.name);
+        stream_entry_payload_to_stream(
+            file,
+            entry,
+            out_file,
+            target_path,
+            buffer,
+            total_bytes_transferred,
+            total_archive_size,
+            progress_callback,
+            true
+        );
+    }
+
+    uint64_t extract_single_entry_to_file(
+        std::ifstream& file,
+        const BigEntry& entry,
+        const std::filesystem::path& destination_file,
+        const ProgressCallback& progress_callback,
+        bool atomic
+    ) {
+        if (destination_file.empty()) {
+            throw std::invalid_argument("Destination file path cannot be empty.");
+        }
+
+        const std::filesystem::path filename = destination_file.filename();
+        if (filename.empty() || filename == "." || filename == "..") {
+            throw std::invalid_argument(
+                "Target output path must include a file name: " + to_utf8(destination_file)
+            );
+        }
+
+        std::error_code st_ec;
+        const auto dest_st = std::filesystem::symlink_status(destination_file, st_ec);
+        if (!st_ec && std::filesystem::exists(dest_st)) {
+            if (std::filesystem::is_symlink(dest_st)) {
+                throw BigSecurityError(
+                    "Cannot overwrite symlink destination: " + to_utf8(destination_file)
+                );
             }
-
-            // Stream payload through reusable chunk buffer
-            uint32_t remaining = entry.size;
-            uint64_t file_bytes_transferred = 0;
-            while (remaining > 0) {
-                const auto chunk_size = static_cast<std::streamsize>(
-                    std::min<std::size_t>(remaining, buffer.size()));
-                file.read(buffer.data(), chunk_size);
-
-                if (!file || file.gcount() != chunk_size) {
-                    throw BigArchiveError("Failed to read payload for file: " + entry.name);
-                }
-
-                out_file.write(buffer.data(), chunk_size);
-                if (!out_file) {
-                    throw BigArchiveError("Failed to write extracted file: " + to_utf8(target_path));
-                }
-
-                remaining -= static_cast<uint32_t>(chunk_size);
-                file_bytes_transferred += static_cast<uint64_t>(chunk_size);
-                total_bytes_transferred += static_cast<uint64_t>(chunk_size);
-
-                if (progress_callback) {
-                    const ProgressReport report{
-                        entry.name,
-                        file_bytes_transferred,
-                        entry.size,
-                        total_bytes_transferred,
-                        total_archive_size
-                    };
-                    if (!progress_callback(report)) {
-                        out_file.close();
-                        std::error_code rm_ec;
-                        std::filesystem::remove(target_path, rm_ec);
-                        throw BigCancelledError("Operation cancelled by progress callback.");
-                    }
-                }
+            if (std::filesystem::is_directory(dest_st)) {
+                throw std::invalid_argument(
+                    "Target output path cannot be a directory: " + to_utf8(destination_file)
+                );
             }
         }
 
-        out_file.flush();
-        if (!out_file) {
-            throw BigArchiveError("Failed to flush extracted file: " + to_utf8(target_path));
+        const std::filesystem::path parent_dir = destination_file.parent_path();
+        if (!parent_dir.empty()) {
+            std::error_code parent_ec;
+            const auto parent_st = std::filesystem::status(parent_dir, parent_ec);
+            if (parent_ec || !std::filesystem::exists(parent_st)) {
+                throw std::invalid_argument(
+                    "Target output directory does not exist: " + to_utf8(parent_dir)
+                );
+            }
+            if (!std::filesystem::is_directory(parent_st)) {
+                throw std::invalid_argument(
+                    "Target output directory is not a directory: " + to_utf8(parent_dir)
+                );
+            }
         }
 
-        if (entry.size == 0 && progress_callback) {
-            const ProgressReport report{
-                entry.name,
-                0,
-                0,
+        std::vector<char> buffer(std::min<std::size_t>(entry.size, EXTRACT_CHUNK_SIZE));
+        uint64_t total_bytes_transferred = 0;
+        const uint64_t total_size = static_cast<uint64_t>(entry.size);
+
+        if (!atomic) {
+            std::ofstream out_file(destination_file, std::ios::binary);
+            if (!out_file.is_open()) {
+                throw BigArchiveError("Cannot create output file: " + to_utf8(destination_file));
+            }
+            stream_entry_payload_to_stream(
+                file,
+                entry,
+                out_file,
+                destination_file,
+                buffer,
                 total_bytes_transferred,
-                total_archive_size
-            };
-            if (!progress_callback(report)) {
-                out_file.close();
-                std::error_code rm_ec;
-                std::filesystem::remove(target_path, rm_ec);
-                throw BigCancelledError("Operation cancelled by progress callback.");
+                total_size,
+                progress_callback,
+                true
+            );
+            out_file.close();
+            if (!out_file) {
+                throw BigArchiveError("Failed to close extracted file: " + to_utf8(destination_file));
+            }
+            return total_size;
+        }
+
+        struct TempFileGuard {
+            std::filesystem::path path;
+            bool committed{ false };
+
+            ~TempFileGuard() noexcept {
+                if (!committed && !path.empty()) {
+                    std::error_code rm_ec;
+                    std::filesystem::remove(path, rm_ec);
+                }
+            }
+        };
+
+        const std::string base_name = to_utf8(filename);
+        const std::string tmp_name = "." + base_name + "." +
+            std::to_string(current_process_id()) + "." +
+            std::to_string(next_staging_seq()) + ".lotm_tmp";
+        TempFileGuard temp_guard{ parent_dir / lotm::core::utf8_to_path(tmp_name), false };
+
+        {
+            std::ofstream out_file(temp_guard.path, std::ios::binary);
+            if (!out_file.is_open()) {
+                throw BigArchiveError("Cannot create output file: " + to_utf8(destination_file));
+            }
+            stream_entry_payload_to_stream(
+                file,
+                entry,
+                out_file,
+                destination_file,
+                buffer,
+                total_bytes_transferred,
+                total_size,
+                progress_callback,
+                false
+            );
+            out_file.close();
+            if (!out_file) {
+                throw BigArchiveError("Failed to close extracted file: " + to_utf8(destination_file));
             }
         }
+
+        std::error_code mv_ec;
+        move_file_replace(temp_guard.path, destination_file, mv_ec);
+        if (mv_ec) {
+            throw BigArchiveError("Cannot commit extracted file: " + to_utf8(destination_file));
+        }
+
+        temp_guard.committed = true;
+        return total_size;
     }
 
     std::vector<std::filesystem::path> create_output_dir_tracked(

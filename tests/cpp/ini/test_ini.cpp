@@ -11,6 +11,7 @@
 
 #include "ini/parser.hpp"
 #include "test_utils.hpp"
+#include <core/path_utils.hpp>
 
 using namespace lotm::ini;
 using namespace lotm::ini::testing;
@@ -213,7 +214,7 @@ TEST_CASE("ConstructFile INI/INC parser features, special blocks, and depth secu
         // Disk-backed construct_with_metadata
         const fs::path disk_inc = temp.write_file("disk_meta.inc", "CustomInner DiskBlock\nEnd\n");
         ConstructFile disk_meta;
-        disk_meta.name = disk_inc.string();
+        disk_meta.name = lotm::core::to_utf8(disk_inc);
         disk_meta.delimiters = {
             DelimiterGroup{ std::vector<std::vector<std::string>>{ { "CustomRoot" },{ "CustomInner" } } }
         };

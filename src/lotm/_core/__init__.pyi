@@ -7,6 +7,41 @@ Part of the Lord of the Mods (lotm) project.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 
+from typing import Literal, TypeAlias
+
 from . import big, ini, lua, strings
 
-__all__ = ["big", "ini", "lua", "strings"]
+LineEndingLiteral: TypeAlias = Literal["\r\n", "\n"]
+
+class EncodingError(ValueError): ...
+
+class EncodeResult:
+    @property
+    def data(self) -> bytes: ...
+    @property
+    def encoding(self) -> str: ...
+    @property
+    def fell_back_to_utf8(self) -> bool: ...
+    @property
+    def warning(self) -> str | None: ...
+    def __eq__(self, other: object) -> bool: ...
+
+def encode_text(
+    text: str,
+    *,
+    encoding: str = "utf-8",
+    line_ending: LineEndingLiteral | None = None,
+    strict_encoding: bool = True,
+    context: str = "",
+) -> EncodeResult: ...
+
+__all__ = [
+    "EncodeResult",
+    "EncodingError",
+    "LineEndingLiteral",
+    "big",
+    "encode_text",
+    "ini",
+    "lua",
+    "strings",
+]

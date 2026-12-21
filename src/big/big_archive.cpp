@@ -251,18 +251,20 @@ namespace lotm::big {
 
     std::vector<uint8_t> BigArchive::read_entry(
         std::string_view entry_name,
-        std::optional<std::size_t> max_bytes
+        std::optional<std::size_t> max_bytes,
+        std::size_t offset
     ) const {
         if (is_closed_) {
             throw BigArchiveError("Cannot read from a closed archive.");
         }
 
-        return read_entry(resolve(entry_name), max_bytes);
+        return read_entry(resolve(entry_name), max_bytes, offset);
     }
 
     std::vector<uint8_t> BigArchive::read_entry(
         const BigEntry& entry,
-        std::optional<std::size_t> max_bytes
+        std::optional<std::size_t> max_bytes,
+        std::size_t offset
     ) const {
         std::vector<uint8_t> buffer;
         read_entry_into(
@@ -271,7 +273,8 @@ namespace lotm::big {
                 buffer.resize(size);
                 return buffer.data();
             },
-            max_bytes
+            max_bytes,
+            offset
         );
         return buffer;
     }
@@ -279,10 +282,18 @@ namespace lotm::big {
     void BigArchive::read_entry_into(
         const BigEntry& entry,
         const BufferAllocator& allocator,
-        std::optional<std::size_t> max_bytes
+        std::optional<std::size_t> max_bytes,
+        std::size_t offset
     ) const {
         if (is_closed_) {
             throw BigArchiveError("Cannot read from a closed archive.");
+        }
+
+        if (offset > entry.size) {
+            throw std::invalid_argument(
+                "Read offset (" + std::to_string(offset) + ") exceeds entry size (" +
+                std::to_string(entry.size) + ") for file: " + entry.name
+            );
         }
 
         std::error_code ec;
@@ -301,16 +312,20 @@ namespace lotm::big {
             throw BigArchiveError("Cannot open file for reading: " + to_utf8(file_path_));
         }
 
+        const uintmax_t remaining = static_cast<uintmax_t>(entry.size) - offset;
         const std::size_t bytes_to_read = max_bytes.has_value()
-            ? static_cast<std::size_t>(std::min<uintmax_t>(entry.size, *max_bytes))
-            : static_cast<std::size_t>(entry.size);
+            ? static_cast<std::size_t>(std::min<uintmax_t>(remaining, *max_bytes))
+            : static_cast<std::size_t>(remaining);
 
         uint8_t* buffer = allocator(bytes_to_read);
         if (bytes_to_read > 0) {
             if (!buffer) {
                 throw std::bad_alloc();
             }
-            file.seekg(entry.offset, std::ios::beg);
+            const auto seek_pos = static_cast<std::streamoff>(
+                static_cast<uintmax_t>(entry.offset) + offset
+            );
+            file.seekg(seek_pos, std::ios::beg);
             if (!file) {
                 throw BigArchiveError("Failed to seek to offset for file: " + entry.name);
             }
@@ -320,6 +335,66 @@ namespace lotm::big {
                 throw BigArchiveError("Failed to read payload for file: " + entry.name);
             }
         }
+    }
+
+    uint64_t BigArchive::extract_entry_to_file(
+        std::string_view entry_name,
+        const std::filesystem::path& destination_file,
+        ProgressCallback progress_callback,
+        bool atomic
+    ) const {
+        if (is_closed_) {
+            throw BigArchiveError("Cannot extract from a closed archive.");
+        }
+
+        return extract_entry_to_file(
+            resolve(entry_name),
+            destination_file,
+            std::move(progress_callback),
+            atomic
+        );
+    }
+
+    uint64_t BigArchive::extract_entry_to_file(
+        const BigEntry& entry,
+        const std::filesystem::path& destination_file,
+        ProgressCallback progress_callback,
+        bool atomic
+    ) const {
+        if (is_closed_) {
+            throw BigArchiveError("Cannot extract from a closed archive.");
+        }
+
+        std::error_code eq_ec;
+        if (std::filesystem::equivalent(destination_file, file_path_, eq_ec) && !eq_ec) {
+            throw std::invalid_argument(
+                "Target output path cannot overwrite an open source archive: " +
+                to_utf8(destination_file)
+            );
+        }
+
+        std::error_code ec;
+        const auto current_physical_size = std::filesystem::file_size(file_path_, ec);
+        if (ec) {
+            throw BigArchiveError("Cannot open file for reading: " + to_utf8(file_path_));
+        }
+
+        if (static_cast<uintmax_t>(entry.offset) + entry.size > current_physical_size) {
+            throw BigFormatError("Extraction bounds exceeded for file: " + entry.name);
+        }
+
+        std::ifstream file(file_path_, std::ios::binary);
+        if (!file.is_open()) {
+            throw BigArchiveError("Cannot open file for reading: " + to_utf8(file_path_));
+        }
+
+        return detail::extract_single_entry_to_file(
+            file,
+            entry,
+            destination_file,
+            progress_callback,
+            atomic
+        );
     }
 
     void BigArchive::stream_entry(std::string_view entry_name, ChunkCallback chunk_cb) const {

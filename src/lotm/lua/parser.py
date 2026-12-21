@@ -22,6 +22,8 @@ LEVEL_INDENT = _lua.LEVEL_INDENT
 MAX_LUA_DEPTH = _lua.MAX_LUA_DEPTH
 MAX_LUA_SCRIPT_SIZE = _lua.MAX_LUA_SCRIPT_SIZE
 
+EncodeResult = _lua.EncodeResult
+EncodingError = _lua.EncodingError
 LuaCallSite = _lua.LuaCallSite
 LuaDialect = _lua.LuaDialect
 LuaDialectInfo = _lua.LuaDialectInfo
@@ -47,6 +49,7 @@ def parse_lua(
     file_content: str | Buffer | None = None,
     allow_ini_comments: bool = False,
     dialect: LuaDialectInput = DEFAULT_LUA_VERSION,
+    max_bytes: int | None = None,
 ) -> LuaDocument:
     """
     Parse a standalone SAGE `.lua` script file from disk, string, or zero-copy buffer.
@@ -63,6 +66,9 @@ def parse_lua(
         If True, treats `;` and `//` outside strings as SAGE INI line comments.
     dialect : LuaDialect | str, default="4.0"
         Target Lua version profile (defaults to EA BFME2 / RotWK Lua 4.0).
+    max_bytes : int | None, default=None
+        Optional upper bound in bytes (between ``0`` and ``MAX_LUA_SCRIPT_SIZE``) checked
+        on the opened handle before memory-mapping or parsing.
 
     Returns
     -------
@@ -76,7 +82,9 @@ def parse_lua(
     LuaIoError
         If the source file cannot be opened or memory-mapped from disk.
     LuaSecurityError
-        If input exceeds `MAX_LUA_SCRIPT_SIZE` or `MAX_LUA_DEPTH`.
+        If input exceeds `max_bytes`, `MAX_LUA_SCRIPT_SIZE`, or `MAX_LUA_DEPTH`.
+    ValueError
+        If `max_bytes` is negative or exceeds `MAX_LUA_SCRIPT_SIZE`.
 
     Examples
     --------
@@ -91,6 +99,7 @@ def parse_lua(
             strict,
             allow_ini_comments,
             dialect,
+            max_bytes=max_bytes,
         )
     return LuaParser.parse_file(
         os.fspath(file_path),
@@ -98,6 +107,7 @@ def parse_lua(
         file_content,
         allow_ini_comments,
         dialect,
+        max_bytes=max_bytes,
     )
 
 

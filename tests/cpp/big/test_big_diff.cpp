@@ -267,9 +267,15 @@ TEST_CASE("BigDiff Delta Patch Generation", "[big_diff][patch]") {
             }
         );
 
-        REQUIRE(reported_mem.size() == 2);
-        REQUIRE(reported_mem[0] == "art\\added.dds");
-        REQUIRE(reported_mem[1] == "data\\modified.ini");
+        const std::vector<std::string> expected_reports = {
+            "art\\added.dds",
+            "data\\modified.ini",
+            "data\\removed.ini",
+            "data\\unchanged.ini",
+            "art\\added.dds",
+            "data\\modified.ini"
+        };
+        REQUIRE(reported_mem == expected_reports);
 
         std::vector<std::string> reported_disk;
         BigDiff::create_patch(
@@ -308,22 +314,40 @@ TEST_CASE("BigDiff Delta Patch Generation", "[big_diff][patch]") {
         BigDiff::create_patch(
             env.base_file, env.target_file, env.patch_file, "", [&](const ProgressReport& report) -> bool {
                 reported.emplace_back(report.entry_name);
-                REQUIRE(report.file_size == 0);
+                if (report.entry_name == "art\\empty_added.txt") {
+                    REQUIRE(report.file_size == 0);
+                }
                 return true;
             }
         );
-        REQUIRE(reported.size() == 1);
-        REQUIRE(reported[0] == "art\\empty_added.txt");
+        REQUIRE(reported.size() == 5);
+        REQUIRE(reported.back() == "art\\empty_added.txt");
 
-        auto cancel_cb = [](const ProgressReport&) -> bool {
+        // Cancel during diff scan phase
+        auto cancel_compare_cb = [](const ProgressReport&) -> bool {
             return false;
             };
         REQUIRE_THROWS_AS(
-            BigDiff::create_patch(env.base_file, env.target_file, env.patch_file, "", cancel_cb),
+            BigDiff::create_patch(env.base_file, env.target_file, env.patch_file, "", cancel_compare_cb),
             BigCancelledError
         );
         REQUIRE_THROWS_AS(
-            BigDiff::create_patch_to_memory(env.base_file, env.target_file, "", cancel_cb),
+            BigDiff::create_patch_to_memory(env.base_file, env.target_file, "", cancel_compare_cb),
+            BigCancelledError
+        );
+
+        // Cancel during pack phase after diff scan completes
+        int pack_cancel_hits = 0;
+        auto cancel_pack_cb = [&](const ProgressReport&) -> bool {
+            return ++pack_cancel_hits < 5;
+            };
+        REQUIRE_THROWS_AS(
+            BigDiff::create_patch(env.base_file, env.target_file, env.patch_file, "", cancel_pack_cb),
+            BigCancelledError
+        );
+        pack_cancel_hits = 0;
+        REQUIRE_THROWS_AS(
+            BigDiff::create_patch_to_memory(env.base_file, env.target_file, "", cancel_pack_cb),
             BigCancelledError
         );
     }
@@ -395,10 +419,11 @@ TEST_CASE("BigDiff Delta Patch Generation", "[big_diff][patch]") {
         );
 
         REQUIRE_FALSE(patch_bytes.empty());
-        REQUIRE(retained_reports.size() == 2);
+        REQUIRE(retained_reports.size() == 6);
         // Validates ownership fix: entry_name (std::string) persists safely after C++ transient vectors drop out of scope
         REQUIRE(retained_reports[0].entry_name == "art\\added.dds");
-        REQUIRE(retained_reports[1].entry_name == "data\\modified.ini");
+        REQUIRE(retained_reports[4].entry_name == "art\\added.dds");
+        REQUIRE(retained_reports[5].entry_name == "data\\modified.ini");
     }
 
     SECTION("Negative scenario: BufferAllocator failure throws std::bad_alloc") {

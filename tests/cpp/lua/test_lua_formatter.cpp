@@ -9,6 +9,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <lua/ast.hpp>
 #include <lua/exceptions.hpp>
 #include <lua/formatter.hpp>
 
@@ -363,4 +364,32 @@ TEST_CASE("minify_lua strips comments, preserves required separators, and reject
         const std::string oversized(MAX_LUA_SCRIPT_SIZE + 1, ' ');
         REQUIRE_THROWS_AS(minify_lua(oversized), LuaSecurityError);
     }
+}
+
+TEST_CASE("LuaDocument tracks encoding/line-ending metadata and to_bytes()", "[lua][encoding]") {
+    const std::string src = "\xEF\xBB\xBFif x==1 then y() end";
+    LuaDocument doc = LuaParser::parse_file("script.lua", true, src);
+    CHECK(doc.source_encoding == "utf-8-sig");
+    CHECK(doc.source_line_ending == lotm::core::LineEnding::Lf);
+    CHECK(doc.has_bom);
+    CHECK_FALSE(doc.has_trailing_newline);
+
+    // Formatting via to_bytes(options, preserve_trailing_newline=true) strips trailing newline to match source
+    const auto formatted_bytes = doc.to_bytes(LuaFormatOptions{}, std::nullopt, lotm::core::LineEnding::CrLf, true, true);
+    CHECK(formatted_bytes.encoding == "utf-8-sig");
+    CHECK(formatted_bytes.data == "\xEF\xBB\xBFif x == 1 then\r\n    y()\r\nend");
+
+    // preserve_trailing_newline=false keeps format_lua's trailing newline; encoding="utf-8" suppresses BOM
+    const auto utf8_bytes = doc.to_bytes(LuaFormatOptions{}, "utf-8", lotm::core::LineEnding::Lf, true, false);
+    CHECK(utf8_bytes.encoding == "utf-8");
+    CHECK(utf8_bytes.data == "if x == 1 then\n    y()\nend\n");
+
+    // set_source preserves BOM/line ending and updates trailing newline tracking
+    doc.set_source("local a = 1\n", true);
+    CHECK(doc.has_bom);
+    CHECK(doc.has_trailing_newline);
+    doc.reparse(true);
+    CHECK(doc.has_bom);
+    CHECK(doc.has_trailing_newline);
+    CHECK(doc.to_bytes(LuaFormatOptions{}).data == "\xEF\xBB\xBFlocal a = 1\n");
 }
