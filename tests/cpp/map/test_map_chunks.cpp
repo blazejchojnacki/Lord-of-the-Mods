@@ -481,6 +481,43 @@ TEST_CASE("lotm::map binary Dict decode_dict and encode_dict cover all 5 types a
             ),
             MapParseError
         );
+        CHECK(mutable_toc.entries.empty());
+
+        // Strong exception safety: failing second entry or >24-bit key ID must not mutate TOC
+        CHECK_THROWS_AS(
+            (void)encode_dict(
+                std::vector<MapDictEntry>{
+                    { MAX_MAP_TOC_ID + 1u, "TooBigKey", MapDictValueType::Bool, true }
+                },
+                mutable_toc.entries,
+                mutable_toc.id_to_name,
+                mutable_toc.name_to_id
+            ),
+            MapSecurityError
+        );
+        CHECK(mutable_toc.entries.empty());
+        CHECK(mutable_toc.id_to_name.empty());
+        CHECK(mutable_toc.name_to_id.empty());
+
+        CHECK_THROWS_AS(
+            (void)encode_dict(
+                std::vector<MapDictEntry>{
+                    { 0u, "StagedFirst", MapDictValueType::Bool, true },
+                    { 0u, "BadSecond", MapDictValueType::Int, true }
+                },
+                mutable_toc.entries,
+                mutable_toc.id_to_name,
+                mutable_toc.name_to_id
+            ),
+            MapParseError
+        );
+        CHECK(mutable_toc.entries.empty());
+        CHECK(mutable_toc.id_to_name.empty());
+        CHECK(mutable_toc.name_to_id.empty());
+
+        // Truncated Dict claiming max pair_count returns std::nullopt without over-reserving
+        const std::vector<std::uint8_t> trunc_dict = { 0xFFu, 0xFFu };
+        CHECK_FALSE(decode_dict(trunc_dict, {}).has_value());
     }
 }
 
@@ -644,6 +681,35 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
         unreg.chunks().push_back(MapChunk{ 0u, "UnregisteredChunk", 1u, 0u, 0u, false,{},{} });
         CHECK_THROWS_AS((void)unreg.serialize_ckmp(), MapParseError);
         CHECK_THROWS_AS((void)unreg.ensure_toc_entry(std::string(256u, 'a')), MapParseError);
+
+        // Parsed pure containers must not duplicate raw child bytes in chunk.data
+        const MapChunk* objects_container = unreg.find_chunk("ObjectsList");
+        if (objects_container != nullptr && objects_container->is_container && !objects_container->children.empty()) {
+            CHECK(objects_container->data.empty());
+        }
+
+        // Truncated TOC claiming MAX_MAP_TOC_ENTRIES fails cleanly without over-reserving
+        std::vector<std::uint8_t> trunc_toc = { 'C', 'k', 'M', 'p' };
+        append_u32_le(trunc_toc, static_cast<std::uint32_t>(MAX_MAP_TOC_ENTRIES));
+        CHECK_THROWS_AS((void)MapFile::from_bytes(trunc_toc), MapParseError);
+
+        // Serialization guard: nesting depth > MAX_MAP_CHUNK_DEPTH throws MapSecurityError
+        MapFile too_deep = MapFile::from_bytes(raw_ckmp);
+        const std::uint32_t root_sl_id = too_deep.ensure_toc_entry("ScriptList");
+        std::vector<MapChunk> chain;
+        chain.reserve(MAX_MAP_CHUNK_DEPTH + 2u);
+        for (std::size_t d = 0; d <= MAX_MAP_CHUNK_DEPTH + 1u; ++d) {
+            chain.push_back(MapChunk{ root_sl_id, "ScriptList", 1u, 0u, 0u, true, {}, {} });
+        }
+        MapChunk built = std::move(chain.back());
+        chain.pop_back();
+        while (!chain.empty()) {
+            chain.back().children.push_back(std::move(built));
+            built = std::move(chain.back());
+            chain.pop_back();
+        }
+        too_deep.chunks().push_back(std::move(built));
+        CHECK_THROWS_AS((void)too_deep.serialize_ckmp(), MapSecurityError);
 
         // 64-bit area_cells arithmetic (100000 * 100000 overflows 32-bit uint32_t)
         MapChunk huge_hm;
@@ -912,5 +978,32 @@ TEST_CASE("lotm::map extract_map_references scans all asset domains without MapC
         std::vector<std::uint8_t> body;
         append_chunk(body, id_psl, 1u, nested);
         CHECK_THROWS_AS((void)extract_map_references(toc.build_ckmp(body)), MapSecurityError);
+    }
+
+    SECTION("Rejects wraparound BlendTileData dimensions without bogus texture names") {
+        SyntheticToc toc;
+        const std::uint32_t id_hm = toc.add("HeightMapData");
+        const std::uint32_t id_bt = toc.add("BlendTileData");
+
+        std::vector<std::uint8_t> hm_payload;
+        append_u32_le(hm_payload, 0x40000000u);
+        append_u32_le(hm_payload, 0x40000000u);
+        append_u32_le(hm_payload, 0u);
+        append_u32_le(hm_payload, 0u);
+
+        std::vector<std::uint8_t> bt_payload;
+        append_u32_le(bt_payload, 0u); // num_bitmap
+        append_u32_le(bt_payload, 0u); // num_blended
+        append_u32_le(bt_payload, 0u); // num_cliff
+        append_u32_le(bt_payload, 1u); // class_count
+        bt_payload.resize(bt_payload.size() + 16u, 0u);
+        append_ascii_u16(bt_payload, "FakeWrappedTexture");
+
+        std::vector<std::uint8_t> body;
+        append_chunk(body, id_hm, 3u, hm_payload);
+        append_chunk(body, id_bt, 14u, bt_payload);
+
+        const MapReferenceSet refs = extract_map_references(toc.build_ckmp(body), true);
+        CHECK(refs.terrain_textures.empty());
     }
 }
