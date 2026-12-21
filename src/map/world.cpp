@@ -1142,7 +1142,7 @@ namespace lotm::map {
         );
 
         if (custom_world_info_.has_value()) {
-            set_world_info(draft, *custom_world_info_);
+            lotm::map::set_world_info(draft, *custom_world_info_);
         }
         else {
             const std::vector<MapDictEntry> wi = {
@@ -1151,7 +1151,7 @@ namespace lotm::map {
                 { 0u, "weather", MapDictValueType::Int, std::int32_t{ 0 } },
                 { 0u, "compression", MapDictValueType::Int, std::int32_t{ 1 } }
             };
-            set_world_info(draft, wi);
+            lotm::map::set_world_info(draft, wi);
         }
 
         set_mp_positions(draft, mp_positions_);
@@ -1229,13 +1229,13 @@ namespace lotm::map {
         }
 
         if (global_lighting_.has_value()) {
-            set_global_lighting(draft, *global_lighting_);
+            lotm::map::set_global_lighting(draft, *global_lighting_);
         }
         else {
             MapGlobalLighting gl;
             gl.version = is_bfme1 ? 7u : 8u;
             gl.light_floats.assign(GLOBAL_LIGHTING_FLOAT_COUNT, 0.0f);
-            set_global_lighting(draft, gl);
+            lotm::map::set_global_lighting(draft, gl);
         }
 
         if (!is_bfme1) {
