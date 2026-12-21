@@ -17,7 +17,6 @@
 #include <core/mmap_file.hpp>
 
 #include <algorithm>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -30,8 +29,6 @@
 namespace lotm::map {
 
     namespace {
-
-        static_assert(sizeof(float) == sizeof(std::uint32_t), "IEEE-754 32-bit float required.");
 
         [[nodiscard]] bool read_u16_le(
             std::span<const std::uint8_t> buf,
@@ -60,19 +57,6 @@ namespace lotm::map {
             std::memcpy(&raw, buf.data() + pos, sizeof(raw));
             pos += 4u;
             out = lotm::core::from_little_endian(raw);
-            return true;
-        }
-
-        [[nodiscard]] bool read_f32_le(
-            std::span<const std::uint8_t> buf,
-            std::size_t& pos,
-            float& out
-        ) noexcept {
-            std::uint32_t bits = 0;
-            if (!read_u32_le(buf, pos, bits)) {
-                return false;
-            }
-            out = std::bit_cast<float>(bits);
             return true;
         }
 
@@ -418,10 +402,29 @@ namespace lotm::map {
         }
 
         const std::uint32_t new_id = max_id + 1u;
-        toc_.push_back(TocEntry{ new_id, key });
-        id_to_name_.emplace(new_id, key);
-        name_to_id_.emplace(key, new_id);
+        toc_.reserve(toc_.size() + 1u);
+        id_to_name_.reserve(id_to_name_.size() + 1u);
+        name_to_id_.reserve(name_to_id_.size() + 1u);
+        const std::size_t saved_size = toc_.size();
+        try {
+            toc_.push_back(TocEntry{ new_id, key });
+            id_to_name_.emplace(new_id, key);
+            name_to_id_.emplace(key, new_id);
+        }
+        catch (...) {
+            rollback_toc(saved_size);
+            throw;
+        }
         return new_id;
+    }
+
+    void MapFile::rollback_toc(std::size_t saved_size) noexcept {
+        while (toc_.size() > saved_size) {
+            const TocEntry removed = std::move(toc_.back());
+            toc_.pop_back();
+            id_to_name_.erase(removed.id);
+            name_to_id_.erase(removed.name);
+        }
     }
 
     std::vector<std::uint8_t> MapFile::encode_dict_entries(std::span<const MapDictEntry> entries) {
@@ -518,40 +521,6 @@ namespace lotm::map {
             return ckmp;
         }
         return compress_ear_refpack(ckmp);
-    }
-
-    std::optional<MapObjectPreview> decode_object_preview(
-        const MapChunk& object_chunk,
-        const std::unordered_map<std::uint32_t, std::string>& toc_map
-    ) {
-        const std::span<const std::uint8_t> buf = object_chunk.data;
-        std::size_t pos = 0;
-
-        MapObjectPreview obj;
-        if (!read_f32_le(buf, pos, obj.x) ||
-            !read_f32_le(buf, pos, obj.y) ||
-            !read_f32_le(buf, pos, obj.z) ||
-            !read_f32_le(buf, pos, obj.angle) ||
-            !read_u32_le(buf, pos, obj.road_options)) {
-            return std::nullopt;
-        }
-
-        std::uint16_t name_len = 0;
-        if (!read_u16_le(buf, pos, name_len) || name_len > buf.size() - pos) {
-            return std::nullopt;
-        }
-        obj.type_name.assign(
-            reinterpret_cast<const char*>(buf.data() + pos),
-            static_cast<std::size_t>(name_len)
-        );
-        pos += name_len;
-
-        if (pos < buf.size()) {
-            if (auto props = decode_dict(buf, toc_map, pos)) {
-                obj.properties = std::move(*props);
-            }
-        }
-        return obj;
     }
 
     std::optional<MapHeightPreview> decode_heightmap_preview(const MapChunk& heightmap_chunk) {

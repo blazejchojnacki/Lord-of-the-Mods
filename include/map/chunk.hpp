@@ -1,6 +1,6 @@
 /**
  * @file include/map/chunk.hpp
- * @brief Generic CkMp TOC, versioned chunk tree, lossless serialization, and exploratory decoders.
+ * @brief Generic CkMp TOC, versioned chunk tree, lossless serialization, and heightmap preview.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -32,16 +32,6 @@ namespace lotm::map {
         bool is_container{ false };
         std::vector<std::uint8_t> data{};
         std::vector<MapChunk> children{};
-    };
-
-    struct MapObjectPreview {
-        float x{ 0.0f };
-        float y{ 0.0f };
-        float z{ 0.0f };
-        float angle{ 0.0f };
-        std::uint32_t road_options{ 0 };
-        std::string type_name{};
-        std::vector<MapDictEntry> properties{};
     };
 
     struct MapHeightPreview {
@@ -91,6 +81,11 @@ namespace lotm::map {
         [[nodiscard]] std::uint32_t ensure_toc_entry(std::string_view name);
 
         /**
+         * @brief Rolls back appended TOC entries to `saved_size` (strong exception safety helper).
+         */
+        void rollback_toc(std::size_t saved_size) noexcept;
+
+        /**
          * @brief Encodes `entries` into a SAGE binary Dict using and extending this map's TOC.
          */
         [[nodiscard]] std::vector<std::uint8_t> encode_dict_entries(
@@ -117,14 +112,6 @@ namespace lotm::map {
         std::unordered_map<std::string, std::uint32_t> name_to_id_{};
         std::vector<MapChunk> chunks_{};
     };
-
-    /**
-     * @brief Decodes basic placement coordinates, template name, and property Dict from an `Object` chunk.
-     */
-    [[nodiscard]] std::optional<MapObjectPreview> decode_object_preview(
-        const MapChunk& object_chunk,
-        const std::unordered_map<std::uint32_t, std::string>& toc_map
-    );
 
     /**
      * @brief Decodes dimension header metadata from a `HeightMapData` chunk.

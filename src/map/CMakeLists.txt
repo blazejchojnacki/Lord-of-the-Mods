@@ -10,6 +10,8 @@ add_library(lotm_map STATIC
     dict.cpp
     chunk.cpp
     references.cpp
+    scripts.cpp
+    world.cpp
 )
 
 set_target_properties(lotm_map PROPERTIES

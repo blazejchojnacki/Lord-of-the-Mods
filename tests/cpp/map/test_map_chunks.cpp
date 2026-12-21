@@ -17,6 +17,7 @@
 #include <map/limits.hpp>
 #include <map/references.hpp>
 #include <map/refpack.hpp>
+#include <map/world.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -585,7 +586,7 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
         REQUIRE(objs != nullptr);
         CHECK(objs->is_container);
         REQUIRE(objs->children.size() == 1u);
-        const auto preview = decode_object_preview(objs->children[0], compressed.toc_map());
+        const auto preview = decode_object(objs->children[0], compressed.toc_map());
         REQUIRE(preview.has_value());
         CHECK(preview->type_name == "GondorFighter");
         CHECK(preview->x == 12.5f);
@@ -684,9 +685,10 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
 
         // Parsed pure containers must not duplicate raw child bytes in chunk.data
         const MapChunk* objects_container = unreg.find_chunk("ObjectsList");
-        if (objects_container != nullptr && objects_container->is_container && !objects_container->children.empty()) {
-            CHECK(objects_container->data.empty());
-        }
+        REQUIRE(objects_container != nullptr);
+        CHECK(objects_container->is_container);
+        CHECK_FALSE(objects_container->children.empty());
+        CHECK(objects_container->data.empty());
 
         // Truncated TOC claiming MAX_MAP_TOC_ENTRIES fails cleanly without over-reserving
         std::vector<std::uint8_t> trunc_toc = { 'C', 'k', 'M', 'p' };
