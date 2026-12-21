@@ -1201,10 +1201,10 @@ int main(int argc, char* argv[]) {
                 try {
                     const auto payload = archive.read_entry(entry);
                     const auto map_file = lotm::map::MapFile::from_bytes(payload);
+                    inspect_loaded_map(entry.name, map_file, opts, corpus_stats, probe);
                     if (map_file.was_compressed()) {
                         ++compressed_count;
                     }
-                    inspect_loaded_map(entry.name, map_file, opts, corpus_stats, probe);
                 }
                 catch (const std::exception& ex) {
                     ++failed;
@@ -1244,10 +1244,10 @@ int main(int argc, char* argv[]) {
                 const std::string label = lotm::core::to_utf8(path);
                 try {
                     const auto map_file = lotm::map::MapFile::from_file(path);
+                    inspect_loaded_map(label, map_file, opts, corpus_stats, probe);
                     if (map_file.was_compressed()) {
                         ++compressed_count;
                     }
-                    inspect_loaded_map(label, map_file, opts, corpus_stats, probe);
                 }
                 catch (const std::exception& ex) {
                     ++failed;

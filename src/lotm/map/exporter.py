@@ -10,29 +10,39 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import struct
 import tempfile
-from typing import TYPE_CHECKING, TypeAlias
 import zlib
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeAlias
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 PixelBuffer: TypeAlias = bytes | bytearray | memoryview
 _PNG_SIGNATURE: bytes = b"\x89PNG\r\n\x1a\n"
+_MAX_PNG_DIMENSION: int = 0x7FFFFFFF
 _SUPPORTED_FORMATS: frozenset[str] = frozenset({"png", "tga"})
 _PNG_COLOR_CHANNELS: dict[int, int] = {0: 1, 2: 3, 6: 4}
 
 
+def _require_int(value: int, name: str) -> None:
+    """Reject booleans and non-integer values for numeric image parameters."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer, not {type(value).__name__}.")
+
+
 def _coerce_pixel_bytes(pixels: PixelBuffer) -> bytes:
     """Validate and copy a 1-D C-contiguous byte buffer into immutable bytes."""
-    view = memoryview(pixels)
-    if not view.c_contiguous:
-        raise ValueError("Pixel buffer must be C-contiguous.")
-    if view.ndim != 1 or view.itemsize != 1:
-        raise ValueError("Pixel buffer must be a 1-D sequence of single-byte samples.")
-    return view.cast("B").tobytes()
+    with memoryview(pixels) as view:
+        if not view.c_contiguous:
+            raise ValueError("Pixel buffer must be C-contiguous.")
+        if view.ndim != 1 or view.itemsize != 1:
+            raise ValueError(
+                "Pixel buffer must be a 1-D sequence of single-byte samples."
+            )
+        with view.cast("B") as byte_view:
+            return byte_view.tobytes()
 
 
 def _resolve_format(output_path: Path, image_format: str | None) -> str:
@@ -56,11 +66,18 @@ def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
 
 def _write_bytes_atomic(path: Path, payload: bytes) -> None:
     """Write bytes atomically to disk via a same-directory temporary file."""
+    if "\x00" in str(path) or ":" in path.name:
+        raise ValueError(f"Unsafe output path {str(path)!r}.")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".lotm_tmp")
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as handle:
+        try:
+            handle = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
@@ -108,8 +125,16 @@ def encode_png(
     >>> encode_png(1, 1, b"\\xff\\x00\\x00", color_type=2)[:8]
     b'\\x89PNG\\r\\n\\x1a\\n'
     """
-    if width < 1 or height < 1:
-        raise ValueError("PNG dimensions must be positive integers.")
+    _require_int(width, "width")
+    _require_int(height, "height")
+    _require_int(color_type, "color_type")
+    if (
+        width < 1
+        or width > _MAX_PNG_DIMENSION
+        or height < 1
+        or height > _MAX_PNG_DIMENSION
+    ):
+        raise ValueError(f"PNG dimensions must be between 1 and {_MAX_PNG_DIMENSION}.")
     channels = _PNG_COLOR_CHANNELS.get(color_type)
     if channels is None:
         raise ValueError(
@@ -131,7 +156,7 @@ def encode_png(
         scanlines.extend(raw[start : start + stride])
 
     ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
-    idat = zlib.compress(bytes(scanlines), level=6)
+    idat = zlib.compress(scanlines, level=6)
     return (
         _PNG_SIGNATURE
         + _png_chunk(b"IHDR", ihdr)
@@ -180,10 +205,15 @@ def encode_tga(
     >>> len(encode_tga(2, 2, b"\\x00" * 16, channels=4))
     34
     """
+    _require_int(width, "width")
+    _require_int(height, "height")
+    _require_int(channels, "channels")
     if width < 1 or width > 65535 or height < 1 or height > 65535:
         raise ValueError("TGA dimensions must be between 1 and 65535.")
     if channels not in (1, 3, 4):
-        raise ValueError(f"Unsupported TGA channel count {channels}; expected 1, 3, or 4.")
+        raise ValueError(
+            f"Unsupported TGA channel count {channels}; expected 1, 3, or 4."
+        )
 
     raw = _coerce_pixel_bytes(pixels)
     expected = width * height * channels
@@ -276,7 +306,7 @@ def export_heightmap(
     Returns
     -------
     Path
-        Resolved destination path written atomically.
+        Destination path written atomically.
 
     Raises
     ------
@@ -291,6 +321,8 @@ def export_heightmap(
     ...     p.exists()
     True
     """
+    _require_int(width, "width")
+    _require_int(height, "height")
     if width < 1 or height < 1:
         raise ValueError("Heightmap dimensions must be positive integers.")
     dest = Path(output_path)
@@ -310,6 +342,7 @@ def export_heightmap(
             )
         max_sample = 65535 if is_16bit else 255
         for value in elevations:
+            _require_int(value, "elevation sample")
             if value < 0 or value > max_sample:
                 raise ValueError(
                     f"Heightmap sample {value} is outside valid range 0..{max_sample}."
@@ -367,7 +400,7 @@ def export_minimap(
     Returns
     -------
     Path
-        Resolved destination path written atomically.
+        Destination path written atomically.
 
     Raises
     ------
@@ -382,8 +415,11 @@ def export_minimap(
     ...     p.exists()
     True
     """
+    _require_int(channels, "channels")
     if channels not in (3, 4):
-        raise ValueError(f"Unsupported minimap channel count {channels}; expected 3 or 4.")
+        raise ValueError(
+            f"Unsupported minimap channel count {channels}; expected 3 or 4."
+        )
     dest = Path(output_path)
     fmt = _resolve_format(dest, image_format)
 
@@ -391,7 +427,9 @@ def export_minimap(
         color_type = 2 if channels == 3 else 6
         payload = encode_png(width, height, pixels, color_type=color_type)
     else:
-        payload = encode_tga(width, height, pixels, channels=channels, top_down=top_down)
+        payload = encode_tga(
+            width, height, pixels, channels=channels, top_down=top_down
+        )
 
     _write_bytes_atomic(dest, payload)
     return dest
