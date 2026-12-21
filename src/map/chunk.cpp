@@ -523,36 +523,4 @@ namespace lotm::map {
         return compress_ear_refpack(ckmp);
     }
 
-    std::optional<MapHeightPreview> decode_heightmap_preview(const MapChunk& heightmap_chunk) {
-        const std::span<const std::uint8_t> buf = heightmap_chunk.data;
-        std::size_t pos = 0;
-
-        MapHeightPreview hm;
-        if (!read_u32_le(buf, pos, hm.width) ||
-            !read_u32_le(buf, pos, hm.height) ||
-            !read_u32_le(buf, pos, hm.border_size)) {
-            return std::nullopt;
-        }
-
-        // HeightMapData v4+ includes a border-rectangles array before the elevation count
-        if (heightmap_chunk.version >= 4u) {
-            std::uint32_t border_count = 0;
-            if (!read_u32_le(buf, pos, border_count)) {
-                return std::nullopt;
-            }
-            const std::uint64_t border_bytes = static_cast<std::uint64_t>(border_count) * 8ULL;
-            if (border_bytes > buf.size() - pos) {
-                return std::nullopt;
-            }
-            pos += static_cast<std::size_t>(border_bytes);
-        }
-
-        if (!read_u32_le(buf, pos, hm.elevation_count)) {
-            return std::nullopt;
-        }
-        hm.area_cells = static_cast<std::uint64_t>(hm.width) * static_cast<std::uint64_t>(hm.height);
-        hm.remaining_bytes = buf.size() - pos;
-        return hm;
-    }
-
 } // namespace lotm::map

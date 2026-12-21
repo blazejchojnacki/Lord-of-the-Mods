@@ -14,6 +14,7 @@
 #include <map/chunk.hpp>
 #include <map/exceptions.hpp>
 #include <map/limits.hpp>
+#include <map/terrain.hpp>
 #include <map/world.hpp>
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -246,8 +248,12 @@ namespace {
         if (hm_chunk == nullptr || bt_chunk == nullptr) {
             return;
         }
-        const auto hm = lotm::map::decode_heightmap_preview(*hm_chunk);
-        if (!hm.has_value()) {
+        std::optional<lotm::map::MapHeightData> hm;
+        try {
+            hm = lotm::map::decode_heightmap(*hm_chunk);
+        }
+        catch (const lotm::map::MapError&) {
+            ++probe.blend_exact_fail;
             return;
         }
 
@@ -655,7 +661,7 @@ namespace {
                     }
                     stack.push_back(WorkItem{
                         std::move(child_name), child_ver, child_payload, item.depth + 1u
-                    });
+                        });
                 }
                 if (ok) {
                     ++probe.groups_ok;
@@ -993,16 +999,22 @@ namespace {
             << " | Top Chunks: " << map_file.chunks().size() << '\n';
 
         if (const auto* hm_chunk = map_file.find_chunk("HeightMapData")) {
-            if (const auto hm = lotm::map::decode_heightmap_preview(*hm_chunk)) {
-                const double bpc = (hm->elevation_count > 0)
-                    ? static_cast<double>(hm->remaining_bytes) / static_cast<double>(hm->elevation_count)
+            try {
+                const auto hm = lotm::map::decode_heightmap(*hm_chunk);
+                const std::size_t sample_bytes = hm.elevations.size() * hm.bytes_per_sample();
+                const double bpc = (hm.elevation_count > 0u)
+                    ? static_cast<double>(sample_bytes) / static_cast<double>(hm.elevation_count)
                     : 0.0;
                 std::cout << "HeightMapData v" << hm_chunk->version
-                    << ": " << hm->width << "x" << hm->height
-                    << " (border=" << hm->border_size
-                    << ", elevations=" << hm->elevation_count
-                    << ", tail=" << hm->remaining_bytes << " B, ~"
+                    << ": " << hm.width << "x" << hm.height
+                    << " (border=" << hm.border_size
+                    << ", elevations=" << hm.elevation_count
+                    << ", tail=" << sample_bytes << " B, ~"
                     << std::fixed << std::setprecision(2) << bpc << " B/cell)\n";
+            }
+            catch (const lotm::map::MapError& ex) {
+                std::cout << "HeightMapData v" << hm_chunk->version
+                    << ": failed decode (" << ex.what() << ")\n";
             }
         }
 
@@ -1189,10 +1201,10 @@ int main(int argc, char* argv[]) {
                 try {
                     const auto payload = archive.read_entry(entry);
                     const auto map_file = lotm::map::MapFile::from_bytes(payload);
+                    inspect_loaded_map(entry.name, map_file, opts, corpus_stats, probe);
                     if (map_file.was_compressed()) {
                         ++compressed_count;
                     }
-                    inspect_loaded_map(entry.name, map_file, opts, corpus_stats, probe);
                 }
                 catch (const std::exception& ex) {
                     ++failed;
@@ -1232,10 +1244,10 @@ int main(int argc, char* argv[]) {
                 const std::string label = lotm::core::to_utf8(path);
                 try {
                     const auto map_file = lotm::map::MapFile::from_file(path);
+                    inspect_loaded_map(label, map_file, opts, corpus_stats, probe);
                     if (map_file.was_compressed()) {
                         ++compressed_count;
                     }
-                    inspect_loaded_map(label, map_file, opts, corpus_stats, probe);
                 }
                 catch (const std::exception& ex) {
                     ++failed;

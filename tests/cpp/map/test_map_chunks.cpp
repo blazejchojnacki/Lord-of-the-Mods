@@ -17,6 +17,7 @@
 #include <map/limits.hpp>
 #include <map/references.hpp>
 #include <map/refpack.hpp>
+#include <map/terrain.hpp>
 #include <map/world.hpp>
 
 #include <algorithm>
@@ -489,7 +490,7 @@ TEST_CASE("lotm::map binary Dict decode_dict and encode_dict cover all 5 types a
             (void)encode_dict(
                 std::vector<MapDictEntry>{
                     { MAX_MAP_TOC_ID + 1u, "TooBigKey", MapDictValueType::Bool, true }
-                },
+        },
                 mutable_toc.entries,
                 mutable_toc.id_to_name,
                 mutable_toc.name_to_id
@@ -505,7 +506,7 @@ TEST_CASE("lotm::map binary Dict decode_dict and encode_dict cover all 5 types a
                 std::vector<MapDictEntry>{
                     { 0u, "StagedFirst", MapDictValueType::Bool, true },
                     { 0u, "BadSecond", MapDictValueType::Int, true }
-                },
+        },
                 mutable_toc.entries,
                 mutable_toc.id_to_name,
                 mutable_toc.name_to_id
@@ -599,12 +600,12 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
 
         const auto* hm_chunk = compressed.find_chunk("HeightMapData");
         REQUIRE(hm_chunk != nullptr);
-        const auto hm = decode_heightmap_preview(*hm_chunk);
-        REQUIRE(hm.has_value());
-        CHECK(hm->width == 8u);
-        CHECK(hm->height == 8u);
-        CHECK(hm->area_cells == 64ULL);
-        CHECK(hm->remaining_bytes == 128u);
+        const auto hm = decode_heightmap(*hm_chunk);
+        CHECK(hm.width == 8u);
+        CHECK(hm.height == 8u);
+        CHECK(hm.area_cells() == 64ULL);
+        CHECK(hm.is_16bit);
+        CHECK(hm.elevations.size() * hm.bytes_per_sample() == 128u);
 
         CHECK(compressed.find_chunk("MissingChunk") == nullptr);
     }
@@ -701,7 +702,7 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
         std::vector<MapChunk> chain;
         chain.reserve(MAX_MAP_CHUNK_DEPTH + 2u);
         for (std::size_t d = 0; d <= MAX_MAP_CHUNK_DEPTH + 1u; ++d) {
-            chain.push_back(MapChunk{ root_sl_id, "ScriptList", 1u, 0u, 0u, true, {}, {} });
+            chain.push_back(MapChunk{ root_sl_id, "ScriptList", 1u, 0u, 0u, true,{},{} });
         }
         MapChunk built = std::move(chain.back());
         chain.pop_back();
@@ -713,16 +714,14 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
         too_deep.chunks().push_back(std::move(built));
         CHECK_THROWS_AS((void)too_deep.serialize_ckmp(), MapSecurityError);
 
-        // 64-bit area_cells arithmetic (100000 * 100000 overflows 32-bit uint32_t)
+        // 64-bit area_cells overflow check (100000 * 100000 overflows 32-bit uint32_t and exceeds MAX_MAP_UNCOMPRESSED_SIZE)
         MapChunk huge_hm;
         huge_hm.version = 3u;
         append_u32_le(huge_hm.data, 100000u);
         append_u32_le(huge_hm.data, 100000u);
         append_u32_le(huge_hm.data, 0u);
         append_u32_le(huge_hm.data, 0u);
-        const auto hm_64 = decode_heightmap_preview(huge_hm);
-        REQUIRE(hm_64.has_value());
-        CHECK(hm_64->area_cells == 10000000000ULL);
+        CHECK_THROWS_AS((void)decode_heightmap(huge_hm), MapSecurityError);
     }
 }
 
@@ -904,7 +903,7 @@ TEST_CASE("lotm::map extract_map_references scans all asset domains without MapC
             std::pair<std::uint16_t, std::uint16_t>{ std::uint16_t{ 14 }, std::uint16_t{ 2 } },
             std::pair<std::uint16_t, std::uint16_t>{ std::uint16_t{ 15 }, std::uint16_t{ 2 } },
             std::pair<std::uint16_t, std::uint16_t>{ std::uint16_t{ 18 }, std::uint16_t{ 4 } }
-        }) {
+            }) {
             const auto raw = build_full_map(bt_ver, sc_ver);
             const auto ear = compress_ear_refpack(raw);
 
