@@ -43,6 +43,7 @@ namespace lotm::map {
         std::vector<MapScriptParam> params{};
         std::uint32_t v6_enabled{ 1 };
         std::uint32_t is_inverted{ 0 };
+        std::uint32_t name_key_id{ 0 };
     };
 
     struct MapAction {
@@ -51,6 +52,7 @@ namespace lotm::map {
         std::string name{};
         std::vector<MapScriptParam> params{};
         std::uint32_t v3_enabled{ 1 };
+        std::uint32_t name_key_id{ 0 };
     };
 
     struct MapScript {

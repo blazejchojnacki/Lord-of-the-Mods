@@ -33,6 +33,44 @@ namespace lotm::map {
 
         static_assert(sizeof(float) == sizeof(std::uint32_t), "IEEE-754 32-bit float required.");
         inline constexpr std::size_t GLOBAL_LIGHTING_FLOAT_COUNT = 335u;
+
+        struct TocRollbackGuard {
+            MapFile& map_file;
+            std::size_t saved_size;
+            bool committed{ false };
+            explicit TocRollbackGuard(MapFile& mf) noexcept
+                : map_file(mf), saved_size(mf.toc().size()) {}
+            ~TocRollbackGuard() {
+                if (!committed) {
+                    map_file.rollback_toc(saved_size);
+                }
+            }
+        };
+
+        [[nodiscard]] std::uint32_t compute_children_data_size(
+            const std::vector<MapChunk>& children
+        ) noexcept {
+            std::uint64_t total = 0;
+            for (const auto& child : children) {
+                total += 10ULL + static_cast<std::uint64_t>(child.data_size);
+            }
+            return total <= (std::numeric_limits<std::uint32_t>::max)()
+                ? static_cast<std::uint32_t>(total)
+                : (std::numeric_limits<std::uint32_t>::max)();
+        }
+
+        [[nodiscard]] std::int32_t checked_round_i32(float value) {
+            if (!std::isfinite(value)) {
+                throw MapParseError("PolygonTriggers coordinate must be finite.");
+            }
+            const double rounded = std::round(static_cast<double>(value));
+            constexpr double kMin = static_cast<double>((std::numeric_limits<std::int32_t>::min)());
+            constexpr double kMax = static_cast<double>((std::numeric_limits<std::int32_t>::max)());
+            if (rounded < kMin || rounded > kMax) {
+                throw MapParseError("PolygonTriggers coordinate exceeds signed 32-bit integer range.");
+            }
+            return static_cast<std::int32_t>(rounded);
+        }
         inline constexpr std::uint32_t MAX_BUILDER_DIMENSION = 2048u;
 
         [[nodiscard]] bool read_u16_le(
@@ -379,6 +417,7 @@ namespace lotm::map {
     }
 
     void set_objects(MapFile& map_file, std::span<const MapObject> objects) {
+        TocRollbackGuard toc_guard(map_file);
         const std::uint32_t id_list = map_file.ensure_toc_entry("ObjectsList");
         const std::uint32_t id_obj = map_file.ensure_toc_entry("Object");
 
@@ -394,11 +433,13 @@ namespace lotm::map {
             children.push_back(std::move(child));
         }
 
+        const std::uint32_t total_size = compute_children_data_size(children);
         if (auto* existing = map_file.find_chunk("ObjectsList")) {
             existing->id = id_list;
             existing->is_container = true;
             existing->data.clear();
             existing->children = std::move(children);
+            existing->data_size = total_size;
         }
         else {
             MapChunk list;
@@ -407,8 +448,10 @@ namespace lotm::map {
             list.version = 3u;
             list.is_container = true;
             list.children = std::move(children);
+            list.data_size = total_size;
             map_file.chunks().push_back(std::move(list));
         }
+        toc_guard.committed = true;
     }
 
     std::optional<MapSidesList> decode_sides_list(const MapFile& map_file) {
@@ -458,6 +501,7 @@ namespace lotm::map {
     }
 
     void set_sides_list(MapFile& map_file, const MapSidesList& sides_list) {
+        TocRollbackGuard toc_guard(map_file);
         std::vector<std::uint8_t> out;
         out.push_back(sides_list.lead_byte);
         append_u32_le(out, static_cast<std::uint32_t>(sides_list.sides.size()));
@@ -470,6 +514,7 @@ namespace lotm::map {
             }
         }
         upsert_leaf_chunk(map_file, "SidesList", 6u, std::move(out));
+        toc_guard.committed = true;
     }
 
     std::vector<MapTeam> decode_teams(const MapFile& map_file) {
@@ -498,6 +543,7 @@ namespace lotm::map {
     }
 
     void set_teams(MapFile& map_file, std::span<const MapTeam> teams) {
+        TocRollbackGuard toc_guard(map_file);
         std::vector<std::uint8_t> out;
         append_u32_le(out, static_cast<std::uint32_t>(teams.size()));
         for (const auto& team : teams) {
@@ -505,6 +551,7 @@ namespace lotm::map {
             out.insert(out.end(), dict_bytes.begin(), dict_bytes.end());
         }
         upsert_leaf_chunk(map_file, "Teams", 1u, std::move(out));
+        toc_guard.committed = true;
     }
 
     std::vector<MapBuildListEntry> decode_build_lists(const MapFile& map_file) {
@@ -529,9 +576,9 @@ namespace lotm::map {
             MapBuildListEntry entry;
             entry.faction_key_id = packed_key >> 8u;
             const auto it = map_file.toc_map().find(entry.faction_key_id);
-            entry.faction_name = (it != map_file.toc_map().end())
-                ? it->second
-                : ("<unknown_id_" + std::to_string(entry.faction_key_id) + ">");
+            if (it != map_file.toc_map().end()) {
+                entry.faction_name = it->second;
+            }
             entry.items.reserve((std::min<std::size_t>)(item_count, (buf.size() - pos) / 36u));
             for (std::uint32_t b = 0; b < item_count; ++b) {
                 MapBuildListItem item;
@@ -546,6 +593,7 @@ namespace lotm::map {
     }
 
     void set_build_lists(MapFile& map_file, std::span<const MapBuildListEntry> build_lists) {
+        TocRollbackGuard toc_guard(map_file);
         std::vector<std::uint8_t> out;
         append_u32_le(out, static_cast<std::uint32_t>(build_lists.size()));
         for (const auto& entry : build_lists) {
@@ -562,6 +610,7 @@ namespace lotm::map {
             }
         }
         upsert_leaf_chunk(map_file, "BuildLists", 1u, std::move(out));
+        toc_guard.committed = true;
     }
 
     std::vector<MapTriggerPolygon> decode_trigger_areas(const MapFile& map_file) {
@@ -703,9 +752,9 @@ namespace lotm::map {
             append_f32_le(out, poly.water_alpha);
             append_u32_le(out, static_cast<std::uint32_t>(poly.points.size()));
             for (const auto& pt : poly.points) {
-                append_i32_le(out, static_cast<std::int32_t>(std::llround(pt.x)));
-                append_i32_le(out, static_cast<std::int32_t>(std::llround(pt.y)));
-                append_i32_le(out, static_cast<std::int32_t>(std::llround(pt.z)));
+                append_i32_le(out, checked_round_i32(pt.x));
+                append_i32_le(out, checked_round_i32(pt.y));
+                append_i32_le(out, checked_round_i32(pt.z));
             }
         }
         upsert_leaf_chunk(map_file, "PolygonTriggers", 5u, std::move(out));
@@ -832,6 +881,7 @@ namespace lotm::map {
     }
 
     void set_mp_positions(MapFile& map_file, std::span<const MapMPPositionInfo> positions) {
+        TocRollbackGuard toc_guard(map_file);
         const std::uint32_t id_list = map_file.ensure_toc_entry("MPPositionList");
         const std::uint32_t id_info = map_file.ensure_toc_entry("MPPositionInfo");
 
@@ -855,11 +905,13 @@ namespace lotm::map {
             children.push_back(std::move(child));
         }
 
+        const std::uint32_t total_size = compute_children_data_size(children);
         if (auto* existing = map_file.find_chunk("MPPositionList")) {
             existing->id = id_list;
             existing->is_container = true;
             existing->data.clear();
             existing->children = std::move(children);
+            existing->data_size = total_size;
         }
         else {
             MapChunk list;
@@ -868,8 +920,10 @@ namespace lotm::map {
             list.version = 0u;
             list.is_container = true;
             list.children = std::move(children);
+            list.data_size = total_size;
             map_file.chunks().push_back(std::move(list));
         }
+        toc_guard.committed = true;
     }
 
     std::optional<MapSkyboxSettings> decode_skybox_settings(const MapFile& map_file) {

@@ -13,6 +13,7 @@
 #include <core/string_utils.hpp>
 #include <map/chunk.hpp>
 #include <map/exceptions.hpp>
+#include <map/limits.hpp>
 #include <map/world.hpp>
 
 #include <algorithm>
@@ -258,10 +259,6 @@ namespace {
             return;
         }
 
-        const std::size_t n = static_cast<std::size_t>(hm->width) * static_cast<std::size_t>(hm->height);
-        const std::size_t row_bits = (static_cast<std::size_t>(hm->width) + 7u) / 8u;
-        const std::size_t bitfield_bytes = row_bits * static_cast<std::size_t>(hm->height);
-
         std::size_t bytes_per_cell = 0;
         std::size_t bitfield_count = 0;
         if (bt_chunk->version == 14u) {
@@ -281,11 +278,32 @@ namespace {
             return;
         }
 
-        const std::size_t tex_hdr_off = 4u + bytes_per_cell * n + bitfield_count * bitfield_bytes;
-        if (tex_hdr_off + 16u > data.size()) {
+        const std::size_t w = static_cast<std::size_t>(hm->width);
+        const std::size_t h = static_cast<std::size_t>(hm->height);
+        if (w == 0u || h == 0u || data.size() < 20u) {
             ++probe.blend_exact_fail;
             return;
         }
+        const std::size_t max_body = data.size() - 20u;
+        if (w > (max_body / bytes_per_cell) / h) {
+            ++probe.blend_exact_fail;
+            return;
+        }
+        const std::size_t n = w * h;
+        const std::size_t cell_bytes = n * bytes_per_cell;
+        const std::size_t row_bits = (w + 7u) / 8u;
+        const std::size_t rem_after_cells = max_body - cell_bytes;
+        if (row_bits > rem_after_cells / h) {
+            ++probe.blend_exact_fail;
+            return;
+        }
+        const std::size_t bitfield_bytes = row_bits * h;
+        if (bitfield_bytes > rem_after_cells / bitfield_count) {
+            ++probe.blend_exact_fail;
+            return;
+        }
+
+        const std::size_t tex_hdr_off = 4u + cell_bytes + bitfield_count * bitfield_bytes;
 
         // Capture non-zero byte counts for each plane on the first 3 maps per corpus
         if (probe.blend_grid_samples.size() < 3u) {
@@ -600,14 +618,20 @@ namespace {
             std::string name{};
             std::uint16_t version{ 0 };
             std::span<const std::uint8_t> payload{};
+            std::size_t depth{ 0 };
         };
 
         std::vector<WorkItem> stack;
-        stack.push_back(WorkItem{ node_name, node_version, node_data });
+        stack.push_back(WorkItem{ node_name, node_version, node_data, 0u });
 
         while (!stack.empty()) {
             const WorkItem item = stack.back();
             stack.pop_back();
+
+            if (item.depth > lotm::map::MAX_MAP_CHUNK_DEPTH) {
+                ++probe.groups_fail;
+                continue;
+            }
 
             if (item.name == "ScriptGroup") {
                 std::size_t pos = 0;
@@ -629,7 +653,9 @@ namespace {
                         ok = false;
                         break;
                     }
-                    stack.push_back(WorkItem{ std::move(child_name), child_ver, child_payload });
+                    stack.push_back(WorkItem{
+                        std::move(child_name), child_ver, child_payload, item.depth + 1u
+                    });
                 }
                 if (ok) {
                     ++probe.groups_ok;
@@ -1136,7 +1162,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (!fs::exists(target)) {
+    std::error_code exists_ec;
+    if (!fs::exists(target, exists_ec) || exists_ec) {
         std::cerr << "Error: Target path does not exist: " << lotm::core::to_utf8(target) << '\n';
         return EXIT_FAILURE;
     }

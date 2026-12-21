@@ -207,6 +207,31 @@ namespace lotm::map {
             }
         }
 
+        struct TocRollbackGuard {
+            MapFile& map_file;
+            std::size_t saved_size;
+            bool committed{ false };
+            explicit TocRollbackGuard(MapFile& mf) noexcept
+                : map_file(mf), saved_size(mf.toc().size()) {}
+            ~TocRollbackGuard() {
+                if (!committed) {
+                    map_file.rollback_toc(saved_size);
+                }
+            }
+        };
+
+        [[nodiscard]] std::uint32_t compute_children_data_size(
+            const std::vector<MapChunk>& children
+        ) noexcept {
+            std::uint64_t total = 0;
+            for (const auto& child : children) {
+                total += 10ULL + static_cast<std::uint64_t>(child.data_size);
+            }
+            return total <= (std::numeric_limits<std::uint32_t>::max)()
+                ? static_cast<std::uint32_t>(total)
+                : (std::numeric_limits<std::uint32_t>::max)();
+        }
+
         [[nodiscard]] MapCondition decode_condition(
             std::span<const std::uint8_t> payload,
             std::uint16_t version,
@@ -224,13 +249,17 @@ namespace lotm::map {
                 throw MapParseError("Truncated Condition chunk header.");
             }
             const std::uint32_t key_id = name_key >> 8u;
+            cond.name_key_id = key_id;
             const auto it = toc_map.find(key_id);
-            cond.name = (it != toc_map.end())
-                ? it->second
-                : ("<unknown_id_" + std::to_string(key_id) + ">");
+            if (it != toc_map.end()) {
+                cond.name = it->second;
+            }
 
             cond.params = decode_params(payload, pos, param_count);
-            if (version >= 6u && payload.size() - pos >= 8u) {
+            if (version >= 6u) {
+                if (payload.size() - pos < 8u) {
+                    throw MapParseError("Truncated Condition v6+ tail.");
+                }
                 (void)read_u32_le(payload, pos, cond.v6_enabled);
                 (void)read_u32_le(payload, pos, cond.is_inverted);
             }
@@ -254,13 +283,17 @@ namespace lotm::map {
                 throw MapParseError("Truncated ScriptAction chunk header.");
             }
             const std::uint32_t key_id = name_key >> 8u;
+            act.name_key_id = key_id;
             const auto it = toc_map.find(key_id);
-            act.name = (it != toc_map.end())
-                ? it->second
-                : ("<unknown_id_" + std::to_string(key_id) + ">");
+            if (it != toc_map.end()) {
+                act.name = it->second;
+            }
 
             act.params = decode_params(payload, pos, param_count);
-            if (version >= 3u && payload.size() - pos >= 4u) {
+            if (version >= 3u) {
+                if (payload.size() - pos < 4u) {
+                    throw MapParseError("Truncated ScriptAction v3+ tail.");
+                }
                 (void)read_u32_le(payload, pos, act.v3_enabled);
             }
             return act;
@@ -438,7 +471,12 @@ namespace lotm::map {
             const MapCondition& cond,
             MapFile& map_file
         ) {
-            const std::uint32_t op_id = map_file.ensure_toc_entry(cond.name);
+            const std::uint32_t op_id = !cond.name.empty()
+                ? map_file.ensure_toc_entry(cond.name)
+                : cond.name_key_id;
+            if (op_id > MAX_MAP_TOC_ID) {
+                throw MapSecurityError("Condition TOC key ID exceeds 24-bit SAGE limit.");
+            }
             std::vector<std::uint8_t> out;
             append_u32_le(out, cond.opcode);
             append_u32_le(out, (op_id << 8u) | 3u);
@@ -454,7 +492,12 @@ namespace lotm::map {
             const MapAction& act,
             MapFile& map_file
         ) {
-            const std::uint32_t op_id = map_file.ensure_toc_entry(act.name);
+            const std::uint32_t op_id = !act.name.empty()
+                ? map_file.ensure_toc_entry(act.name)
+                : act.name_key_id;
+            if (op_id > MAX_MAP_TOC_ID) {
+                throw MapSecurityError("ScriptAction TOC key ID exceeds 24-bit SAGE limit.");
+            }
             std::vector<std::uint8_t> out;
             append_u32_le(out, act.opcode);
             append_u32_le(out, (op_id << 8u) | 3u);
@@ -700,6 +743,7 @@ namespace lotm::map {
         std::span<const MapScriptList> script_lists,
         std::optional<std::uint16_t> list_chunk_version
     ) {
+        TocRollbackGuard toc_guard(map_file);
         const std::uint32_t id_psl = map_file.ensure_toc_entry("PlayerScriptsList");
         const std::uint32_t id_sl = map_file.ensure_toc_entry("ScriptList");
         const std::uint32_t id_sc = map_file.ensure_toc_entry("Script");
@@ -755,9 +799,11 @@ namespace lotm::map {
                 }
             }
 
+            sl_chunk.data_size = compute_children_data_size(sl_chunk.children);
             new_sl_chunks.push_back(std::move(sl_chunk));
         }
 
+        const std::uint32_t psl_size = compute_children_data_size(new_sl_chunks);
         if (auto* existing = map_file.find_chunk("PlayerScriptsList")) {
             existing->id = id_psl;
             if (list_chunk_version.has_value()) {
@@ -766,6 +812,7 @@ namespace lotm::map {
             existing->is_container = true;
             existing->data.clear();
             existing->children = std::move(new_sl_chunks);
+            existing->data_size = psl_size;
         }
         else {
             MapChunk psl;
@@ -774,8 +821,10 @@ namespace lotm::map {
             psl.version = list_chunk_version.value_or(1u);
             psl.is_container = true;
             psl.children = std::move(new_sl_chunks);
+            psl.data_size = psl_size;
             map_file.chunks().push_back(std::move(psl));
         }
+        toc_guard.committed = true;
     }
 
     std::string disassemble_script(const MapScript& script, std::size_t indent) {
@@ -835,47 +884,119 @@ namespace lotm::map {
             const MapScriptGroup* group{ nullptr };
             std::size_t indent{ 0 };
             bool header_printed{ false };
+            bool use_order{ false };
+            std::size_t order_idx{ 0 };
             std::size_t script_idx{ 0 };
             std::size_t group_idx{ 0 };
+        };
+
+        auto print_top_group = [&](const MapScriptGroup& top_group) {
+            std::vector<GroupPrintFrame> stack;
+            stack.push_back(GroupPrintFrame{
+                &top_group,
+                2u,
+                false,
+                has_valid_child_order(
+                    top_group.child_order, top_group.scripts.size(), top_group.groups.size()
+                ),
+                0u,
+                0u,
+                0u
+            });
+            while (!stack.empty()) {
+                auto& frame = stack.back();
+                if (!frame.header_printed) {
+                    frame.header_printed = true;
+                    const std::string pad(frame.indent, ' ');
+                    oss << pad << "Group \"" << frame.group->name << "\" ["
+                        << (frame.group->is_active ? "active" : "inactive");
+                    if (frame.group->is_subroutine) {
+                        oss << ", subroutine";
+                    }
+                    oss << "]:\n";
+                }
+                if (frame.use_order) {
+                    if (frame.order_idx >= frame.group->child_order.size()) {
+                        stack.pop_back();
+                        continue;
+                    }
+                    const std::uint8_t tag = frame.group->child_order[frame.order_idx++];
+                    if (tag == 0u) {
+                        oss << disassemble_script(
+                            frame.group->scripts[frame.script_idx++],
+                            frame.indent + 2u
+                        );
+                    }
+                    else {
+                        const auto* next_grp = &frame.group->groups[frame.group_idx++];
+                        const std::size_t next_indent = frame.indent + 2u;
+                        stack.push_back(GroupPrintFrame{
+                            next_grp,
+                            next_indent,
+                            false,
+                            has_valid_child_order(
+                                next_grp->child_order,
+                                next_grp->scripts.size(),
+                                next_grp->groups.size()
+                            ),
+                            0u,
+                            0u,
+                            0u
+                        });
+                    }
+                    continue;
+                }
+                if (frame.script_idx < frame.group->scripts.size()) {
+                    oss << disassemble_script(
+                        frame.group->scripts[frame.script_idx++],
+                        frame.indent + 2u
+                    );
+                    continue;
+                }
+                if (frame.group_idx < frame.group->groups.size()) {
+                    const auto* next_grp = &frame.group->groups[frame.group_idx++];
+                    const std::size_t next_indent = frame.indent + 2u;
+                    stack.push_back(GroupPrintFrame{
+                        next_grp,
+                        next_indent,
+                        false,
+                        has_valid_child_order(
+                            next_grp->child_order,
+                            next_grp->scripts.size(),
+                            next_grp->groups.size()
+                        ),
+                        0u,
+                        0u,
+                        0u
+                    });
+                    continue;
+                }
+                stack.pop_back();
+            }
         };
 
         for (std::size_t li = 0; li < script_lists.size(); ++li) {
             const auto& list = script_lists[li];
             oss << "ScriptList #" << li << ":\n";
 
-            for (const auto& sc : list.scripts) {
-                oss << disassemble_script(sc, 2u);
+            if (has_valid_child_order(list.child_order, list.scripts.size(), list.groups.size())) {
+                std::size_t si = 0;
+                std::size_t gi = 0;
+                for (const std::uint8_t tag : list.child_order) {
+                    if (tag == 0u) {
+                        oss << disassemble_script(list.scripts[si++], 2u);
+                    }
+                    else {
+                        print_top_group(list.groups[gi++]);
+                    }
+                }
             }
-
-            for (const auto& top_group : list.groups) {
-                std::vector<GroupPrintFrame> stack;
-                stack.push_back(GroupPrintFrame{ &top_group, 2u, false, 0u, 0u });
-                while (!stack.empty()) {
-                    auto& frame = stack.back();
-                    if (!frame.header_printed) {
-                        frame.header_printed = true;
-                        const std::string pad(frame.indent, ' ');
-                        oss << pad << "Group \"" << frame.group->name << "\" ["
-                            << (frame.group->is_active ? "active" : "inactive");
-                        if (frame.group->is_subroutine) {
-                            oss << ", subroutine";
-                        }
-                        oss << "]:\n";
-                    }
-                    if (frame.script_idx < frame.group->scripts.size()) {
-                        oss << disassemble_script(
-                            frame.group->scripts[frame.script_idx++],
-                            frame.indent + 2u
-                        );
-                        continue;
-                    }
-                    if (frame.group_idx < frame.group->groups.size()) {
-                        const auto* next_grp = &frame.group->groups[frame.group_idx++];
-                        const std::size_t next_indent = frame.indent + 2u;
-                        stack.push_back(GroupPrintFrame{ next_grp, next_indent, false, 0u, 0u });
-                        continue;
-                    }
-                    stack.pop_back();
+            else {
+                for (const auto& sc : list.scripts) {
+                    oss << disassemble_script(sc, 2u);
+                }
+                for (const auto& top_group : list.groups) {
+                    print_top_group(top_group);
                 }
             }
         }

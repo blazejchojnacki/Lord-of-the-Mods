@@ -81,6 +81,11 @@ namespace lotm::map {
         [[nodiscard]] std::uint32_t ensure_toc_entry(std::string_view name);
 
         /**
+         * @brief Rolls back appended TOC entries to `saved_size` (strong exception safety helper).
+         */
+        void rollback_toc(std::size_t saved_size) noexcept;
+
+        /**
          * @brief Encodes `entries` into a SAGE binary Dict using and extending this map's TOC.
          */
         [[nodiscard]] std::vector<std::uint8_t> encode_dict_entries(

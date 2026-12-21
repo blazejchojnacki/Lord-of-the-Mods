@@ -402,10 +402,29 @@ namespace lotm::map {
         }
 
         const std::uint32_t new_id = max_id + 1u;
-        toc_.push_back(TocEntry{ new_id, key });
-        id_to_name_.emplace(new_id, key);
-        name_to_id_.emplace(key, new_id);
+        toc_.reserve(toc_.size() + 1u);
+        id_to_name_.reserve(id_to_name_.size() + 1u);
+        name_to_id_.reserve(name_to_id_.size() + 1u);
+        const std::size_t saved_size = toc_.size();
+        try {
+            toc_.push_back(TocEntry{ new_id, key });
+            id_to_name_.emplace(new_id, key);
+            name_to_id_.emplace(key, new_id);
+        }
+        catch (...) {
+            rollback_toc(saved_size);
+            throw;
+        }
         return new_id;
+    }
+
+    void MapFile::rollback_toc(std::size_t saved_size) noexcept {
+        while (toc_.size() > saved_size) {
+            const TocEntry removed = std::move(toc_.back());
+            toc_.pop_back();
+            id_to_name_.erase(removed.id);
+            name_to_id_.erase(removed.name);
+        }
     }
 
     std::vector<std::uint8_t> MapFile::encode_dict_entries(std::span<const MapDictEntry> entries) {
