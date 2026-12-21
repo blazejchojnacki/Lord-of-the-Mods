@@ -1,6 +1,6 @@
 /**
  * @file include/map/chunk.hpp
- * @brief Generic CkMp TOC, versioned chunk tree, lossless serialization, and heightmap preview.
+ * @brief Generic CkMp TOC, versioned chunk tree, and lossless serialization.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -32,15 +32,6 @@ namespace lotm::map {
         bool is_container{ false };
         std::vector<std::uint8_t> data{};
         std::vector<MapChunk> children{};
-    };
-
-    struct MapHeightPreview {
-        std::uint32_t width{ 0 };
-        std::uint32_t height{ 0 };
-        std::uint32_t border_size{ 0 };
-        std::uint64_t area_cells{ 0 };
-        std::uint32_t elevation_count{ 0 };
-        std::size_t remaining_bytes{ 0 };
     };
 
     class MapFile {
@@ -112,12 +103,5 @@ namespace lotm::map {
         std::unordered_map<std::string, std::uint32_t> name_to_id_{};
         std::vector<MapChunk> chunks_{};
     };
-
-    /**
-     * @brief Decodes dimension header metadata from a `HeightMapData` chunk.
-     */
-    [[nodiscard]] std::optional<MapHeightPreview> decode_heightmap_preview(
-        const MapChunk& heightmap_chunk
-    );
 
 } // namespace lotm::map

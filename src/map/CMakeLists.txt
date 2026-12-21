@@ -12,6 +12,7 @@ add_library(lotm_map STATIC
     references.cpp
     scripts.cpp
     world.cpp
+    terrain.cpp
 )
 
 set_target_properties(lotm_map PROPERTIES
