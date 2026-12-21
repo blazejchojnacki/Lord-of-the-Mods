@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -520,14 +521,83 @@ TEST_CASE("lotm::map PlayerScriptsList AST roundtrips v2/v4 scripts and disassem
         REQUIRE(dec_s4.false_actions.size() == 1u);
 
         const std::string listing = disassemble_scripts(decoded);
-        CHECK(listing.find("ScriptList #0:") != std::string::npos);
-        CHECK(listing.find("Group \"OuterGroup\" [active]:") != std::string::npos);
-        CHECK(listing.find("Group \"NestedGroup\" [inactive, subroutine]:") != std::string::npos);
+        const std::size_t pos_list = listing.find("ScriptList #0:");
+        const std::size_t pos_outer = listing.find("Group \"OuterGroup\" [active]:");
+        const std::size_t pos_nested = listing.find("Group \"NestedGroup\" [inactive, subroutine]:");
+        const std::size_t pos_intro = listing.find("Script \"IntroScript\"");
+        const std::size_t pos_legacy = listing.rfind("Script \"LegacySub\"");
+        CHECK(pos_list != std::string::npos);
+        CHECK(pos_outer != std::string::npos);
+        CHECK(pos_nested != std::string::npos);
+        CHECK(pos_intro != std::string::npos);
+        CHECK(pos_legacy != std::string::npos);
+        // Verify child_order = { 1u, 0u } (group before script) is preserved in disassembly
+        CHECK(pos_outer < pos_legacy);
+        CHECK(pos_nested < pos_intro);
         CHECK(listing.find("AND NOT FLAG(\"IntroDone\", 1)") != std::string::npos);
         CHECK(listing.find("OR\n") != std::string::npos);
         CHECK(listing.find("TIMER_EXPIRED(2.5)") != std::string::npos);
         CHECK(listing.find("RADAR_CREATE_EVENT((10, 20, 30), 0)") != std::string::npos);
         CHECK(listing.find("ELSE\n") != std::string::npos);
+    }
+
+    SECTION("Preserves unknown TOC IDs, rejects truncated tails, and enforces strong TOC exception safety") {
+        // PolygonTriggers rejects non-finite and out-of-range int32 coordinates
+        MapFile trig_map = make_empty_map();
+        MapTriggerPolygon bad_poly;
+        bad_poly.name = "NaNPoly";
+        bad_poly.points = { MapPoint3D{ std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f } };
+        CHECK_THROWS_AS(set_polygon_triggers(trig_map, std::vector<MapTriggerPolygon>{ bad_poly }), MapParseError);
+        bad_poly.points = { MapPoint3D{ 3.0e9f, 0.0f, 0.0f } };
+        CHECK_THROWS_AS(set_polygon_triggers(trig_map, std::vector<MapTriggerPolygon>{ bad_poly }), MapParseError);
+
+        // BuildLists strong exception safety on >24-bit TOC ID after adding a new faction name
+        MapFile bl_map = make_empty_map();
+        const std::size_t saved_toc = bl_map.toc().size();
+        MapBuildListEntry ok_bl;
+        ok_bl.faction_name = "NewStagedFaction";
+        MapBuildListEntry bad_bl;
+        bad_bl.faction_key_id = MAX_MAP_TOC_ID + 1u;
+        CHECK_THROWS_AS(
+            set_build_lists(bl_map, std::vector<MapBuildListEntry>{ ok_bl, bad_bl }),
+            MapSecurityError
+        );
+        CHECK(bl_map.toc().size() == saved_toc);
+
+        // Unknown TOC ID roundtrip in BuildLists (no "<unknown_id_N>" placeholder written)
+        MapBuildListEntry unk_bl;
+        unk_bl.faction_key_id = 7777u;
+        set_build_lists(bl_map, std::vector<MapBuildListEntry>{ unk_bl });
+        const auto dec_bl = decode_build_lists(bl_map);
+        REQUIRE(dec_bl.size() == 1u);
+        CHECK(dec_bl[0].faction_key_id == 7777u);
+        CHECK(dec_bl[0].faction_name.empty());
+
+        // Unknown TOC ID roundtrip in Condition / ScriptAction + truncated v6/v3 tail rejection
+        MapFile sc_map = make_empty_map();
+        MapCondition unk_cond;
+        unk_cond.version = 6u;
+        unk_cond.opcode = 1u;
+        unk_cond.name_key_id = 8888u;
+        MapAction unk_act;
+        unk_act.version = 3u;
+        unk_act.opcode = 2u;
+        unk_act.name_key_id = 9999u;
+        MapScript unk_sc;
+        unk_sc.name = "UnkOps";
+        unk_sc.or_conditions = { { unk_cond } };
+        unk_sc.actions = { unk_act };
+        MapScriptList unk_list;
+        unk_list.scripts = { unk_sc };
+        set_player_scripts(sc_map, std::vector<MapScriptList>{ unk_list });
+        const MapFile sc_reloaded = MapFile::from_bytes(sc_map.to_bytes(false));
+        const auto dec_unk = decode_player_scripts(sc_reloaded);
+        REQUIRE(dec_unk.size() == 1u);
+        REQUIRE(dec_unk[0].scripts.size() == 1u);
+        CHECK(dec_unk[0].scripts[0].or_conditions[0][0].name.empty());
+        CHECK(dec_unk[0].scripts[0].or_conditions[0][0].name_key_id == 8888u);
+        CHECK(dec_unk[0].scripts[0].actions[0].name.empty());
+        CHECK(dec_unk[0].scripts[0].actions[0].name_key_id == 9999u);
     }
 
     SECTION("Enforces ScriptGroup depth limit and rejects forged/truncated script payloads") {

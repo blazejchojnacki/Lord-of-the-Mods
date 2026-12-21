@@ -685,9 +685,10 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
 
         // Parsed pure containers must not duplicate raw child bytes in chunk.data
         const MapChunk* objects_container = unreg.find_chunk("ObjectsList");
-        if (objects_container != nullptr && objects_container->is_container && !objects_container->children.empty()) {
-            CHECK(objects_container->data.empty());
-        }
+        REQUIRE(objects_container != nullptr);
+        CHECK(objects_container->is_container);
+        CHECK_FALSE(objects_container->children.empty());
+        CHECK(objects_container->data.empty());
 
         // Truncated TOC claiming MAX_MAP_TOC_ENTRIES fails cleanly without over-reserving
         std::vector<std::uint8_t> trunc_toc = { 'C', 'k', 'M', 'p' };
