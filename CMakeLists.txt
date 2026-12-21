@@ -73,6 +73,7 @@ add_subdirectory(src/core)
 add_subdirectory(src/big)
 add_subdirectory(src/lua)
 add_subdirectory(src/ini)
+add_subdirectory(src/map)
 add_subdirectory(src/strings)
 add_subdirectory(src/bindings)
 

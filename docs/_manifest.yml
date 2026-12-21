@@ -248,6 +248,16 @@ groups:
     - tests/python/lua/test_lua_parser.py
     - tests/python/lua/test_lua_refactor.py
 
+  map:
+    - include/map/chunk.hpp
+    - include/map/exceptions.hpp
+    - include/map/limits.hpp
+    - include/map/refpack.hpp
+    - src/map/CMakeLists.txt
+    - src/map/chunk.cpp
+    - src/map/refpack.cpp
+    - tools/map_inspector.cpp
+
   workspace-src:
     - src/lotm/workspace/diagnostic_types.py
     - src/lotm/workspace/diagnostics.py
