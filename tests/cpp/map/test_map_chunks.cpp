@@ -17,6 +17,7 @@
 #include <map/limits.hpp>
 #include <map/references.hpp>
 #include <map/refpack.hpp>
+#include <map/world.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -585,7 +586,7 @@ TEST_CASE("lotm::map MapFile loads handle-free, roundtrips losslessly, and enfor
         REQUIRE(objs != nullptr);
         CHECK(objs->is_container);
         REQUIRE(objs->children.size() == 1u);
-        const auto preview = decode_object_preview(objs->children[0], compressed.toc_map());
+        const auto preview = decode_object(objs->children[0], compressed.toc_map());
         REQUIRE(preview.has_value());
         CHECK(preview->type_name == "GondorFighter");
         CHECK(preview->x == 12.5f);

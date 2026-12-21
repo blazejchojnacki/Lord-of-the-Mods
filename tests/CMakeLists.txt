@@ -120,6 +120,7 @@ add_executable(lotm_map_tests
     cpp/main.cpp
     cpp/map/test_refpack.cpp
     cpp/map/test_map_chunks.cpp
+    cpp/map/test_map_world_scripts.cpp
 )
 
 target_link_libraries(lotm_map_tests PRIVATE
