@@ -13,6 +13,7 @@
 #include <core/string_utils.hpp>
 #include <map/chunk.hpp>
 #include <map/exceptions.hpp>
+#include <map/world.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -1016,7 +1017,7 @@ namespace {
                     if (child.name != "Object") {
                         continue;
                     }
-                    if (const auto preview = lotm::map::decode_object_preview(child, map_file.toc_map())) {
+                    if (const auto preview = lotm::map::decode_object(child, map_file.toc_map())) {
                         ++counts[preview->type_name];
                         ++decoded;
                     }
