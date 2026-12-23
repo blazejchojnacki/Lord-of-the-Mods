@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from lotm import cli
+from lotm.map import MapBuilder
 
 
 def test_umbrella_main_module_import() -> None:
@@ -145,3 +146,23 @@ def test_umbrella_cli_lua_inspect_execution(
     assert cli.main(["lua", "check", str(lua_file)]) == cli.EXIT_SUCCESS
     stdout_chk, _ = capsys.readouterr()
     assert "1 clean, 0 with syntax/compat errors." in stdout_chk
+
+
+def test_umbrella_cli_map_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify that lotm routes 'map check', 'map inspect', and 'map fix' through the umbrella parser."""
+    map_file = tmp_path / "sample.map"
+    map_file.write_bytes(MapBuilder(8, 8, 1).build_bytes(compressed=True))
+
+    assert cli.main(["map", "check", str(map_file)]) == cli.EXIT_SUCCESS
+    stdout_chk, _ = capsys.readouterr()
+    assert "1 clean, 0 with errors." in stdout_chk
+
+    assert cli.main(["map", "inspect", str(map_file)]) == cli.EXIT_SUCCESS
+    stdout_insp, _ = capsys.readouterr()
+    assert "HeightMap: 8x8" in stdout_insp
+
+    assert cli.main(["map", "fix"]) == cli.EXIT_SUCCESS
+    stdout_fix, _ = capsys.readouterr()
+    assert "usage: lotm map fix" in stdout_fix

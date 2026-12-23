@@ -19,6 +19,7 @@ import pytest
 
 import lotm
 from lotm import _core, big, game_ui, ini, lua, strings, workspace
+from lotm import map as lotm_map
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"
@@ -158,6 +159,10 @@ def test_exception_hierarchy_contract() -> None:
     assert issubclass(game_ui.GameUiError, RuntimeError)
     assert issubclass(ini.IniError, ValueError)
     assert issubclass(lua.LuaError, ValueError)
+    assert issubclass(lotm_map.MapError, ValueError)
+    assert issubclass(lotm_map.MapParseError, lotm_map.MapError)
+    assert issubclass(lotm_map.MapIoError, lotm_map.MapError)
+    assert issubclass(lotm_map.MapSecurityError, lotm_map.MapError)
     assert issubclass(strings.StrError, ValueError)
     assert issubclass(workspace.WorkspaceCancelledError, RuntimeError)
     assert issubclass(workspace.WorkspaceDocumentsReleasedError, RuntimeError)
