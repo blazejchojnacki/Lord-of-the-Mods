@@ -3,13 +3,13 @@
 
 [← Back to Python API Reference](../python-api.md) | [`lotm.big`](big.md) | [`lotm.ini`](ini.md) | [`lotm.lua`](lua.md) | [`lotm.strings`](strings.md) | [`lotm.workspace`](workspace.md)
 
-The `lotm.pipeline` package bridges `lotm.big`, `lotm.ini`, `lotm.lua`, and `lotm.strings` so `.ini`, `.inc`, `.str`, and `.lua` entries can be parsed zero-copy from a `BigArchive` or `BigOverlay`, mutated, validated, formatted, or minified, and repacked into memory, disk, or standalone delta patch `.big` archives while preserving source character encodings and line endings.
+The `lotm.pipeline` package bridges `lotm.big`, `lotm.ini`, `lotm.lua`, `lotm.map`, and `lotm.strings` so `.ini`, `.inc`, `.str`, `.lua`, and `.map` entries can be parsed zero-copy from a `BigArchive` or `BigOverlay`, mutated, validated, formatted, or minified, and repacked into memory, disk, or standalone delta patch `.big` archives while preserving source character encodings and line endings (or `.map` compression state).
 
 ## Public Exports & Type Aliases
 
 * **Session & Runner:** `ArchiveEditor`, `TransformResult`, `transform_archive`
-* **Direct Archive Openers:** `open_ini_from_big`, `open_str_from_big`, `open_lua_from_big`
-* **Stages & Protocol:** `EntryStage`, `IniAstStage`, `StrAstStage`, `FormatConfigStage`, `LuaAstStage`, `LuaFormatStage`, `LuaValidateStage`
+* **Direct Archive Openers:** `open_ini_from_big`, `open_str_from_big`, `open_lua_from_big`, `open_map_from_big`
+* **Stages & Protocol:** `EntryStage`, `IniAstStage`, `StrAstStage`, `FormatConfigStage`, `LuaAstStage`, `LuaFormatStage`, `LuaValidateStage`, `MapStage`
 * **Type Aliases:**
   * `ArchiveHandle`: `BigArchive | BigOverlay`
   * `ArchiveInput`: `str | os.PathLike[str] | BigArchive | BigOverlay`
@@ -25,6 +25,8 @@ Standalone zero-copy helpers bridging `lotm.big` (`Path`, `str`, `BigArchive`, o
 * **`open_ini_from_big(archive: ArchiveInput, entry_name: str, *, strict: bool = False, max_bytes: int | None = None) -> ConstructFile`**: Resolves and reads a `.ini` or `.inc` entry (bounded upfront to `max_bytes` / `MAX_INI_FILE_SIZE`) and parses it zero-copy into a `ConstructFile`.
 * **`open_str_from_big(archive: ArchiveInput, entry_name: str, *, strict: bool = False, max_bytes: int | None = None) -> StrDocument`**: Resolves and reads a `.str` entry (bounded upfront to `max_bytes` / `MAX_STR_FILE_SIZE`) and parses it zero-copy into a `StrDocument`.
 * **`open_lua_from_big(archive: ArchiveInput, entry_name: str, *, strict: bool = False, allow_ini_comments: bool = False, dialect: LuaDialectInput = "4.0", max_bytes: int | None = None) -> LuaDocument`**: Resolves and reads a `.lua` entry (bounded upfront to `max_bytes` / `MAX_LUA_SCRIPT_SIZE`) and parses it zero-copy into a `LuaDocument`.
+* **`open_map_from_big(archive: ArchiveInput, entry_name: str, *, max_bytes: int | None = None) -> MapFile`**: Resolves and reads a `.map` entry (bounded upfront to `max_bytes` / `MAX_MAP_UNCOMPRESSED_SIZE`) and parses it zero-copy into a handle-free `MapFile`.
+* **`MapStage(mutator=None, compressed=None, max_bytes=None)`**: Pluggable `EntryStage` for `.map` entries; preserves input compression when `compressed is None`.
 
 All three helpers raise `FileNotFoundError` for missing filesystem paths, `BigEntryNotFoundError` for missing entries, `ValueError` for out-of-range `max_bytes`, and domain `*SecurityError` / `*ParseError` on limit or strict syntax failures.
 
@@ -69,6 +71,8 @@ class ArchiveEditor:
 * **`edit_ini(entry_name: str, mutator: Callable[[ConstructFile], None], *, strict: bool = False, format_options: IniFormatOptions | None = None) -> ConstructFile`**: Opens (or retrieves) the cached `ConstructFile`, invokes `mutator(doc)` in-place, and records optional `IniFormatOptions` for serialisation.
 * **`edit_str(entry_name: str, mutator: Callable[[StrDocument], None], *, strict: bool = False, format_options: StrFormatOptions | None = None) -> StrDocument`**: Opens (or retrieves) the cached `StrDocument`, invokes `mutator(doc)` in-place, and records optional `StrFormatOptions`.
 * **`edit_lua(entry_name: str, mutator: Callable[[LuaDocument], None], *, strict: bool = False, format_options: LuaFormatOptions | None = None, allow_ini_comments: bool = False, dialect: LuaDialectInput = "4.0") -> LuaDocument`**: Opens (or retrieves) the cached `LuaDocument`, invokes `mutator(doc)` in-place, and records optional `LuaFormatOptions`.
+* **`open_map(entry_name: str, *, max_bytes: int | None = None) -> MapFile`**: Parses a `.map` entry zero-copy into a cached handle-free `MapFile` without marking it dirty until mutated or compression is changed.
+* **`edit_map(entry_name: str, mutator: Callable[[MapFile], None], *, compressed: bool | None = None, max_bytes: int | None = None) -> MapFile`**: Opens (or retrieves) the cached `MapFile`, invokes `mutator(map_file)` in-place, and optionally overrides `EAR\0` RefPack compression state.
 
 ### Interactive Session Controls
 * **`.has_changes -> bool`**: `True` if any entry has pending AST mutations, formatting/encoding changes, raw `put_bytes` overrides, or removal markers.
