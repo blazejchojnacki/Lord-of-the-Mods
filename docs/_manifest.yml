@@ -1,5 +1,5 @@
 project: lotm
-version: 0.10.0
+version: 0.11.0
 
 groups:
   expose:
@@ -11,6 +11,7 @@ groups:
     - docs/api/game_ui.md
     - docs/api/ini.md
     - docs/api/lua.md
+    - docs/api/map.md
     - docs/api/pipeline.md
     - docs/api/strings.md
     - docs/api/workspace.md
@@ -21,11 +22,13 @@ groups:
     - src/lotm/_core/big.pyi
     - src/lotm/_core/ini.pyi
     - src/lotm/_core/lua.pyi
+    - src/lotm/_core/map.pyi
     - src/lotm/_core/strings.pyi
     - src/lotm/__init__.py
     - src/lotm/big/__init__.py
     - src/lotm/ini/__init__.py
     - src/lotm/lua/__init__.py
+    - src/lotm/map/__init__.py
     - src/lotm/pipeline/__init__.py
     - src/lotm/strings/__init__.py
     - src/lotm/workspace/__init__.py
@@ -250,13 +253,37 @@ groups:
 
   map:
     - include/map/chunk.hpp
+    - include/map/dict.hpp
     - include/map/exceptions.hpp
     - include/map/limits.hpp
+    - include/map/references.hpp
     - include/map/refpack.hpp
+    - include/map/scripts.hpp
+    - include/map/terrain.hpp
+    - include/map/world.hpp
+    - src/bindings/bind_map.cpp
+    - src/lotm/map/builder.py
+    - src/lotm/map/cli.py
+    - src/lotm/map/diagnostics.py
+    - src/lotm/map/exporter.py
+    - src/lotm/map/parser.py
     - src/map/CMakeLists.txt
     - src/map/chunk.cpp
+    - src/map/dict.cpp
+    - src/map/references.cpp
     - src/map/refpack.cpp
-    - tools/map_inspector.cpp
+    - src/map/scripts.cpp
+    - src/map/terrain.cpp
+    - src/map/world.cpp
+    - tests/cpp/map/test_map_chunks.cpp
+    - tests/cpp/map/test_map_terrain.cpp
+    - tests/cpp/map/test_map_world_scripts.cpp
+    - tests/cpp/map/test_refpack.cpp
+    - tests/python/map/test_exporter.py
+    - tests/python/map/test_map_api.py
+    - tests/python/map/test_map_cli.py
+    - tests/python/pipeline/test_map_pipeline.py
+    - tests/python/workspace/test_map_workspace.py
 
   workspace-src:
     - src/lotm/workspace/diagnostic_types.py
@@ -281,6 +308,7 @@ groups:
     - tools/CMakeLists.txt
     - tools/ini_schema_analyzer.py
     - tools/ini_validator.cpp
+    - tools/map_inspector.cpp
     - tools/schema_suite/__init__.py
     - tools/schema_suite/analyzer.py
     - tools/schema_suite/evaluator.py
@@ -301,9 +329,9 @@ groups:
     - .agents/rules/00-workspace.md
     - .agents/rules/cpp-core.md
     - .agents/rules/python-api.md
+    - .agents/rules/tests-lotm.md
     - .agents/skills/agent-hub/SKILL.md
     - .agents/skills/atomic-commit/SKILL.md
-    - .agents/skills/code-test/SKILL.md
     - .agents/skills/code/SKILL.md
     - .agents/skills/cpp-coverage/SKILL.md
     - .agents/skills/cpp-coverage/scripts/cpp_coverage.py

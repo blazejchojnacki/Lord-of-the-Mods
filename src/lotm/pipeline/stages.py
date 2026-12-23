@@ -31,6 +31,7 @@ from lotm.lua import (
     minify_lua,
     parse_lua,
 )
+from lotm.map import MapFile, open_map
 from lotm.strings import StrDocument, StrFormatOptions, parse_str
 
 
@@ -446,3 +447,39 @@ class LuaValidateStage:
                 f"[{first_warn.code}] {first_warn.message}"
             )
         return bytes(payload)
+
+
+@dataclass(frozen=True)
+class MapStage:
+    """
+    Mutates and serializes EA SAGE `.map` entries parsed from zero-copy archive buffers.
+
+    Parameters
+    ----------
+    mutator : Callable[[MapFile], None] | None, default=None
+        Optional callback modifying the opened `MapFile` in-place.
+    compressed : bool | None, default=None
+        Target compression format: `True` for `EAR\\0` RefPack, `False` for raw `CkMp`,
+        or `None` (default) to preserve the input entry's compression state.
+    max_bytes : int | None, default=None
+        Optional per-call byte ceiling enforced on both input and uncompressed `CkMp` size.
+    """
+
+    mutator: Callable[[MapFile], None] | None = None
+    compressed: bool | None = None
+    max_bytes: int | None = None
+
+    def matches(self, entry_name: str) -> bool:
+        """Return True if `entry_name` ends with `.map` (case-insensitive)."""
+        return _normalize_entry_path(entry_name).endswith(".map")
+
+    def apply(self, entry_name: str, payload: Buffer, *, strict: bool = False) -> bytes:
+        """Parse `payload` as a `MapFile`, apply `mutator`, and serialize to bytes."""
+        _ = (entry_name, strict)
+        map_file = open_map(payload, max_bytes=self.max_bytes)
+        if self.mutator is not None:
+            self.mutator(map_file)
+        target_compressed = (
+            map_file.was_compressed if self.compressed is None else self.compressed
+        )
+        return map_file.to_bytes(compressed=target_compressed)

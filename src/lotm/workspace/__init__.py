@@ -62,6 +62,7 @@ from .preprocessor import (
     index_preprocessor,
 )
 from .sources import (
+    MAP_EXTENSIONS,
     UI_EXTENSIONS,
     IncludeStatus,
     ProgressCallback,
@@ -88,6 +89,7 @@ __all__ = [
     "ENGINE_RESERVED_STR_PREFIXES",
     "ENGINE_ROOT_CLASSES",
     "EXTERNAL_ENTRYPOINT_CLASSES",
+    "MAP_EXTENSIONS",
     "OBJECT_TEMPLATE_CLASSES",
     "REFERENCEABLE_CONSTRUCT_CLASSES",
     "UI_EXTENSIONS",

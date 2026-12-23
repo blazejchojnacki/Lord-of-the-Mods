@@ -48,6 +48,13 @@ from lotm.lua import (
 from lotm.lua import (
     SUPPORTED_EXTENSIONS as LUA_EXTENSIONS,
 )
+from lotm.map import (
+    MAX_MAP_UNCOMPRESSED_SIZE,
+    MapReferenceSet,
+)
+from lotm.map import (
+    extract_map_references as _extract_map_references,
+)
 from lotm.strings import (
     SUPPORTED_EXTENSIONS as STR_EXTENSIONS,
 )
@@ -62,6 +69,7 @@ WORKSPACE_EXTENSIONS: tuple[str, ...] = (
     *LUA_EXTENSIONS,
 )
 UI_EXTENSIONS: tuple[str, ...] = _UI_SUPPORTED_EXTENSIONS
+MAP_EXTENSIONS: tuple[str, ...] = (".map",)
 
 WorkspaceInput: TypeAlias = (
     str
@@ -293,6 +301,8 @@ class WorkspaceSource:
         self._entries_by_disk_path: dict[str, WorkspaceEntry] = {}
         self._ui_entries: list[WorkspaceEntry] = []
         self._ui_entries_by_key: dict[str, WorkspaceEntry] = {}
+        self._map_entries: list[WorkspaceEntry] = []
+        self._map_entries_by_key: dict[str, WorkspaceEntry] = {}
         self._overrides: dict[str, bytes] = {}
         raw_overrides: dict[str, tuple[str, bytes]] = {}
         if overrides is not None:
@@ -354,6 +364,7 @@ class WorkspaceSource:
             if raw_overrides:
                 added_override = False
                 added_ui_override = False
+                added_map_override = False
                 for norm_key, (display_path, _) in raw_overrides.items():
                     ext = Path(display_path).suffix.lower()
                     if ext in WORKSPACE_EXTENSIONS:
@@ -378,6 +389,17 @@ class WorkspaceSource:
                         self._ui_entries_by_key[norm_key] = ui_entry
                         self._ui_entries.append(ui_entry)
                         added_ui_override = True
+                    elif ext in MAP_EXTENSIONS:
+                        if norm_key in self._map_entries_by_key:
+                            continue
+                        map_entry = WorkspaceEntry(
+                            key=norm_key,
+                            path=display_path,
+                            extension=ext,
+                        )
+                        self._map_entries_by_key[norm_key] = map_entry
+                        self._map_entries.append(map_entry)
+                        added_map_override = True
                 if added_override:
                     self._entries.sort(key=lambda e: e.key)
                     if (
@@ -394,6 +416,8 @@ class WorkspaceSource:
                             self._virtual_root_key = "data/ini"
                 if added_ui_override:
                     self._ui_entries.sort(key=lambda e: e.key)
+                if added_map_override:
+                    self._map_entries.sort(key=lambda e: e.key)
         except BaseException:
             self.close()
             raise
@@ -446,7 +470,7 @@ class WorkspaceSource:
 
         # Layer loose disk files on top of mounted archives as one highest-priority override layer.
         disk_root = self._disk_root
-        all_exts = (*WORKSPACE_EXTENSIONS, *UI_EXTENSIONS)
+        all_exts = (*WORKSPACE_EXTENSIONS, *UI_EXTENSIONS, *MAP_EXTENSIONS)
         paths = sorted(
             (
                 p
@@ -473,7 +497,7 @@ class WorkspaceSource:
                 )
                 self._entries_by_key[norm_key] = entry
                 self._entries_by_disk_path[_normalize_disk_key(resolved)] = entry
-            else:
+            elif ext in UI_EXTENSIONS:
                 prev_ui = self._ui_entries_by_key.get(norm_key)
                 override_count = (
                     (prev_ui.override_count + 1) if prev_ui is not None else 0
@@ -486,9 +510,25 @@ class WorkspaceSource:
                     override_count=override_count,
                 )
                 self._ui_entries_by_key[norm_key] = ui_entry
+            else:
+                prev_map = self._map_entries_by_key.get(norm_key)
+                override_count = (
+                    (prev_map.override_count + 1) if prev_map is not None else 0
+                )
+                map_entry = WorkspaceEntry(
+                    key=norm_key,
+                    path=rel_posix,
+                    extension=ext,
+                    disk_path=resolved,
+                    override_count=override_count,
+                )
+                self._map_entries_by_key[norm_key] = map_entry
 
         self._entries = sorted(self._entries_by_key.values(), key=lambda e: e.key)
         self._ui_entries = sorted(self._ui_entries_by_key.values(), key=lambda e: e.key)
+        self._map_entries = sorted(
+            self._map_entries_by_key.values(), key=lambda e: e.key
+        )
 
         if virtual_root is None and not self._virtual_root_key:
             has_data_ini = any(
@@ -528,6 +568,15 @@ class WorkspaceSource:
                         override_count=int(ov_entry.override_count),
                     )
                     self._ui_entries_by_key[ui_entry.key] = ui_entry
+                elif ext in MAP_EXTENSIONS:
+                    map_entry = WorkspaceEntry(
+                        key=_normalize_virtual_key(ov_entry.name),
+                        path=ov_entry.name,
+                        extension=ext,
+                        source_archive=ov_entry.source_archive,
+                        override_count=int(ov_entry.override_count),
+                    )
+                    self._map_entries_by_key[map_entry.key] = map_entry
         else:
             arc_file = handle.file_path
             raw_entries = sorted(
@@ -552,6 +601,14 @@ class WorkspaceSource:
                         source_archive=arc_file,
                     )
                     self._ui_entries_by_key[ui_entry.key] = ui_entry
+                elif ext in MAP_EXTENSIONS:
+                    map_entry = WorkspaceEntry(
+                        key=_normalize_virtual_key(raw_entry.name),
+                        path=raw_entry.name,
+                        extension=ext,
+                        source_archive=arc_file,
+                    )
+                    self._map_entries_by_key[map_entry.key] = map_entry
 
     def _index_archive_entries(
         self, virtual_root: str | os.PathLike[str] | None
@@ -561,6 +618,9 @@ class WorkspaceSource:
         self._populate_entries_from_handle(self._archive_handle)
         self._entries = sorted(self._entries_by_key.values(), key=lambda e: e.key)
         self._ui_entries = sorted(self._ui_entries_by_key.values(), key=lambda e: e.key)
+        self._map_entries = sorted(
+            self._map_entries_by_key.values(), key=lambda e: e.key
+        )
 
         if virtual_root is not None:
             raw_vroot = os.fspath(virtual_root).replace("\\", "/").strip("/")
@@ -597,8 +657,13 @@ class WorkspaceSource:
 
     @property
     def ui_entries(self) -> tuple[WorkspaceEntry, ...]:
-        """Return all discovered ``.apt`` and ``.const`` UI entries in deterministic order."""
+        """Return all discovered ``.apt`` and ``.const`` UI entries in deterministic sorted order."""
         return tuple(self._ui_entries)
+
+    @property
+    def map_entries(self) -> tuple[WorkspaceEntry, ...]:
+        """Return all discovered ``.map`` entries in deterministic sorted order."""
+        return tuple(self._map_entries)
 
     @property
     def mounted_archives(self) -> tuple[Path, ...]:
@@ -687,6 +752,35 @@ class WorkspaceSource:
         return [
             entry
             for entry in self._ui_entries
+            if entry.extension in ext_set and _matches_glob(entry.path, filter_pattern)
+        ]
+
+    def list_map_entries(
+        self,
+        *,
+        extensions: Sequence[str] = MAP_EXTENSIONS,
+        filter_pattern: str = "*",
+    ) -> list[WorkspaceEntry]:
+        """
+        Return discovered ``.map`` entries filtered by extension and glob pattern.
+
+        Parameters
+        ----------
+        extensions : Sequence[str], default=MAP_EXTENSIONS
+            Allowed lowercase map extensions (``(".map",)``).
+        filter_pattern : str, default="*"
+            Optional glob pattern matched against each entry path.
+
+        Returns
+        -------
+        list[WorkspaceEntry]
+            Matching map entries in deterministic sorted order.
+        """
+        self._ensure_open()
+        ext_set = {ext.lower() for ext in extensions}
+        return [
+            entry
+            for entry in self._map_entries
             if entry.extension in ext_set and _matches_glob(entry.path, filter_pattern)
         ]
 
@@ -789,6 +883,51 @@ class WorkspaceSource:
             entry.path, max_bytes=MAX_UI_FILE_SIZE + 1
         )
         return extract_apt_str_keys(raw, categories=categories)
+
+    def extract_map_references(
+        self,
+        entry: WorkspaceEntry,
+        *,
+        include_terrain: bool = True,
+        max_bytes: int | None = None,
+    ) -> MapReferenceSet:
+        """
+        Extract cross-file references from a `.map` entry via the zero-copy fast-path scanner.
+
+        Parameters
+        ----------
+        entry : WorkspaceEntry
+            Map entry descriptor belonging to this source.
+        include_terrain : bool, default=True
+            Include `BlendTileData` `TextureClass` terrain texture references.
+        max_bytes : int | None, default=None
+            Optional upper bound on compressed input and uncompressed `CkMp` bytes.
+
+        Returns
+        -------
+        MapReferenceSet
+            Extracted asset references across objects, audio, upgrades, sciences,
+            special powers, terrain textures, and localization keys.
+        """
+        self._ensure_open()
+        if entry.key in self._overrides:
+            return _extract_map_references(
+                self._overrides[entry.key],
+                include_terrain=include_terrain,
+                max_bytes=max_bytes,
+            )
+        if entry.disk_path is not None:
+            return _extract_map_references(
+                entry.disk_path,
+                include_terrain=include_terrain,
+                max_bytes=max_bytes,
+            )
+        assert self._archive_handle is not None
+        limit = MAX_MAP_UNCOMPRESSED_SIZE if max_bytes is None else max_bytes
+        raw = self._archive_handle.read_entry(entry.path, max_bytes=limit + 1)
+        return _extract_map_references(
+            raw, include_terrain=include_terrain, max_bytes=max_bytes
+        )
 
     def parse_ini(
         self, entry: WorkspaceEntry, *, strict: bool = False

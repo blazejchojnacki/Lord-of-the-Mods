@@ -45,6 +45,8 @@ from lotm.lua import (
 from lotm.lua import (
     SUPPORTED_EXTENSIONS as LUA_EXTENSIONS,
 )
+from lotm.map import MapError, MapReferenceSet
+from lotm.map import extract_map_references as _extract_map_references
 from lotm.strings import (
     SUPPORTED_EXTENSIONS as STR_EXTENSIONS,
 )
@@ -62,6 +64,7 @@ from .preprocessor import (
     _make_file_index_error,
 )
 from .sources import (
+    MAP_EXTENSIONS,
     UI_EXTENSIONS,
     ProgressCallback,
     WorkspaceDocumentsReleasedError,
@@ -74,7 +77,7 @@ from .sources import (
 )
 
 UsageContext: TypeAlias = Literal[
-    "statement", "block_header", "define_value", "script", "ui", "binary"
+    "statement", "block_header", "define_value", "script", "ui", "map", "binary"
 ]
 
 # Standard retail SAGE .str category prefixes used alongside workspace-defined categories
@@ -502,6 +505,28 @@ def _extract_str_definitions(
             )
 
 
+def _map_str_refs_from_set(
+    entry: WorkspaceEntry,
+    refs: MapReferenceSet,
+) -> list[StrReference]:
+    """Convert ``CATEGORY:Identifier`` keys from a ``MapReferenceSet`` to ``StrReference`` items."""
+    out: list[StrReference] = []
+    for raw_key in refs.string_keys:
+        cat, sep, ident = raw_key.partition(":")
+        if sep and cat and ident:
+            out.append(
+                StrReference(
+                    key=raw_key,
+                    category=cat,
+                    identifier=ident,
+                    source_entry=entry,
+                    context="map",
+                    text=raw_key,
+                )
+            )
+    return out
+
+
 class WorkspaceIndex:
     """
     Reusable multi-file and ``BigOverlay`` index covering INI constructs, ``#include``/``#define``
@@ -537,6 +562,9 @@ class WorkspaceIndex:
         disk_root: Path | None = None,
         ui_entries: list[WorkspaceEntry] | None = None,
         ui_str_references: list[StrReference] | None = None,
+        map_entries: list[WorkspaceEntry] | None = None,
+        map_references: dict[str, MapReferenceSet] | None = None,
+        map_str_references: list[StrReference] | None = None,
     ) -> None:
         self._entries = tuple(entries)
         self._scoped_entries = (
@@ -547,6 +575,14 @@ class WorkspaceIndex:
         self._ui_entries_by_key = {entry.key: entry for entry in self._ui_entries}
         self._ui_str_references = (
             () if ui_str_references is None else tuple(ui_str_references)
+        )
+        self._map_entries = () if map_entries is None else tuple(map_entries)
+        self._map_entries_by_key = {entry.key: entry for entry in self._map_entries}
+        self._map_references: dict[str, MapReferenceSet] = (
+            {} if map_references is None else dict(map_references)
+        )
+        self._map_str_references = (
+            () if map_str_references is None else tuple(map_str_references)
         )
         self._disk_root = disk_root
         self._preprocessor = preprocessor
@@ -688,8 +724,13 @@ class WorkspaceIndex:
             extensions=LUA_EXTENSIONS, filter_pattern=filter_pattern
         )
         ui_entries = ws.list_ui_entries(filter_pattern=filter_pattern)
+        map_entries = ws.list_map_entries(filter_pattern=filter_pattern)
         total_files = (
-            len(ini_entries) + len(str_entries) + len(lua_entries) + len(ui_entries)
+            len(ini_entries)
+            + len(str_entries)
+            + len(lua_entries)
+            + len(ui_entries)
+            + len(map_entries)
         )
 
         preprocessor = PreprocessorIndex._build_from_open_source(
@@ -837,6 +878,35 @@ class WorkspaceIndex:
                 phase="indexing",
             )
 
+        map_references: dict[str, MapReferenceSet] = {}
+        map_str_references: list[StrReference] = []
+        for map_entry_meta in map_entries:
+            processed += 1
+            try:
+                refs = ws.extract_map_references(map_entry_meta)
+            except (MapError, _big.BigArchiveError, OSError) as exc:
+                if strict:
+                    raise
+                parse_errors.append(_make_file_index_error(map_entry_meta, str(exc)))
+                _report_progress(
+                    progress_callback,
+                    current_file=map_entry_meta.path,
+                    files_processed=processed,
+                    total_files=total_files,
+                    phase="indexing",
+                )
+                continue
+
+            map_references[map_entry_meta.key] = refs
+            map_str_references.extend(_map_str_refs_from_set(map_entry_meta, refs))
+            _report_progress(
+                progress_callback,
+                current_file=map_entry_meta.path,
+                files_processed=processed,
+                total_files=total_files,
+                phase="indexing",
+            )
+
         return cls(
             entries=list(ws.entries),
             scoped_entries=scoped_entries,
@@ -855,6 +925,9 @@ class WorkspaceIndex:
             disk_root=ws._disk_root,
             ui_entries=list(ws.ui_entries),
             ui_str_references=ui_str_references,
+            map_entries=list(ws.map_entries),
+            map_references=map_references,
+            map_str_references=map_str_references,
         )
 
     @property
@@ -871,6 +944,21 @@ class WorkspaceIndex:
     def ui_str_references(self) -> tuple[StrReference, ...]:
         """Return all ``CATEGORY:Identifier`` references extracted from ``.apt`` / ``.const`` UI files."""
         return self._ui_str_references
+
+    @property
+    def map_entries(self) -> tuple[WorkspaceEntry, ...]:
+        """Return all discovered ``.map`` entries in deterministic sorted order."""
+        return self._map_entries
+
+    @property
+    def map_references(self) -> dict[str, MapReferenceSet]:
+        """Return a shallow copy mapping normalized ``.map`` entry keys to extracted references."""
+        return dict(self._map_references)
+
+    @property
+    def map_str_references(self) -> tuple[StrReference, ...]:
+        """Return all ``CATEGORY:Identifier`` references extracted from ``.map`` scripts."""
+        return self._map_str_references
 
     @property
     def disk_root(self) -> Path | None:
@@ -1035,6 +1123,47 @@ class WorkspaceIndex:
             new_ui_refs.extend(extracted_ui_refs)
             self._ui_str_references = tuple(
                 sorted(new_ui_refs, key=lambda r: r.source_entry.key)
+            )
+            self._parse_errors = tuple(
+                sorted(remaining_errors, key=lambda e: e.entry.key)
+            )
+            return
+
+        if ext in MAP_EXTENSIONS:
+            existing_map = self._map_entries_by_key.get(norm_key)
+            map_entry = (
+                existing_map
+                if existing_map is not None
+                else WorkspaceEntry(key=norm_key, path=display_path, extension=ext)
+            )
+            map_errors: list[FileIndexError] = []
+            extracted_map_refs: list[StrReference] = []
+            try:
+                refs = _extract_map_references(raw_bytes)
+            except MapError as exc:
+                if self._strict:
+                    raise
+                map_errors.append(_make_file_index_error(map_entry, str(exc)))
+                self._map_references.pop(norm_key, None)
+            else:
+                self._map_references[norm_key] = refs
+                extracted_map_refs = _map_str_refs_from_set(map_entry, refs)
+
+            if existing_map is None:
+                self._map_entries_by_key[norm_key] = map_entry
+                self._map_entries = tuple(
+                    sorted((*self._map_entries, map_entry), key=lambda e: e.key)
+                )
+            remaining_errors = [
+                err for err in self._parse_errors if err.entry.key != norm_key
+            ]
+            remaining_errors.extend(map_errors)
+            new_map_refs = [
+                r for r in self._map_str_references if r.source_entry.key != norm_key
+            ]
+            new_map_refs.extend(extracted_map_refs)
+            self._map_str_references = tuple(
+                sorted(new_map_refs, key=lambda r: r.source_entry.key)
             )
             self._parse_errors = tuple(
                 sorted(remaining_errors, key=lambda e: e.entry.key)

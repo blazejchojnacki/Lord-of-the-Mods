@@ -7,7 +7,7 @@ The `lotm.workspace` package indexes composite disk directories (auto-mounting t
 
 ## Public Exports & Type Aliases
 
-* **Sources & Progress:** `WorkspaceSource`, `WorkspaceEntry`, `WorkspaceInput`, `UI_EXTENSIONS`, `IncludeStatus`, `WorkspaceProgress`, `WorkspacePhase`, `ProgressCallback`, `WorkspaceCancelledError`, `WorkspaceDocumentsReleasedError`
+* **Sources & Progress:** `WorkspaceSource`, `WorkspaceEntry`, `WorkspaceInput`, `UI_EXTENSIONS`, `MAP_EXTENSIONS`, `IncludeStatus`, `WorkspaceProgress`, `WorkspacePhase`, `ProgressCallback`, `WorkspaceCancelledError`, `WorkspaceDocumentsReleasedError`
 * **Launch Load-Order:** `GameLoadOrder`, `LoadLayer`, `LoadLayerKind`, `ResolvedFileEntry`, `resolve_game_load_order`
 * **Preprocessor:** `PreprocessorIndex`, `IncludeReference`, `DefineDefinition`, `DefineReference`, `DefineRefContext`, `FileIndexError`, `index_preprocessor`, `find_include_references`, `find_define_references`
 * **Workspace Index:** `WorkspaceIndex`, `ConstructDefinition`, `StrDefinition`, `ScriptCallSite`, `SubObjectReference`, `index_workspace`
@@ -21,7 +21,7 @@ The `lotm.workspace` package indexes composite disk directories (auto-mounting t
 * **`ProgressCallback`**: `Callable[[WorkspaceProgress], bool | None]`
 * **`LoadLayerKind`**: `Literal["base_archive", "lang_archive", "mod_archive", "mod_directory", "loose_directory"]`
 * **`DefineRefContext`**: `Literal["statement", "block_header", "define_value", "script"]`
-* **`UsageContext`**: `Literal["statement", "block_header", "define_value", "script", "ui", "binary"]`
+* **`UsageContext`**: `Literal["statement", "block_header", "define_value", "script", "ui", "map", "binary"]`
 * **`ConstructRole`**: `Literal["referenceable", "external_entrypoint", "engine_root"]`
 * **`ScriptReferenceKind`**: `Literal["TransitionState", "AnimationState", "Upgrade", "AudioEvent"]`
 * **`WorkspaceCancelledError`** (`RuntimeError` subclass): Raised when `progress_callback` returns `False`.
@@ -57,13 +57,15 @@ Unified read-only context manager over a directory, single `.big` file, open `Bi
 * **Live Overrides (`overrides`):** Optional mapping of normalised virtual paths to raw `bytes` taking precedence over disk and archive payloads (including virtual-only new files).
 * `virtual_root` defaults to `<source>/data/ini` (on disk) or `"data/ini"` (in archives/composite directories) when present, otherwise the workspace/archive root.
 * Raises `FileNotFoundError` for missing paths or explicit disk `virtual_root`, `ValueError` for an empty archive sequence, and `BigArchiveError` if a borrowed handle is closed. Automatically closes owned archive handles if initialisation fails.
-* **Properties & Lifecycle**: `.entries -> tuple[WorkspaceEntry, ...]`, `.ui_entries -> tuple[WorkspaceEntry, ...]` (separate `.apt`/`.const` UI files), `.mounted_archives -> tuple[Path, ...]`, `.virtual_root -> Path | str`, `.is_archive -> bool`, `.closed -> bool`, `.close() -> None`, context manager (`with WorkspaceSource(...) as ws:`).
+* **Properties & Lifecycle**: `.entries -> tuple[WorkspaceEntry, ...]`, `.ui_entries -> tuple[WorkspaceEntry, ...]` (separate `.apt`/`.const` UI files), `.map_entries -> tuple[WorkspaceEntry, ...]` (separate `.map` files), `.mounted_archives -> tuple[Path, ...]`, `.virtual_root -> Path | str`, `.is_archive -> bool`, `.closed -> bool`, `.close() -> None`, context manager (`with WorkspaceSource(...) as ws:`).
 * **Methods**:
   * `list_entries(*, extensions=WORKSPACE_EXTENSIONS, filter_pattern="*") -> list[WorkspaceEntry]`
   * `list_ui_entries(*, extensions=UI_EXTENSIONS, filter_pattern="*") -> list[WorkspaceEntry]`
+  * `list_map_entries(*, extensions=MAP_EXTENSIONS, filter_pattern="*") -> list[WorkspaceEntry]`
   * `resolve_entry_path(target: str | os.PathLike[str]) -> WorkspaceEntry | None`
   * `read_bytes(entry: WorkspaceEntry) -> bytes`
   * `extract_ui_str_keys(entry: WorkspaceEntry, *, categories=None) -> list[AptStringReference]` (bounded to `MAX_UI_FILE_SIZE`)
+  * `extract_map_references(entry: WorkspaceEntry, *, include_terrain=True, max_bytes=None) -> MapReferenceSet` (zero-copy fast-path scanner bounded to `MAX_MAP_UNCOMPRESSED_SIZE`)
   * `parse_ini(entry: WorkspaceEntry, *, strict: bool = False) -> ConstructFile`
   * `parse_str(entry: WorkspaceEntry, *, strict: bool = False) -> StrDocument`
   * `parse_lua(entry: WorkspaceEntry, *, strict: bool = False, allow_ini_comments: bool = False, dialect: LuaDialectInput = "4.0") -> LuaDocument`
