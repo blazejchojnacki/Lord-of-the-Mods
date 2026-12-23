@@ -119,9 +119,7 @@ def _handle_check(args: argparse.Namespace) -> int:
             for err in report.errors:
                 print(f"[ERROR] {report.path}: {err}", file=sys.stderr)
 
-    print(
-        f"Checked {len(reports)} map(s): {clean} clean, {failed} with errors."
-    )
+    print(f"Checked {len(reports)} map(s): {clean} clean, {failed} with errors.")
     return EXIT_SUCCESS if failed == 0 else EXIT_ERROR
 
 
@@ -167,7 +165,9 @@ def _handle_inspect(args: argparse.Namespace) -> int:
             print(f"Error: {err}", file=sys.stderr)
         return EXIT_ERROR
 
-    fmt_label = "EAR\\0 RefPack -> CkMp" if report.was_compressed else "CkMp (uncompressed)"
+    fmt_label = (
+        "EAR\\0 RefPack -> CkMp" if report.was_compressed else "CkMp (uncompressed)"
+    )
     print(f"Map: {report.path}")
     print(
         f"Format: {fmt_label} | Raw: {report.compressed_size} B | "
@@ -175,8 +175,7 @@ def _handle_inspect(args: argparse.Namespace) -> int:
     )
     if report.width is not None and report.height is not None:
         print(
-            f"HeightMap: {report.width}x{report.height} "
-            f"(border={report.border_size})"
+            f"HeightMap: {report.width}x{report.height} (border={report.border_size})"
         )
     print(
         f"Summary: TOC={report.toc_count}, Chunks={report.top_chunk_count}, "
@@ -211,14 +210,20 @@ def _handle_inspect(args: argparse.Namespace) -> int:
             print(listing, end="" if listing.endswith("\n") else "\n")
 
     if args.references:
-        refs = extract_map_references(target, include_terrain=True, max_bytes=args.max_bytes)
+        refs = extract_map_references(
+            target, include_terrain=True, max_bytes=args.max_bytes
+        )
         print("References:")
         print(f"  Objects ({len(refs.objects)}): {', '.join(refs.objects)}")
-        print(f"  Terrain ({len(refs.terrain_textures)}): {', '.join(refs.terrain_textures)}")
+        print(
+            f"  Terrain ({len(refs.terrain_textures)}): {', '.join(refs.terrain_textures)}"
+        )
         print(f"  Audio ({len(refs.audio_events)}): {', '.join(refs.audio_events)}")
         print(f"  Upgrades ({len(refs.upgrades)}): {', '.join(refs.upgrades)}")
         print(f"  Sciences ({len(refs.sciences)}): {', '.join(refs.sciences)}")
-        print(f"  SpecialPowers ({len(refs.special_powers)}): {', '.join(refs.special_powers)}")
+        print(
+            f"  SpecialPowers ({len(refs.special_powers)}): {', '.join(refs.special_powers)}"
+        )
         print(f"  Strings ({len(refs.string_keys)}): {', '.join(refs.string_keys)}")
 
     if not report.valid:
@@ -243,7 +248,9 @@ def _handle_fix(args: argparse.Namespace) -> int:
         return EXIT_SUCCESS
 
     if not args.target:
-        print("Error: 'lotm map fix' requires a target .map file path.", file=sys.stderr)
+        print(
+            "Error: 'lotm map fix' requires a target .map file path.", file=sys.stderr
+        )
         return EXIT_ERROR
 
     replacements: dict[str, str] = {}
@@ -299,6 +306,18 @@ def _handle_fix(args: argparse.Namespace) -> int:
             f"[DRY-RUN] {src_path} -> {dst_path} ({mode_label}): "
             f"compression_changed={compression_changed}, "
             f"replaced_objects={replaced_objects}, toggled_scripts={toggled_scripts}"
+        )
+        return EXIT_SUCCESS
+
+    if (
+        not compression_changed
+        and replaced_objects == 0
+        and toggled_scripts == 0
+        and dst_path == src_path
+    ):
+        print(
+            f"No changes needed for {src_path} ({mode_label}): "
+            "compression_changed=False, replaced_objects=0, toggled_scripts=0"
         )
         return EXIT_SUCCESS
 
@@ -494,7 +513,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Examples
     --------
-    >>> main(["fix"])
+    >>> main(["fix"])  # doctest: +ELLIPSIS
+    usage: lotm map fix ...
     0
     """
     parser = build_parser()

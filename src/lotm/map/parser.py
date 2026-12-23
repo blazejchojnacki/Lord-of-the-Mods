@@ -143,6 +143,17 @@ def open_map(
     return _core_map.MapFile.from_bytes(source, max_bytes=limit)
 
 
+def _validate_output_path(dest: Path) -> None:
+    """Reject NUL bytes, drive-relative paths, and NTFS ADS ':' in any non-drive segment."""
+    if "\x00" in str(dest):
+        raise ValueError(f"Unsafe output path {str(dest)!r}.")
+    if dest.drive and not dest.root:
+        raise ValueError(f"Unsafe output path {str(dest)!r}.")
+    parts_to_check = dest.parts[1:] if dest.drive else dest.parts
+    if any(":" in part for part in parts_to_check):
+        raise ValueError(f"Unsafe output path {str(dest)!r}.")
+
+
 def save_map(
     map_file: _core_map.MapFile,
     output_path: PathLikeStr,
@@ -188,8 +199,7 @@ def save_map(
     True
     """
     dest = Path(output_path)
-    if "\x00" in str(dest) or ":" in dest.name:
-        raise ValueError(f"Unsafe output path {str(dest)!r}.")
+    _validate_output_path(dest)
     payload = map_file.to_bytes(compressed=compressed)
     return write_atomic_bytes(dest, payload, create_parents=create_parents)
 
@@ -289,9 +299,7 @@ def decompress_map(
     else:
         ckmp = raw
     if len(ckmp) < 8 or ckmp[:4] != b"CkMp":
-        raise _core_map.MapParseError(
-            "Invalid SAGE map: missing 'CkMp' header magic."
-        )
+        raise _core_map.MapParseError("Invalid SAGE map: missing 'CkMp' header magic.")
     return ckmp
 
 

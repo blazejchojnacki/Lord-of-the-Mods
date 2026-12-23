@@ -11,8 +11,7 @@ from __future__ import annotations
 
 from typing import Literal, TypeAlias
 
-from lotm._core.map import MapBuilder as MapBuilder
-from lotm._core.map import MapProfile as MapProfile
+from lotm._core.map import MapBuilder, MapProfile
 
 MapProfileInput: TypeAlias = MapProfile | Literal["bfme2", "bfme1"]
 
@@ -21,6 +20,10 @@ def _coerce_profile(profile: MapProfileInput | str) -> MapProfile:
     """Convert a MapProfile enum or case-insensitive game string to MapProfile."""
     if isinstance(profile, MapProfile):
         return profile
+    if not isinstance(profile, str):
+        raise TypeError(
+            f"profile must be MapProfile or str, not {type(profile).__name__}."
+        )
     normalised = profile.strip().lower()
     if normalised == "bfme2":
         return MapProfile.Bfme2

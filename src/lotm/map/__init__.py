@@ -11,60 +11,58 @@ from __future__ import annotations
 
 from typing import TypeAlias
 
-from lotm._core.map import (
-    MAX_BLEND_TEXTURE_CLASSES as MAX_BLEND_TEXTURE_CLASSES,
-    MAX_MAP_AMPLIFICATION_FLOOR as MAX_MAP_AMPLIFICATION_FLOOR,
-    MAX_MAP_AMPLIFICATION_RATIO as MAX_MAP_AMPLIFICATION_RATIO,
-    MAX_MAP_CHUNK_DEPTH as MAX_MAP_CHUNK_DEPTH,
-    MAX_MAP_COMPRESSED_SIZE as MAX_MAP_COMPRESSED_SIZE,
-    MAX_MAP_TOC_ENTRIES as MAX_MAP_TOC_ENTRIES,
-    MAX_MAP_TOC_ID as MAX_MAP_TOC_ID,
-    MAX_MAP_UNCOMPRESSED_SIZE as MAX_MAP_UNCOMPRESSED_SIZE,
-    SCRIPT_PARAM_COORD3D as SCRIPT_PARAM_COORD3D,
-    MapAction as MapAction,
-    MapBlendTileData as MapBlendTileData,
-    MapBorderRect as MapBorderRect,
-    MapBuildListEntry as MapBuildListEntry,
-    MapBuildListItem as MapBuildListItem,
-    MapBuilder as MapBuilder,
-    MapChunk as MapChunk,
-    MapCondition as MapCondition,
-    MapDictEntry as MapDictEntry,
-    MapDictValueType as MapDictValueType,
-    MapEnvironmentData as MapEnvironmentData,
-    MapError as MapError,
-    MapFile as MapFile,
-    MapGlobalLighting as MapGlobalLighting,
-    MapHeightData as MapHeightData,
-    MapIoError as MapIoError,
-    MapMPPositionInfo as MapMPPositionInfo,
-    MapObject as MapObject,
-    MapParseError as MapParseError,
-    MapPoint3D as MapPoint3D,
-    MapProfile as MapProfile,
-    MapReferenceSet as MapReferenceSet,
-    MapScript as MapScript,
-    MapScriptGroup as MapScriptGroup,
-    MapScriptList as MapScriptList,
-    MapScriptParam as MapScriptParam,
-    MapSecurityError as MapSecurityError,
-    MapSide as MapSide,
-    MapSidesList as MapSidesList,
-    MapSkyboxSettings as MapSkyboxSettings,
-    MapTeam as MapTeam,
-    MapTextureClass as MapTextureClass,
-    MapTriggerPolygon as MapTriggerPolygon,
-    MapWaypoint as MapWaypoint,
-    MapWaypointLink as MapWaypointLink,
-    TocEntry as TocEntry,
-    compress_refpack as compress_refpack,
-    decode_blend_tile_data as decode_blend_tile_data,
-    decode_dict as decode_dict,
-    decode_heightmap as decode_heightmap,
-    decompress_refpack as decompress_refpack,
-    disassemble_script as disassemble_script,
-    disassemble_scripts as disassemble_scripts,
-)
+from lotm._core.map import MAX_BLEND_TEXTURE_CLASSES as MAX_BLEND_TEXTURE_CLASSES
+from lotm._core.map import MAX_MAP_AMPLIFICATION_FLOOR as MAX_MAP_AMPLIFICATION_FLOOR
+from lotm._core.map import MAX_MAP_AMPLIFICATION_RATIO as MAX_MAP_AMPLIFICATION_RATIO
+from lotm._core.map import MAX_MAP_CHUNK_DEPTH as MAX_MAP_CHUNK_DEPTH
+from lotm._core.map import MAX_MAP_COMPRESSED_SIZE as MAX_MAP_COMPRESSED_SIZE
+from lotm._core.map import MAX_MAP_TOC_ENTRIES as MAX_MAP_TOC_ENTRIES
+from lotm._core.map import MAX_MAP_TOC_ID as MAX_MAP_TOC_ID
+from lotm._core.map import MAX_MAP_UNCOMPRESSED_SIZE as MAX_MAP_UNCOMPRESSED_SIZE
+from lotm._core.map import SCRIPT_PARAM_COORD3D as SCRIPT_PARAM_COORD3D
+from lotm._core.map import MapAction as MapAction
+from lotm._core.map import MapBlendTileData as MapBlendTileData
+from lotm._core.map import MapBorderRect as MapBorderRect
+from lotm._core.map import MapBuilder as MapBuilder
+from lotm._core.map import MapBuildListEntry as MapBuildListEntry
+from lotm._core.map import MapBuildListItem as MapBuildListItem
+from lotm._core.map import MapChunk as MapChunk
+from lotm._core.map import MapCondition as MapCondition
+from lotm._core.map import MapDictEntry as MapDictEntry
+from lotm._core.map import MapDictValueType as MapDictValueType
+from lotm._core.map import MapEnvironmentData as MapEnvironmentData
+from lotm._core.map import MapError as MapError
+from lotm._core.map import MapFile as MapFile
+from lotm._core.map import MapGlobalLighting as MapGlobalLighting
+from lotm._core.map import MapHeightData as MapHeightData
+from lotm._core.map import MapIoError as MapIoError
+from lotm._core.map import MapMPPositionInfo as MapMPPositionInfo
+from lotm._core.map import MapObject as MapObject
+from lotm._core.map import MapParseError as MapParseError
+from lotm._core.map import MapPoint3D as MapPoint3D
+from lotm._core.map import MapProfile as MapProfile
+from lotm._core.map import MapReferenceSet as MapReferenceSet
+from lotm._core.map import MapScript as MapScript
+from lotm._core.map import MapScriptGroup as MapScriptGroup
+from lotm._core.map import MapScriptList as MapScriptList
+from lotm._core.map import MapScriptParam as MapScriptParam
+from lotm._core.map import MapSecurityError as MapSecurityError
+from lotm._core.map import MapSide as MapSide
+from lotm._core.map import MapSidesList as MapSidesList
+from lotm._core.map import MapSkyboxSettings as MapSkyboxSettings
+from lotm._core.map import MapTeam as MapTeam
+from lotm._core.map import MapTextureClass as MapTextureClass
+from lotm._core.map import MapTriggerPolygon as MapTriggerPolygon
+from lotm._core.map import MapWaypoint as MapWaypoint
+from lotm._core.map import MapWaypointLink as MapWaypointLink
+from lotm._core.map import TocEntry as TocEntry
+from lotm._core.map import compress_refpack as compress_refpack
+from lotm._core.map import decode_blend_tile_data as decode_blend_tile_data
+from lotm._core.map import decode_dict as decode_dict
+from lotm._core.map import decode_heightmap as decode_heightmap
+from lotm._core.map import decompress_refpack as decompress_refpack
+from lotm._core.map import disassemble_script as disassemble_script
+from lotm._core.map import disassemble_scripts as disassemble_scripts
 
 from . import builder, cli, diagnostics, exporter, parser
 from .builder import create_map_builder

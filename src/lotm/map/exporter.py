@@ -66,7 +66,12 @@ def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
 
 def _write_bytes_atomic(path: Path, payload: bytes) -> None:
     """Write bytes atomically to disk via a same-directory temporary file."""
-    if "\x00" in str(path) or ":" in path.name:
+    parts_to_check = path.parts[1:] if path.drive else path.parts
+    if (
+        "\x00" in str(path)
+        or (path.drive and not path.root)
+        or any(":" in part for part in parts_to_check)
+    ):
         raise ValueError(f"Unsafe output path {str(path)!r}.")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".lotm_tmp")

@@ -142,7 +142,9 @@ def inspect_map(
     display_path = (
         label
         if label is not None
-        else (os.fspath(source) if isinstance(source, (str, os.PathLike)) else "<memory>")
+        else (
+            os.fspath(source) if isinstance(source, (str, os.PathLike)) else "<memory>"
+        )
     )
 
     try:

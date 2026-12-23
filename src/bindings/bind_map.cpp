@@ -159,6 +159,11 @@ namespace lotm::python {
                     if (!data.is_none()) {
                         ScopedPyBuffer buf(data);
                         const auto span = buf.as_span();
+                        if (span.size() > lotm::map::MAX_MAP_UNCOMPRESSED_SIZE) {
+                            throw lotm::map::MapSecurityError(
+                                "MapChunk payload size exceeds MAX_MAP_UNCOMPRESSED_SIZE."
+                            );
+                        }
                         raw_data.assign(span.begin(), span.end());
                     }
                     const auto data_size = static_cast<std::uint32_t>(raw_data.size());
@@ -190,6 +195,11 @@ namespace lotm::python {
                 [](lotm::map::MapChunk& self, nb::object data) {
                     ScopedPyBuffer buf(data);
                     const auto span = buf.as_span();
+                    if (span.size() > lotm::map::MAX_MAP_UNCOMPRESSED_SIZE) {
+                        throw lotm::map::MapSecurityError(
+                            "MapChunk payload size exceeds MAX_MAP_UNCOMPRESSED_SIZE."
+                        );
+                    }
                     self.data.assign(span.begin(), span.end());
                     self.data_size = static_cast<std::uint32_t>(self.data.size());
                 },
@@ -700,7 +710,7 @@ namespace lotm::python {
                 [](lotm::map::MapFile& self, std::vector<lotm::map::MapChunk> new_chunks) {
                     self.chunks() = std::move(new_chunks);
                 },
-                "Top-level CkMp chunk list")
+                "Returns a copy of the top-level CkMp chunk list; assign back to persist edits")
             .def("find_chunk",
                 static_cast<const lotm::map::MapChunk * (lotm::map::MapFile::*)(std::string_view) const noexcept>(
                     &lotm::map::MapFile::find_chunk
@@ -889,44 +899,44 @@ namespace lotm::python {
             .def_prop_ro("height", &lotm::map::MapBuilder::height)
             .def_prop_ro("border", &lotm::map::MapBuilder::border)
             .def_prop_ro("profile", &lotm::map::MapBuilder::profile)
-            .def("set_name", &lotm::map::MapBuilder::set_name, nb::arg("name"), nb::rv_policy::reference)
+            .def("set_name", &lotm::map::MapBuilder::set_name, nb::arg("name"), nb::rv_policy::reference_internal)
             .def("set_description", &lotm::map::MapBuilder::set_description,
-                nb::arg("description"), nb::rv_policy::reference)
+                nb::arg("description"), nb::rv_policy::reference_internal)
             .def("set_world_info", &lotm::map::MapBuilder::set_world_info,
-                nb::arg("entries"), nb::rv_policy::reference)
+                nb::arg("entries"), nb::rv_policy::reference_internal)
             .def("set_flat_elevation", &lotm::map::MapBuilder::set_flat_elevation,
-                nb::arg("elevation"), nb::rv_policy::reference)
+                nb::arg("elevation"), nb::rv_policy::reference_internal)
             .def("set_elevations", [](lotm::map::MapBuilder& self,
                 const std::vector<std::uint16_t>& elevations) -> lotm::map::MapBuilder& {
                     return self.set_elevations(elevations);
-                }, nb::arg("elevations"), nb::rv_policy::reference)
+                }, nb::arg("elevations"), nb::rv_policy::reference_internal)
             .def("set_terrain_textures", &lotm::map::MapBuilder::set_terrain_textures,
-                nb::arg("texture_names"), nb::rv_policy::reference)
+                nb::arg("texture_names"), nb::rv_policy::reference_internal)
             .def("set_tile_indices", [](lotm::map::MapBuilder& self,
                 const std::vector<std::uint16_t>& tile_indices) -> lotm::map::MapBuilder& {
                     return self.set_tile_indices(tile_indices);
-                }, nb::arg("tile_indices"), nb::rv_policy::reference)
+                }, nb::arg("tile_indices"), nb::rv_policy::reference_internal)
             .def("add_player_start", &lotm::map::MapBuilder::add_player_start,
                 nb::arg("player_index"), nb::arg("x"), nb::arg("y"), nb::arg("z") = 0.0f,
-                nb::rv_policy::reference)
+                nb::rv_policy::reference_internal)
             .def("add_object", &lotm::map::MapBuilder::add_object,
-                nb::arg("obj"), nb::rv_policy::reference)
+                nb::arg("obj"), nb::rv_policy::reference_internal)
             .def("add_side", &lotm::map::MapBuilder::add_side,
-                nb::arg("side"), nb::rv_policy::reference)
+                nb::arg("side"), nb::rv_policy::reference_internal)
             .def("add_team", &lotm::map::MapBuilder::add_team,
-                nb::arg("team"), nb::rv_policy::reference)
+                nb::arg("team"), nb::rv_policy::reference_internal)
             .def("add_trigger", &lotm::map::MapBuilder::add_trigger,
-                nb::arg("trigger"), nb::rv_policy::reference)
+                nb::arg("trigger"), nb::rv_policy::reference_internal)
             .def("add_waypoint_link", &lotm::map::MapBuilder::add_waypoint_link,
-                nb::arg("start_id"), nb::arg("end_id"), nb::rv_policy::reference)
+                nb::arg("start_id"), nb::arg("end_id"), nb::rv_policy::reference_internal)
             .def("set_scripts", &lotm::map::MapBuilder::set_scripts,
-                nb::arg("script_lists"), nb::rv_policy::reference)
+                nb::arg("script_lists"), nb::rv_policy::reference_internal)
             .def("set_environment", &lotm::map::MapBuilder::set_environment,
-                nb::arg("env"), nb::rv_policy::reference)
+                nb::arg("env"), nb::rv_policy::reference_internal)
             .def("set_skybox", &lotm::map::MapBuilder::set_skybox,
-                nb::arg("skybox"), nb::rv_policy::reference)
+                nb::arg("skybox"), nb::rv_policy::reference_internal)
             .def("set_global_lighting", &lotm::map::MapBuilder::set_global_lighting,
-                nb::arg("lighting"), nb::rv_policy::reference)
+                nb::arg("lighting"), nb::rv_policy::reference_internal)
             .def("build", [](const lotm::map::MapBuilder& self) {
             nb::gil_scoped_release release;
             return self.build();
