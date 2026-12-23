@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from lotm._core import big as _big
-from lotm.big._paths import _to_big_path
+from lotm.big._paths import _normalize_entry_path, _to_big_path
 from lotm.ini import MAX_INI_FILE_SIZE, ConstructFile, parse_ini
 from lotm.lua import (
     DEFAULT_LUA_VERSION,
@@ -21,6 +21,8 @@ from lotm.lua import (
     LuaDocument,
     parse_lua,
 )
+from lotm.map import MAX_MAP_UNCOMPRESSED_SIZE, MapFile, MapParseError, open_map
+from lotm.map.parser import _validate_max_bytes as _validate_map_max_bytes
 from lotm.strings import MAX_STR_FILE_SIZE, StrDocument, parse_str
 
 from .editor import ArchiveInput
@@ -208,3 +210,54 @@ def open_lua_from_big(
         dialect=dialect,
         max_bytes=max_bytes,
     )
+
+
+def open_map_from_big(
+    archive: ArchiveInput,
+    entry_name: str,
+    *,
+    max_bytes: int | None = None,
+) -> MapFile:
+    """
+    Parse a `.map` entry directly from a BIG archive or overlay into a handle-free `MapFile`.
+
+    Parameters
+    ----------
+    archive : str | os.PathLike[str] | BigArchive | BigOverlay
+        Source `.big` file path, open `BigArchive`, or open `BigOverlay`.
+    entry_name : str
+        Case-insensitive virtual path inside the archive (forward or back slashes).
+    max_bytes : int | None, default=None
+        Optional byte ceiling enforced on both raw input and uncompressed `CkMp` size
+        (`1..MAX_MAP_UNCOMPRESSED_SIZE`; booleans rejected with `TypeError`).
+
+    Returns
+    -------
+    MapFile
+        Handle-free parsed map container.
+
+    Raises
+    ------
+    FileNotFoundError
+        If `archive` is a filesystem path that does not point to a file.
+    BigEntryNotFoundError
+        If `entry_name` does not exist in `archive`.
+    BigArchiveError
+        If `archive` is closed or cannot be read.
+    TypeError
+        If `max_bytes` is not an integer or `None`.
+    ValueError
+        If `max_bytes` is outside `1..MAX_MAP_UNCOMPRESSED_SIZE`.
+    MapParseError
+        If `entry_name` does not have a `.map` extension or payload is malformed.
+    MapSecurityError
+        If the entry payload exceeds `max_bytes` or map security limits.
+    """
+    limit = _validate_map_max_bytes(max_bytes)
+    if not _normalize_entry_path(entry_name).endswith(".map"):
+        raise MapParseError(f"Expected a '.map' archive entry, got '{entry_name}'.")
+    canon_name, raw = _read_entry_from_big(
+        archive, entry_name, max_bytes=limit, domain_max=MAX_MAP_UNCOMPRESSED_SIZE
+    )
+    _ = canon_name
+    return open_map(raw, max_bytes=limit)

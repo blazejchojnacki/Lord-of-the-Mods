@@ -659,6 +659,8 @@ def collect_all_str_references(
     if include_ui:
         results.extend(index.ui_str_references)
 
+    results.extend(index.map_str_references)
+
     if scan_binaries or binary_paths:
         results.extend(
             _collect_binary_str_references(
@@ -791,6 +793,35 @@ def trace_construct_usage(
                             block_path=(),
                             source_line=call.line,
                             source_end_line=call.line,
+                            node_path=(),
+                        )
+                    )
+
+    target_cmp = trimmed if case_sensitive else trimmed.lower()
+    map_entries_by_key = {e.key: e for e in index.map_entries}
+    for map_key, map_ref_set in index.map_references.items():
+        map_entry = map_entries_by_key[map_key]
+        for category, values in (
+            ("objects", map_ref_set.objects),
+            ("audio_events", map_ref_set.audio_events),
+            ("upgrades", map_ref_set.upgrades),
+            ("sciences", map_ref_set.sciences),
+            ("special_powers", map_ref_set.special_powers),
+            ("terrain_textures", map_ref_set.terrain_textures),
+        ):
+            for val in values:
+                if (val if case_sensitive else val.lower()) == target_cmp:
+                    refs.append(
+                        ConstructReference(
+                            name=val,
+                            source_entry=map_entry,
+                            context="map",
+                            text=f"{category}:{val}",
+                            property_key=category,
+                            enclosing_construct=None,
+                            block_path=(),
+                            source_line=0,
+                            source_end_line=0,
                             node_path=(),
                         )
                     )

@@ -199,6 +199,19 @@ def _collect_referenced_construct_tokens(
                 if arg_val:
                     referenced.add(arg_val.lower())
 
+    for map_ref_set in index.map_references.values():
+        for values in (
+            map_ref_set.objects,
+            map_ref_set.audio_events,
+            map_ref_set.upgrades,
+            map_ref_set.sciences,
+            map_ref_set.special_powers,
+            map_ref_set.terrain_textures,
+        ):
+            for val in values:
+                if val:
+                    referenced.add(val.lower())
+
     return referenced
 
 

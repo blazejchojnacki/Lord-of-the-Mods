@@ -34,6 +34,7 @@ from lotm.lua import (
     LuaScriptWarning,
     parse_lua,
 )
+from lotm.map import MapFile, MapParseError, open_map
 from lotm.strings import StrDocument, StrFormatOptions, parse_str
 
 from .stages import (
@@ -121,6 +122,22 @@ class _OpenedLuaEntry:
         return _format_lua_with_warnings(
             self.canon_name, self.doc.source, self.format_options, stacklevel=5
         )
+
+
+@dataclass
+class _OpenedMapEntry:
+    """Cached `.map` container state with BLAKE2b dirty-tracking metadata."""
+
+    canon_name: str
+    doc: MapFile
+    compressed: bool
+    initial_ckmp_hash: bytes | None
+    from_raw_override: bool = False
+    compression_overridden: bool = False
+
+    def render_bytes(self) -> bytes:
+        """Serialise the `MapFile` with its active compression flag."""
+        return self.doc.to_bytes(compressed=self.compressed)
 
 
 @dataclass
@@ -216,6 +233,7 @@ class ArchiveEditor:
         self._ini_asts: dict[str, _OpenedIniEntry] = {}
         self._str_asts: dict[str, _OpenedStrEntry] = {}
         self._lua_asts: dict[str, _OpenedLuaEntry] = {}
+        self._map_asts: dict[str, _OpenedMapEntry] = {}
         self._raw_overrides: dict[str, tuple[str, bytes]] = {}
         self._removed_keys: set[str] = set()
 
@@ -290,6 +308,17 @@ class ArchiveEditor:
         current_print_hash = _digest_bytes(state.doc.print().encode("utf-8"))
         return current_print_hash != state.initial_print_hash
 
+    def _is_map_dirty(self, key: str, state: _OpenedMapEntry) -> bool:
+        """Return True if an opened `.map` entry diverges from its source archive payload."""
+        if (
+            state.from_raw_override
+            or state.compression_overridden
+            or key not in self._base_entries_by_key
+        ):
+            return True
+        current_ckmp_hash = _digest_bytes(state.doc.serialize_ckmp())
+        return current_ckmp_hash != state.initial_ckmp_hash
+
     @property
     def has_changes(self) -> bool:
         """Return True if any entry has pending edits, additions, or removals."""
@@ -302,9 +331,12 @@ class ArchiveEditor:
         for key, str_state in self._str_asts.items():
             if self._is_ast_dirty(key, str_state):
                 return True
+        for key, lua_state in self._lua_asts.items():
+            if self._is_ast_dirty(key, lua_state):
+                return True
         return any(
-            self._is_ast_dirty(key, lua_state)
-            for key, lua_state in self._lua_asts.items()
+            self._is_map_dirty(key, map_state)
+            for key, map_state in self._map_asts.items()
         )
 
     @property
@@ -321,6 +353,9 @@ class ArchiveEditor:
         for key, lua_state in self._lua_asts.items():
             if self._is_ast_dirty(key, lua_state):
                 staged.add(lua_state.canon_name)
+        for key, map_state in self._map_asts.items():
+            if self._is_map_dirty(key, map_state):
+                staged.add(map_state.canon_name)
         for canon_name, _ in self._raw_overrides.values():
             staged.add(canon_name)
         for key in self._removed_keys:
@@ -340,6 +375,8 @@ class ArchiveEditor:
             return self._is_ast_dirty(key, self._str_asts[key])
         if key in self._lua_asts:
             return self._is_ast_dirty(key, self._lua_asts[key])
+        if key in self._map_asts:
+            return self._is_map_dirty(key, self._map_asts[key])
         return False
 
     def discard(self, entry_name: str) -> bool:
@@ -358,12 +395,14 @@ class ArchiveEditor:
             key in self._ini_asts
             or key in self._str_asts
             or key in self._lua_asts
+            or key in self._map_asts
             or key in self._raw_overrides
             or key in self._removed_keys
         )
         self._ini_asts.pop(key, None)
         self._str_asts.pop(key, None)
         self._lua_asts.pop(key, None)
+        self._map_asts.pop(key, None)
         self._raw_overrides.pop(key, None)
         self._removed_keys.discard(key)
         return existed
@@ -374,6 +413,7 @@ class ArchiveEditor:
         self._ini_asts.clear()
         self._str_asts.clear()
         self._lua_asts.clear()
+        self._map_asts.clear()
         self._raw_overrides.clear()
         self._removed_keys.clear()
 
@@ -488,6 +528,11 @@ class ArchiveEditor:
                 if state.format_options_set or self._is_ast_dirty(key, state):
                     return _render_ast_bytes(state, warn=True)
                 return self._read_source_bytes(entry_name)[1]
+        if key in self._map_asts:
+            map_state = self._map_asts[key]
+            if self._is_map_dirty(key, map_state):
+                return map_state.render_bytes()
+            return self._read_source_bytes(entry_name)[1]
         if key in self._raw_overrides:
             return self._raw_overrides[key][1]
         return self._read_source_bytes(entry_name)[1]
@@ -503,6 +548,7 @@ class ArchiveEditor:
             *((k, v.canon_name) for k, v in self._ini_asts.items()),
             *((k, v.canon_name) for k, v in self._str_asts.items()),
             *((k, v.canon_name) for k, v in self._lua_asts.items()),
+            *((k, v.canon_name) for k, v in self._map_asts.items()),
             *((k, v[0]) for k, v in self._raw_overrides.items()),
         ]
         for key, canon_name in staged_names:
@@ -523,6 +569,10 @@ class ArchiveEditor:
             lua_state = self._lua_asts[key]
             if self._is_ast_dirty(key, lua_state):
                 return lua_state.canon_name, _render_ast_bytes(lua_state, warn=True)
+        if key in self._map_asts:
+            map_state = self._map_asts[key]
+            if self._is_map_dirty(key, map_state):
+                return map_state.canon_name, map_state.render_bytes()
         if key in self._raw_overrides:
             return self._raw_overrides[key]
         return self._read_source_bytes(entry_name)
@@ -736,6 +786,70 @@ class ArchiveEditor:
             state.format_options_set = True
         return doc
 
+    def open_map(
+        self,
+        entry_name: str,
+        *,
+        max_bytes: int | None = None,
+    ) -> MapFile:
+        """
+        Parse a `.map` archive entry zero-copy into a cached handle-free `MapFile`.
+
+        Subsequent calls for the same case-insensitive entry path return the same
+        mutable `MapFile` instance until committed or discarded. Opening an entry
+        does not mark it modified until mutated or compression is overridden.
+        """
+        self._ensure_open()
+        key = _normalize_entry_path(entry_name)
+        if not key.endswith(".map"):
+            raise MapParseError(f"Expected a '.map' archive entry, got '{entry_name}'.")
+        if key in self._map_asts:
+            return self._map_asts[key].doc
+
+        if key in self._raw_overrides:
+            canon_name, raw_buf = self._raw_overrides[key]
+            doc = open_map(raw_buf, max_bytes=max_bytes)
+            self._raw_overrides.pop(key, None)
+            state = _OpenedMapEntry(
+                canon_name=canon_name,
+                doc=doc,
+                compressed=doc.was_compressed,
+                initial_ckmp_hash=None,
+                from_raw_override=True,
+            )
+        else:
+            canon_name, raw_buf = self._read_source_bytes(entry_name)
+            doc = open_map(raw_buf, max_bytes=max_bytes)
+            state = _OpenedMapEntry(
+                canon_name=canon_name,
+                doc=doc,
+                compressed=doc.was_compressed,
+                initial_ckmp_hash=_digest_bytes(doc.serialize_ckmp()),
+                from_raw_override=False,
+            )
+
+        self._map_asts[key] = state
+        self._removed_keys.discard(key)
+        return doc
+
+    def edit_map(
+        self,
+        entry_name: str,
+        mutator: Callable[[MapFile], None],
+        *,
+        compressed: bool | None = None,
+        max_bytes: int | None = None,
+    ) -> MapFile:
+        """Open a `.map` entry, run `mutator(map_file)` in-place, and optionally set compression."""
+        doc = self.open_map(entry_name, max_bytes=max_bytes)
+        mutator(doc)
+        if compressed is not None:
+            state = self._map_asts[_normalize_entry_path(entry_name)]
+            if compressed != state.compressed:
+                state.compressed = compressed
+                state.compression_overridden = True
+        return doc
+
     def format_entries(
         self,
         filter_pattern: str = "*",
@@ -813,6 +927,7 @@ class ArchiveEditor:
         self._ini_asts.pop(key, None)
         self._str_asts.pop(key, None)
         self._lua_asts.pop(key, None)
+        self._map_asts.pop(key, None)
         self._removed_keys.discard(key)
         self._raw_overrides[key] = (canon_name, bytes(data))
 
@@ -825,11 +940,13 @@ class ArchiveEditor:
             or key in self._ini_asts
             or key in self._str_asts
             or key in self._lua_asts
+            or key in self._map_asts
             or key in self._raw_overrides
         ) and key not in self._removed_keys
         self._ini_asts.pop(key, None)
         self._str_asts.pop(key, None)
         self._lua_asts.pop(key, None)
+        self._map_asts.pop(key, None)
         self._raw_overrides.pop(key, None)
         if key in self._base_entries_by_key:
             self._removed_keys.add(key)
@@ -880,6 +997,15 @@ class ArchiveEditor:
 
         for key, lua_state in self._lua_asts.items():
             self._collect_ast_entry(key, lua_state, staged_by_key, modified, added)
+
+        for key, map_state in self._map_asts.items():
+            if not self._is_map_dirty(key, map_state):
+                continue
+            staged_by_key[key] = (map_state.canon_name, map_state.render_bytes())
+            if key in self._base_entries_by_key:
+                modified.append(map_state.canon_name)
+            else:
+                added.append(map_state.canon_name)
 
         for key, (canon_name, buf) in self._raw_overrides.items():
             staged_by_key[key] = (canon_name, buf)
