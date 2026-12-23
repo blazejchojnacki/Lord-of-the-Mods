@@ -6,6 +6,26 @@ All notable changes to the Lord of the Mods (`lotm`) project will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-23
+
+### Added
+- **First-Class EA SAGE `.map` & World Data Support (`lotm_map`, `lotm.map`)**:
+  - Added standalone `STATIC` C++20 library `lotm_map` (acyclic over `lotm_core`) implementing bounded `EAR\0` RefPack decompression and compression (`MAX_MAP_COMPRESSED_SIZE = 128 MiB`, `MAX_MAP_UNCOMPRESSED_SIZE = 256 MiB`, `MAX_MAP_AMPLIFICATION_RATIO = 64x`, `MAX_MAP_AMPLIFICATION_FLOOR = 16 MiB`, strict `ear_uncompressed_size` equality), handle-free `MapFile` (`CkMp` TOC/chunk container with lossless raw payload retention, TOC ID preservation, `rollback_toc()`, `MAX_MAP_CHUNK_DEPTH = 32`, `MAX_MAP_TOC_ENTRIES = 65536`, `MAX_MAP_TOC_ID = 0x00FFFFFF`, optional `max_bytes`), and BOM-less UTF-16LE binary `Dict` codec (`decode_dict`, `encode_dict`).
+  - Added stateless zero-copy fast-path reference extractor `extract_map_references()` returning `MapReferenceSet` (`objects`, `audio_events`, `upgrades`, `sciences`, `special_powers`, `terrain_textures`, `string_keys`, `waypoint_names`, `object_names`, `original_owners`) without allocating `MapChunk` trees.
+  - Added decoders, mutators, and lossless encoders for `WorldInfo v1`, `ObjectsList v3`, `SidesList v6`, `Teams v1`, `BuildLists v1`, `TriggerAreas v1`, `PolygonTriggers v5` (with finite/int32 coordinate guards), `WaypointsList v1`, `MPPositionList v0`, `SkyboxSettings v1`, `EnvironmentData v3`, `GlobalLighting v7/v8`, and `PlayerScriptsList v1/v5` (`ScriptGroup v3`, `Script v2/v4`, `COORD3D` param type `16`, `child_order`-preserving disassembler), plus fluent `MapBuilder` (`MapProfile.Bfme2` default and `MapProfile.Bfme1`).
+  - Added `HeightMapData v5` (16-bit LE) and `BlendTileData v14/v15/v18` terrain decoders, cliff/passability masks, deterministic minimap renderer, and zero-dependency stdlib PNG/TGA exporters (`encode_png`, `encode_tga`, `export_heightmap`, `export_minimap` with `bool`/bounds/NTFS-ADS/NUL validation).
+  - Added `lotm._core.map` nanobind `STABLE_ABI` bindings (`src/bindings/bind_map.cpp`), type stubs (`src/lotm/_core/map.pyi`), `lotm.map` Python package, `lotm map check/fix/inspect` action-first CLI (`fix` help-by-default, `--dry-run`, no-op skip), `tools/map_inspector.cpp` (`-DLOTM_BUILD_TOOLS=ON`), and Catch2/Pytest suites (`lotm_map_tests`, `tests/python/map/`).
+- **Pipeline & Workspace `.map` Integration (`lotm.pipeline`, `lotm.workspace`)**:
+  - Added `open_map_from_big()`, `MapStage`, `ArchiveEditor.open_map()`, and `ArchiveEditor.edit_map()` with BLAKE2b dirty tracking and compression overrides.
+  - Added segregated `MAP_EXTENSIONS = (".map",)`, `WorkspaceSource.map_entries` / `list_map_entries()` / `extract_map_references()`, `WorkspaceIndex.map_references` / `map_str_references`, incremental `update_entry()` support, `"map"` `UsageContext` tracing across `trace_construct_usage()` / `collect_all_str_references()`, and orphan protection in `analyze_workspace()`.
+- **CI, Documentation & Release Parity**:
+  - Added `docs/api/map.md` and updated `docs/python-api.md`, `docs/cli.md`, `docs/api/pipeline.md`, `docs/api/workspace.md`, `docs/ROADMAP.md`, `docs/SECURITY.md`, and `README.md`.
+  - Chained `lotm_map_tests.exe` into OpenCppCoverage and added `lotm map` smoke tests in `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
+
+### Security
+- Enforced pre-flight RefPack bounds, `MAX_MAP_UNCOMPRESSED_SIZE` bounds on `MapChunk` Python buffers, overflow-safe `uint64_t`/`size_t` arithmetic across terrain/reference/inspector scanners, bounded `.reserve()` capacities, strong TOC rollback safety, and full-segment NTFS ADS + drive-relative + NUL output path rejection across `save_map()` and `src/lotm/map/exporter.py`.
+
+
 ## [0.10.0] - 2026-12-18
 
 ### Added
