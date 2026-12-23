@@ -80,6 +80,7 @@ jobs:
             & $venvLotm --version
             & $venvLotm --help | Out-Null
             & $venvLotm lua --help | Out-Null
+            & $venvLotm map --help | Out-Null
             & $venvLotmBig --help | Out-Null
             & $venvPython -m lotm --help | Out-Null
             & $venvPython -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
@@ -126,6 +127,7 @@ jobs:
           lotm --version
           lotm --help | Out-Null
           lotm lua --help | Out-Null
+          lotm map --help | Out-Null
           lotm-big --help | Out-Null
           python -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"
 
