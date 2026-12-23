@@ -17,7 +17,7 @@ Verify the installed version and available domain submodules:
 import lotm
 
 print(lotm.__version__)
-print(lotm.__all__)  # ['EncodeResult', 'EncodingError', '__version__', 'big', 'game_ui', 'ini', 'lua', 'pipeline', 'strings', 'workspace']
+print(lotm.__all__)  # ['EncodeResult', 'EncodingError', '__version__', 'big', 'game_ui', 'ini', 'lua', 'map', 'pipeline', 'strings', 'workspace']
 ```
 
 ---
@@ -30,6 +30,7 @@ print(lotm.__all__)  # ['EncodeResult', 'EncodingError', '__version__', 'big', '
 | `lotm.game_ui` | [Game UI (`.apt`/`.const`) API](api/game_ui.md) | Bounded, zero-dependency `.apt` and `.const` constant-pool and ASCII string extraction for `CATEGORY:Identifier` `.str` localisation key discovery. |
 | `lotm.ini` | [INI / INC Configuration API](api/ini.md) | Lossless `.ini` and `.inc` AST parsing (with configurable `max_bytes`), structured `DelimiterGroup` schemas (`allowed_child_specs()`), `IniFormatOptions` formatting (with `format_scripts` and `preserve_trailing_newline`), encoding/line-ending fidelity (`to_bytes()` -> `EncodeResult`), validation/repair, `validate_move()`, leaf `.clone()`, atomic `.update()`, `#include` sandboxing, and `lotm ini check/fix/inspect` CLI. |
 | `lotm.lua` | [SAGE Lua 4.0 API](api/lua.md) | Native C++20 Lua 4.0 (extensible dialect) lexer, structural parser (with `max_bytes`), strict dialect-compatibility validator, static SAGE API linter, deterministic formatter, minifier, byte-offset refactoring, encoding/line-ending fidelity (`to_bytes()` -> `EncodeResult`), and `lotm lua check/fix/inspect` CLI. |
+| `lotm.map` | [SAGE `.map` & World Data API](api/map.md) | Native C++20 `EAR\0` RefPack codec, handle-free `CkMp` container, lossless binary `Dict` codec, fast-path reference extractor, world/script decoders and mutators, BFME2/BFME1 `MapBuilder`, terrain/minimap decoders, zero-dependency PNG/TGA exporters, diagnostics, and `lotm map check/fix/inspect` CLI. |
 | `lotm.strings` | [STR Localisation API](api/strings.md) | Flexible `<Category>:<Identifier>` `.str` AST parsing (with `max_bytes`), source line tracking, wildcard queries, pointer-identity removal, `StrFormatOptions` formatting (`preserve_trailing_newline`), encoding/line-ending fidelity (`to_bytes()` -> `EncodeResult`), `validate()` (`StrDiagnostic`), `find_duplicates()`, leaf `.clone()`, atomic `StrEntry.update()`, and diagnostics. |
 | `lotm.pipeline` | [Archive-to-AST Pipeline API](api/pipeline.md) | Zero-copy `ArchiveEditor` sessions (`.ini`, `.inc`, `.str`, `.lua`) with interactive dirty tracking and encoding/line-ending preservation, acyclic one-shot archive AST openers (`open_ini_from_big`, `open_str_from_big`, `open_lua_from_big`), pluggable `EntryStage` transformations, and one-shot `transform_archive()` repacking or delta patching. |
 | `lotm.workspace` | [Workspace Indexing & Diagnostics API](api/workspace.md) | Composite disk/archive and `BigOverlay` indexing (`.ini`, `.inc`, `.str`, `.lua`, `.apt`, `.const`), `resolve_game_load_order()`, live `overrides` and incremental `update_entry()`, cooperative `progress_callback` cancellation, `#include`/`#define` graphs, exact-coordinate construct and `.str` usage tracing (including UI and opt-in binary scanning), and scoped patch-aware + script cross-reference diagnostics. |
@@ -71,6 +72,10 @@ print(lotm.__all__)  # ['EncodeResult', 'EncodingError', '__version__', 'big', '
   * **`lotm.lua.LuaIoError`**: Missing, unreadable, or locked `.lua` files on disk.
   * **`lotm.lua.LuaSecurityError`**: Inputs exceeding `MAX_LUA_SCRIPT_SIZE` (64 MiB) or caller `max_bytes`, or `MAX_LUA_DEPTH` (32).
   * **`lotm.lua.LuaScriptWarning`** (`UserWarning` subclass, re-exported on `lotm.ini`): Emitted when formatting/minifying malformed Lua in non-strict mode falls back verbatim.
+* **`lotm.map.MapError`** (`ValueError` subclass): Base exception for EA SAGE `.map` operations.
+  * **`lotm.map.MapParseError`**: Malformed RefPack streams, invalid `CkMp` headers, truncated chunks, invalid UTF-8, or type/bounds mismatches.
+  * **`lotm.map.MapIoError`**: Missing, unreadable, or locked `.map` files on disk.
+  * **`lotm.map.MapSecurityError`**: Size, amplification, TOC count/ID, or chunk/script nesting depth limits exceeded.
 * **`lotm.strings.StrError`** (`ValueError` subclass): Base exception for `.str` localisation operations.
   * **`lotm.strings.StrParseError`**: Invalid `.str` extension or strict syntax/nesting errors (unclosed entries, missing identifiers, stray `End`, orphaned statements).
   * **`lotm.strings.StrIoError`**: Missing, unreadable, or locked `.str` files on disk.

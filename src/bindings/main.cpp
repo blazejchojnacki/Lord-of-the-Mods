@@ -12,6 +12,7 @@
 namespace lotm::python {
 
     void register_core_bindings(nanobind::module_& m);
+    void register_map_bindings(nanobind::module_& m);
     void register_big_bindings(nanobind::module_& m);
     void register_strings_bindings(nanobind::module_& m);
     void register_lua_bindings(nanobind::module_& m);
@@ -23,6 +24,7 @@ NB_MODULE(_core, m) {
     // Register in strict dependency order so shared core types and `lotm._core.lua`
     // types/`LuaScriptWarning` are always initialized before downstream submodules reference them.
     lotm::python::register_core_bindings(m);
+    lotm::python::register_map_bindings(m);
     lotm::python::register_big_bindings(m);
     lotm::python::register_strings_bindings(m);
     lotm::python::register_lua_bindings(m);
