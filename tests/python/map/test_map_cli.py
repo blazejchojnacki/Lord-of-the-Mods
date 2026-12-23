@@ -29,7 +29,6 @@ from lotm.map import cli as map_cli
 
 def _make_cli_fixture_map(path: Path) -> Path:
     """Write a synthetic compressed .map with placed objects and nested scripts."""
-
     def _script(name: str, active: bool) -> MapScript:
         sc = MapScript()
         sc.name = name
@@ -83,9 +82,7 @@ def test_map_cli_check_and_inspect_commands(
     bad_map = sub_dir / "bad.map"
     bad_map.write_bytes(b"NOT_A_MAP")
 
-    assert (
-        map_cli.main(["check", str(maps_dir), "--no-recursive"]) == map_cli.EXIT_SUCCESS
-    )
+    assert map_cli.main(["check", str(maps_dir), "--no-recursive"]) == map_cli.EXIT_SUCCESS
     assert "1 clean, 0 with errors." in capsys.readouterr().out
 
     assert map_cli.main(["check", str(maps_dir)]) == map_cli.EXIT_ERROR
@@ -93,9 +90,7 @@ def test_map_cli_check_and_inspect_commands(
     assert "1 clean, 1 with errors." in out
     assert "[ERROR]" in err
 
-    assert (
-        map_cli.main(["inspect", str(tmp_path / "missing.map")]) == map_cli.EXIT_ERROR
-    )
+    assert map_cli.main(["inspect", str(tmp_path / "missing.map")]) == map_cli.EXIT_ERROR
     assert "does not exist" in capsys.readouterr().err
 
     assert map_cli.main(["inspect", str(maps_dir)]) == map_cli.EXIT_ERROR
@@ -146,10 +141,7 @@ def test_map_cli_check_and_inspect_commands(
     # Empty CkMp (no HeightMapData, no scripts) covers optional output branches
     minimal_path = tmp_path / "minimal.map"
     minimal_path.write_bytes(b"CkMp\x00\x00\x00\x00")
-    assert (
-        map_cli.main(["inspect", str(minimal_path), "--scripts"])
-        == map_cli.EXIT_SUCCESS
-    )
+    assert map_cli.main(["inspect", str(minimal_path), "--scripts"]) == map_cli.EXIT_SUCCESS
     out = capsys.readouterr().out
     assert "CkMp (uncompressed)" in out
     assert "HeightMap:" not in out
@@ -265,7 +257,9 @@ def test_map_cli_fix_command_variants(
         "NestedInactive": True,
     }
 
-    # Re-applying identical patches reports zero edits
+    # Re-applying identical patches reports zero edits and leaves file untouched
+    before_bytes = patched.read_bytes()
+    before_mtime_ns = patched.stat().st_mtime_ns
     assert (
         map_cli.main(
             [
@@ -282,5 +276,8 @@ def test_map_cli_fix_command_variants(
         == map_cli.EXIT_SUCCESS
     )
     out = capsys.readouterr().out
+    assert "No changes needed" in out
     assert "replaced_objects=0" in out
     assert "toggled_scripts=0" in out
+    assert patched.read_bytes() == before_bytes
+    assert patched.stat().st_mtime_ns == before_mtime_ns

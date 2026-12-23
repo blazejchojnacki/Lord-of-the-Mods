@@ -183,10 +183,16 @@ def test_open_save_handle_free_and_max_bytes(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Unsafe output path"):
         save_map(mf, tmp_path / "bad.map:ads")
     with pytest.raises(ValueError, match="Unsafe output path"):
+        save_map(mf, tmp_path / "dir:ads" / "ok.map")
+    with pytest.raises(ValueError, match="Unsafe output path"):
+        save_map(mf, "C:relative.map")
+    with pytest.raises(ValueError, match="Unsafe output path"):
         save_map(mf, "bad\x00.map")
 
 
-def test_refpack_compress_decompress_and_validation(tmp_path: Path) -> None:
+def test_refpack_compress_decompress_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify RefPack codecs, idempotent compress_map(), and buffer validation."""
     raw_ckmp = MapBuilder(8, 8, 1).build_bytes(compressed=False)
     assert not is_ear_compressed(raw_ckmp)
@@ -223,6 +229,16 @@ def test_refpack_compress_decompress_and_validation(tmp_path: Path) -> None:
     strided = memoryview(bytearray(raw_ckmp))[::2]
     with pytest.raises(ValueError, match="C-contiguous"):
         decompress_map(strided)
+
+    real_read_bytes = Path.read_bytes
+
+    def _boom_read(self: Path) -> bytes:
+        raise OSError("unreadable map")
+
+    monkeypatch.setattr(Path, "read_bytes", _boom_read)
+    with pytest.raises(MapIoError, match="Cannot read map file"):
+        decompress_map(map_path)
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
 
 
 def test_dict_chunk_world_script_roundtrip_and_builder() -> None:
@@ -287,6 +303,9 @@ def test_dict_chunk_world_script_roundtrip_and_builder() -> None:
     gl_v8 = MapGlobalLighting()
     gl_v8.version = 8
     gl_v8.light_floats = [0.25] * 335
+
+    with pytest.raises(TypeError, match="MapProfile or str"):
+        create_map_builder(8, 8, profile=123)  # type: ignore[arg-type]
 
     builder = create_map_builder(12, 12, border=1, profile=" bfme2 ")  # type: ignore[arg-type]
     assert builder.width == 12
