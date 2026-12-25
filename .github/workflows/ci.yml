@@ -66,42 +66,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: Run C++ Code Coverage (OpenCppCoverage)
-        run: |
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --export_type binary:cpp_big.cov `
-            -- .\build\tests\lotm_big_tests.exe
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_big.cov `
-            --export_type binary:cpp_ini.cov `
-            -- .\build\tests\lotm_ini_tests.exe
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_ini.cov `
-            --export_type binary:cpp_strings.cov `
-            -- .\build\tests\lotm_strings_tests.exe
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_strings.cov `
-            --export_type binary:cpp_lua.cov `
-            -- .\build\tests\lotm_lua_tests.exe
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_lua.cov `
-            --export_type cobertura:cpp-coverage.xml `
-            --export_type html:coverage_cpp `
-            -- .\build\tests\lotm_map_tests.exe
+        run: python tools/cpp_test_coverage.py --suite all --cobertura cpp-coverage.xml --keep-html coverage_cpp
 
       - name: Upload C++ Coverage Report
         uses: actions/upload-artifact@v4
