@@ -6,7 +6,7 @@ All notable changes to the Lord of the Mods (`lotm`) project will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.11.0] - 2026-12-23
+## [0.11.0] - 2026-12-25
 
 ### Added
 - **First-Class EA SAGE `.map` & World Data Support (`lotm_map`, `lotm.map`)**:
@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `open_map_from_big()`, `MapStage`, `ArchiveEditor.open_map()`, and `ArchiveEditor.edit_map()` with BLAKE2b dirty tracking and compression overrides.
   - Added segregated `MAP_EXTENSIONS = (".map",)`, `WorkspaceSource.map_entries` / `list_map_entries()` / `extract_map_references()`, `WorkspaceIndex.map_references` / `map_str_references`, incremental `update_entry()` support, `"map"` `UsageContext` tracing across `trace_construct_usage()` / `collect_all_str_references()`, and orphan protection in `analyze_workspace()`.
 - **CI, Documentation & Release Parity**:
-  - Added `docs/api/map.md` and updated `docs/python-api.md`, `docs/cli.md`, `docs/api/pipeline.md`, `docs/api/workspace.md`, `docs/ROADMAP.md`, `docs/SECURITY.md`, and `README.md`.
-  - Chained `lotm_map_tests.exe` into OpenCppCoverage and added `lotm map` smoke tests in `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
+  - Added `docs/api/map.md` and updated `docs/python-api.md`, `docs/cli.md`, `docs/api/pipeline.md`, `docs/api/workspace.md`, `docs/ROADMAP.md`, `docs/SECURITY.md`, `docs/tools.md`, `docs/CONTRIBUTING.md`, `docs/coverage-log.md` (100% Python statement coverage across 5,952 statements; 96% combined C++ line coverage across 11,962 lines), and `README.md`.
+  - Centralised Python (100%) and C++ (95%) coverage thresholds in `pyproject.toml` (`[tool.coverage.run]`, `[tool.coverage.report]`, `[tool.lotm.coverage]`).
+  - Added stdlib-only `tools/cpp_test_coverage.py` auto-discovering Catch2 suites from `tests/CMakeLists.txt` (including `lotm_map_tests`), replaced the manual OpenCppCoverage chain in `.github/workflows/ci.yml`, and added `lotm map` smoke tests in `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 
 ### Security
 - Enforced pre-flight RefPack bounds, `MAX_MAP_UNCOMPRESSED_SIZE` bounds on `MapChunk` Python buffers, overflow-safe `uint64_t`/`size_t` arithmetic across terrain/reference/inspector scanners, bounded `.reserve()` capacities, strong TOC rollback safety, and full-segment NTFS ADS + drive-relative + NUL output path rejection across `save_map()` and `src/lotm/map/exporter.py`.

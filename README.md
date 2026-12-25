@@ -6,7 +6,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Code Style](https://img.shields.io/badge/C%2B%2B-20-00599C.svg?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/20)
 [![Python Coverage](https://img.shields.io/badge/coverage--python-100%25-brightgreen)](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/coverage-log.md)
-[![C++ Coverage](https://img.shields.io/badge/coverage--c%2B%2B-97%25-brightgreen)](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/coverage-log.md)
+[![C++ Coverage](https://img.shields.io/badge/coverage--c%2B%2B-96%25-brightgreen)](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/coverage-log.md)
 
 A high-performance C++20 and Python toolkit designed for modding EA *The Battle for Middle-earth* games.
 
@@ -33,7 +33,7 @@ The `lotm` project provides comprehensive documentation for contributors and use
 * **[Python API Reference](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/python-api.md)**: Programmatic archive extraction, packing, diffing, overlay emulation, INI/INC configuration ASTs, SAGE Lua 4.0 parsing/linting/formatting/refactoring, STR localization dictionaries, pipeline, and workspace indexing/diagnostics APIs.
 * **[Command-Line Tools](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/cli.md)**: Standalone terminal instructions for BIG archive operations and action-first INI/INC, Lua, MAP, and STR checking, fixing, and inspection.
 * **[SAGE Lua Support Guide](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/lua-support.md)**: User guide for Lua 4.0 dialect compatibility, CLI workflows, `BeginScript` integration, SAGE API linting, and cross-file workspace checks.
-* **[Developer Tools Guide](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/tools.md)**: Contributor guide for `tools/ini_schema_analyzer.py`, `tools/schema_suite/`, and the standalone C++ `lotm_ini_validator` validator and throughput benchmark.
+* **[Developer Tools Guide](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/tools.md)**: Contributor guide for `tools/ini_schema_analyzer.py`, `tools/schema_suite/`, `tools/cpp_test_coverage.py`, and the standalone C++ `lotm_ini_validator` validator and throughput benchmark.
 * **[SAGE Engine Behavior & Invariants](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/sage-engine.md)**: Runtime load-order rules, incremental INI object patching semantics, construct namespaces, preprocessor behavior, and legacy 32-bit engine limits.
 * **[BIG4 Format Specs](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/big4-format.md)**: Deep technical details regarding the BIG4 binary layout and SAGE engine alignment quirks.
 * **[INI Parser & AST Specs](https://github.com/blazejchojnacki/Lord-of-the-Mods/blob/main/docs/ini-parser.md)**: Architectural overview of the zero-copy SAGE `.ini` and `.inc` lexer, compile-time schema tables, `StableVector` AST, and iterative serializer.
