@@ -1,9 +1,9 @@
 # Lord-of-the-Mods
 # Developer Tools Guide
 
-Standalone developer and diagnostic utilities under `tools/` for empirical SAGE `.ini`/`.inc` schema analysis, isolated candidate schema evaluation, and native C++20 corpus validation and throughput benchmarking.
+Standalone developer and diagnostic utilities under `tools/` for empirical SAGE `.ini`/`.inc` schema analysis, isolated candidate schema evaluation, auto-discovered C++20 OpenCppCoverage reporting, and native C++20 corpus validation and throughput benchmarking.
 
-> **Note:** Files under `tools/` are contributor utilities excluded from published PyPI wheels and source distributions. For end-user CLI commands (`lotm big`, `lotm ini`, `lotm lua`, `lotm strings`), see [`docs/cli.md`](cli.md).
+> **Note:** Files under `tools/` are contributor utilities excluded from published PyPI wheels and source distributions. For end-user CLI commands (`lotm big`, `lotm ini`, `lotm lua`, `lotm map`, `lotm strings`), see [`docs/cli.md`](cli.md).
 
 ---
 
@@ -14,6 +14,7 @@ Standalone developer and diagnostic utilities under `tools/` for empirical SAGE 
 | `python tools/ini_schema_analyzer.py usage <corpus_dir> [--schema-header <path>] [-o <md>] [--no-recursive]` | Report INI/INC delimiter usage, unused schema slots, and `0`/`1`/`2`/`3+` header arity histograms |
 | `python tools/ini_schema_analyzer.py export <out_py> [--schema-header <path>]` | Export `include/ini/schema.hpp` tables into an editable Python candidate schema |
 | `python tools/ini_schema_analyzer.py evaluate <corpus_dir> --schema <schema_py> [flags]` | Statically diff and corpus-test a candidate schema without recompiling C++ |
+| `python tools/cpp_test_coverage.py [--suite all\|<name>] [--build-dir <dir>] [--cobertura <xml>] [--keep-html <dir>] [--json] [--update-log] [flags]` | Auto-discover Catch2 suites from `tests/CMakeLists.txt`, merge OpenCppCoverage reports, and enforce `pyproject.toml` C++ coverage thresholds |
 | `.\build\tools\lotm_ini_validator.exe <target> [--strict] [--check-roundtrip] [--canonical] [--format-scripts] [--skip-scripts] [--lua-version <ver>] [--iterations <N>] [-o <file>]` | Batch-validate `.ini`/`.inc` structural and embedded `BeginScript` Lua errors, roundtrip idempotence, and parse/serialize throughput |
 
 ---
@@ -172,3 +173,46 @@ Validate and emit formatted output for a single file:
 * **Structural & Embedded Script Errors Scope:** `lotm_ini_validator` reports `parsed.errors` (strict parse errors and non-strict structural errors skipped by SAGE) alongside embedded `BeginScript` Lua syntax/compatibility errors (`[LUA SCRIPT ERROR]`, unless `--skip-scripts`) and non-destructive Lua formatting fallback warnings (`[LUA FORMAT WARNING]`, when `--format-scripts` or `--canonical` is active). Visual INI style warnings (`parsed.warnings`) are intentionally excluded — use `lotm ini check --warnings` for style diagnostics.
 * **Benchmark Isolation:** `Parse Time (ms)` measures `ConstructFile` construction across all iterations (`MiB/s` computed from successfully parsed input bytes, plus `files/s`). `Serialize Time (ms)` measures `parsed.print(format_opts)` across all iterations (`MiB/s` computed from actual serialized output bytes). Disk output (`-o`) and `--check-roundtrip` verification run on iteration 1 only and are excluded from core parse and serialize timings.
 * **Exit Codes:** Returns `0` when `Failed == 0` (including zero roundtrip mismatches), or `1` on argument errors, I/O errors, strict parse errors, exceptions, or roundtrip mismatches.
+
+---
+
+## 4. C++ Catch2 Coverage Runner (`tools/cpp_test_coverage.py`)
+
+`tools/cpp_test_coverage.py` is a stdlib-only Python 3.12+ runner used by CI and contributors to run `OpenCppCoverage.exe` across compiled Debug Catch2 suites without maintaining a hardcoded executable list. It is excluded from published wheels, source distributions (`sdist.exclude` in `pyproject.toml`), `pytest` collection (`testpaths = ["tests/python"]`), and Python coverage (`[tool.coverage.run].source = ["lotm"]`).
+
+### 4.1 Auto-Discovery & `pyproject.toml` Defaults
+
+* Parses `catch_discover_tests(<target>)` declarations from `[tool.lotm.coverage].cmake_tests` (default: `tests/CMakeLists.txt`), stripping `#` comments. Targets matching `^lotm_(.+)_tests$` map to short suite names (for example, `lotm_map_tests` → `map`); other targets keep their full name.
+* Loads defaults directly from `pyproject.toml`:
+  * `--version` ← `[project].version`
+  * `--min-coverage` ← `[tool.lotm.coverage].cpp_fail_under` (`95`)
+  * `--cmake-tests` ← `[tool.lotm.coverage].cmake_tests` (`tests/CMakeLists.txt`)
+  * `--log` ← `[tool.lotm.coverage].coverage_log` (`docs/coverage-log.md`)
+
+### 4.2 Usage & Options
+
+```powershell
+python tools/cpp_test_coverage.py --suite all
+python tools/cpp_test_coverage.py --suite map --json
+python tools/cpp_test_coverage.py --suite all --cobertura cpp-coverage.xml --keep-html coverage_cpp
+python tools/cpp_test_coverage.py --suite all --update-log
+```
+
+**Options:**
+* `--suite <name>`: Discovered suite name or `all` (default: `all`).
+* `--build-dir <dir>`: CMake build directory relative to repository root (default: `build`).
+* `--temp-dir <dir>`: Directory for intermediate `.cov` files and temporary HTML output (default: system temp directory).
+* `--cmake-tests <path>`: Override path to the CMake Catch2 manifest.
+* `--html <index.html>`: Parse an existing OpenCppCoverage HTML report without re-running tests.
+* `--cobertura <path>`: Export merged Cobertura XML on the final OpenCppCoverage pass.
+* `--keep-html <dir>`: Retain the generated HTML coverage report directory (otherwise removed on exit).
+* `--json`: Emit a machine-readable summary (`{version, cpp_pct, threshold, suites, passed}`) instead of the Markdown table.
+* `--update-log`: Update only the target `--version` section in the configured coverage log (never used in CI).
+* `--version <ver>`: Override the target version heading for `--update-log` / `--json`.
+* `--log <path>`: Override the coverage log path.
+* `--min-coverage <pct>`: Override the minimum overall C++ line coverage threshold.
+* `--quiet` / `--no-quiet`: Suppress verbose OpenCppCoverage module output (default: `--quiet`).
+
+**Exit Codes:**
+* `0`: Coverage completed and met or exceeded `--min-coverage`.
+* `1`: Missing manifest/executable, zero discovered suites, OpenCppCoverage error/timeout, or overall coverage below `--min-coverage`.

@@ -306,6 +306,7 @@ groups:
   tools:
     - docs/tools.md
     - tools/CMakeLists.txt
+    - tools/cpp_test_coverage.py
     - tools/ini_schema_analyzer.py
     - tools/ini_validator.cpp
     - tools/map_inspector.cpp
@@ -334,7 +335,6 @@ groups:
     - .agents/skills/atomic-commit/SKILL.md
     - .agents/skills/code/SKILL.md
     - .agents/skills/cpp-coverage/SKILL.md
-    - .agents/skills/cpp-coverage/scripts/cpp_coverage.py
     - .agents/skills/design-and-implement/SKILL.md
     - .agents/skills/error-correction/SKILL.md
     - .agents/skills/implement-brief/SKILL.md
