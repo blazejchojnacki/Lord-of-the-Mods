@@ -48,15 +48,26 @@ namespace lotm::map {
 
         /**
          * @brief Converts elevations to a flat 8-bit grayscale buffer (`width * height` bytes).
+         *        SAGE stores heightmap rows south-to-north (`y = 0` is south); when `flip_y` is
+         *        true (default), rows are emitted north-up (top row first) for image export.
          *        When `normalize` is true, linearly maps `[min, max]` to `[0, 255]` (`0` if flat).
          *        Otherwise shifts 16-bit samples right by 8 bits (or passes 8-bit values directly).
          */
-        [[nodiscard]] std::vector<std::uint8_t> to_grayscale_u8(bool normalize = true) const;
+        [[nodiscard]] std::vector<std::uint8_t> to_grayscale_u8(
+            bool normalize = true,
+            bool flip_y = true
+        ) const;
 
         /**
          * @brief Converts elevations to a flat opaque RGBA pixel buffer (`width * height * 4` bytes).
+         *        Emits rows north-up when `flip_y` is true (default), or raw south-to-north otherwise.
+         *
+         * @throws MapSecurityError If output buffer exceeds `MAX_MAP_UNCOMPRESSED_SIZE`.
          */
-        [[nodiscard]] std::vector<std::uint8_t> to_rgba_u8(bool normalize = true) const;
+        [[nodiscard]] std::vector<std::uint8_t> to_rgba_u8(
+            bool normalize = true,
+            bool flip_y = true
+        ) const;
     };
 
     struct MapTextureClass {
@@ -101,6 +112,7 @@ namespace lotm::map {
          *        into a flat `width * height` mask (`0` or `255`).
          *
          * @throws std::out_of_range If `plane_index >= bitfields.size()`.
+         * @throws MapSecurityError If `width * height` overflows or exceeds `MAX_MAP_UNCOMPRESSED_SIZE`.
          */
         [[nodiscard]] std::vector<std::uint8_t> bitfield_mask(std::size_t plane_index) const;
 
@@ -112,17 +124,23 @@ namespace lotm::map {
         /**
          * @brief Returns a flat `width * height` mask from the empirically active bitfield plane
          *        observed in BFME1/BFME2 corpora (`bitfields[0]` for v14/v15, `bitfields[5]` for v18).
+         *
+         * @throws MapSecurityError If `width * height` overflows or exceeds `MAX_MAP_UNCOMPRESSED_SIZE`.
          */
         [[nodiscard]] std::vector<std::uint8_t> passability_mask() const;
 
         /**
          * @brief Renders a deterministic RGBA minimap (`width * height * 4` bytes) from texture
          *        classes, cliff markers, and optional heightmap slope shading.
+         *        SAGE stores terrain rows south-to-north (`y = 0` is south); when `flip_y` is
+         *        true (default), rows are emitted north-up (top row first) for image export.
          *
          * @throws std::invalid_argument If `heightmap` is non-null with mismatched dimensions.
+         * @throws MapSecurityError If `width * height * 4` overflows or exceeds `MAX_MAP_UNCOMPRESSED_SIZE`.
          */
         [[nodiscard]] std::vector<std::uint8_t> to_minimap_rgba_u8(
-            const MapHeightData* heightmap = nullptr
+            const MapHeightData* heightmap = nullptr,
+            bool flip_y = true
         ) const;
     };
 

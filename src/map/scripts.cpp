@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -672,6 +673,7 @@ namespace lotm::map {
 
         [[nodiscard]] std::string format_param(const MapScriptParam& p) {
             std::ostringstream oss;
+            oss.imbue(std::locale::classic());
             if (p.is_coord3d()) {
                 oss << '(' << p.coord_x << ", " << p.coord_y << ", " << p.coord_z << ')';
             }
@@ -689,10 +691,18 @@ namespace lotm::map {
 
         [[nodiscard]] std::string format_call(
             std::string_view name,
+            std::uint32_t name_key_id,
             std::span<const MapScriptParam> params
         ) {
             std::ostringstream oss;
-            oss << name << '(';
+            oss.imbue(std::locale::classic());
+            if (name.empty()) {
+                oss << "<op_id_" << name_key_id << ">";
+            }
+            else {
+                oss << name;
+            }
+            oss << '(';
             for (std::size_t i = 0; i < params.size(); ++i) {
                 if (i > 0u) {
                     oss << ", ";
@@ -711,11 +721,17 @@ namespace lotm::map {
         if (psl == nullptr) {
             return lists;
         }
+        if (!psl->is_container && !psl->data.empty()) {
+            throw MapParseError("Corrupted PlayerScriptsList container payload.");
+        }
 
         lists.reserve(psl->children.size());
         for (const auto& sl_chunk : psl->children) {
             if (sl_chunk.name != "ScriptList") {
                 continue;
+            }
+            if (!sl_chunk.is_container && !sl_chunk.data.empty()) {
+                throw MapParseError("Corrupted ScriptList container payload.");
             }
             MapScriptList list;
             list.version = sl_chunk.version;
@@ -857,20 +873,20 @@ namespace lotm::map {
                     if (c.is_inverted != 0u) {
                         oss << "NOT ";
                     }
-                    oss << format_call(c.name, c.params) << '\n';
+                    oss << format_call(c.name, c.name_key_id, c.params) << '\n';
                 }
             }
         }
 
         oss << pad << "  THEN\n";
         for (const auto& act : script.actions) {
-            oss << pad << "    " << format_call(act.name, act.params) << '\n';
+            oss << pad << "    " << format_call(act.name, act.name_key_id, act.params) << '\n';
         }
 
         if (!script.false_actions.empty()) {
             oss << pad << "  ELSE\n";
             for (const auto& act : script.false_actions) {
-                oss << pad << "    " << format_call(act.name, act.params) << '\n';
+                oss << pad << "    " << format_call(act.name, act.name_key_id, act.params) << '\n';
             }
         }
 

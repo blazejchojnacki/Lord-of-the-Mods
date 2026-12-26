@@ -54,19 +54,33 @@ namespace lotm::python {
         }
 
         [[nodiscard]] std::optional<std::size_t> parse_map_max_bytes(
-            const std::optional<Py_ssize_t>& max_bytes
+            nb::handle max_bytes
         ) {
-            if (!max_bytes.has_value()) {
+            if (max_bytes.is_none()) {
                 return std::nullopt;
             }
-            if (*max_bytes < 1 ||
-                static_cast<std::size_t>(*max_bytes) > lotm::map::MAX_MAP_UNCOMPRESSED_SIZE) {
+            if (nb::isinstance<nb::bool_>(max_bytes) ||
+                !nb::isinstance<nb::int_>(max_bytes)) {
+                throw nb::type_error("max_bytes must be an integer or None.");
+            }
+            Py_ssize_t value = 0;
+            try {
+                value = nb::cast<Py_ssize_t>(max_bytes);
+            }
+            catch (const nb::cast_error&) {
                 throw nb::value_error(
                     ("max_bytes must be between 1 and " +
                         std::to_string(lotm::map::MAX_MAP_UNCOMPRESSED_SIZE) + ".").c_str()
                 );
             }
-            return static_cast<std::size_t>(*max_bytes);
+            if (value < 1 ||
+                static_cast<std::size_t>(value) > lotm::map::MAX_MAP_UNCOMPRESSED_SIZE) {
+                throw nb::value_error(
+                    ("max_bytes must be between 1 and " +
+                        std::to_string(lotm::map::MAX_MAP_UNCOMPRESSED_SIZE) + ".").c_str()
+                );
+            }
+            return static_cast<std::size_t>(value);
         }
 
         [[nodiscard]] lotm::map::MapDictValue coerce_dict_value(
@@ -90,6 +104,7 @@ namespace lotm::python {
         nb::exception<lotm::map::MapParseError>(sub, "MapParseError", exc_map);
         nb::exception<lotm::map::MapIoError>(sub, "MapIoError", exc_map);
         nb::exception<lotm::map::MapSecurityError>(sub, "MapSecurityError", exc_map);
+        nb::exception<lotm::map::MapValidationError>(sub, "MapValidationError", exc_map);
 
         sub.attr("MAX_MAP_COMPRESSED_SIZE") = lotm::map::MAX_MAP_COMPRESSED_SIZE;
         sub.attr("MAX_MAP_UNCOMPRESSED_SIZE") = lotm::map::MAX_MAP_UNCOMPRESSED_SIZE;
@@ -142,7 +157,12 @@ namespace lotm::python {
             .def_rw("key_id", &lotm::map::MapDictEntry::key_id, "TOC key ID")
             .def_rw("key_name", &lotm::map::MapDictEntry::key_name, "Resolved TOC key name")
             .def_rw("type", &lotm::map::MapDictEntry::type, "SAGE Dict value type tag")
-            .def_rw("value", &lotm::map::MapDictEntry::value, "Typed Dict value (bool, int, float, or str)")
+            .def_prop_rw("value",
+                [](const lotm::map::MapDictEntry& self) { return self.value; },
+                [](lotm::map::MapDictEntry& self, nb::handle value) {
+                    self.value = coerce_dict_value(self.type, value);
+                },
+                "Typed Dict value (bool, int, float, or str)")
             .def("__repr__", [](const lotm::map::MapDictEntry& self) {
             return "<MapDictEntry key_name='" + self.key_name + "' key_id=" + std::to_string(self.key_id) + ">";
                 });
@@ -555,22 +575,24 @@ namespace lotm::python {
             .def("elevation_at", &lotm::map::MapHeightData::elevation_at, nb::arg("x"), nb::arg("y"))
             .def("min_elevation", &lotm::map::MapHeightData::min_elevation)
             .def("max_elevation", &lotm::map::MapHeightData::max_elevation)
-            .def("to_grayscale_u8", [](const lotm::map::MapHeightData& self, bool normalize) {
+            .def("to_grayscale_u8", [](const lotm::map::MapHeightData& self, bool normalize, bool flip_y) {
             std::vector<std::uint8_t> buf;
             {
                 nb::gil_scoped_release release;
-                buf = self.to_grayscale_u8(normalize);
+                buf = self.to_grayscale_u8(normalize, flip_y);
             }
             return to_py_bytes(buf);
-                }, nb::arg("normalize") = true, "Converts elevations to an 8-bit grayscale bytes buffer")
-            .def("to_rgba_u8", [](const lotm::map::MapHeightData& self, bool normalize) {
+                }, nb::arg("normalize") = true, nb::arg("flip_y") = true,
+                    "Converts elevations to an 8-bit grayscale bytes buffer (north-up when flip_y=True)")
+            .def("to_rgba_u8", [](const lotm::map::MapHeightData& self, bool normalize, bool flip_y) {
             std::vector<std::uint8_t> buf;
             {
                 nb::gil_scoped_release release;
-                buf = self.to_rgba_u8(normalize);
+                buf = self.to_rgba_u8(normalize, flip_y);
             }
             return to_py_bytes(buf);
-                }, nb::arg("normalize") = true, "Converts elevations to an opaque RGBA bytes buffer")
+                }, nb::arg("normalize") = true, nb::arg("flip_y") = true,
+                    "Converts elevations to an opaque RGBA bytes buffer (north-up when flip_y=True)")
             .def("__repr__", [](const lotm::map::MapHeightData& self) {
             return "<MapHeightData " + std::to_string(self.width) + "x" +
                 std::to_string(self.height) + " border=" + std::to_string(self.border_size) + ">";
@@ -621,6 +643,11 @@ namespace lotm::python {
                 [](lotm::map::MapBlendTileData& self, nb::object data) {
                     ScopedPyBuffer buf(data);
                     const auto span = buf.as_span();
+                    if (span.size() > lotm::map::MAX_MAP_UNCOMPRESSED_SIZE) {
+                        throw lotm::map::MapSecurityError(
+                            "MapBlendTileData raw_tail size exceeds MAX_MAP_UNCOMPRESSED_SIZE."
+                        );
+                    }
                     self.raw_tail.assign(span.begin(), span.end());
                 })
             .def("raw_tile_index_at", &lotm::map::MapBlendTileData::raw_tile_index_at, nb::arg("x"), nb::arg("y"))
@@ -657,14 +684,15 @@ namespace lotm::python {
             return to_py_bytes(mask);
                 })
             .def("to_minimap_rgba_u8", [](const lotm::map::MapBlendTileData& self,
-                const lotm::map::MapHeightData* heightmap) {
+                const lotm::map::MapHeightData* heightmap,
+                bool flip_y) {
                     std::vector<std::uint8_t> rgba;
                     {
                         nb::gil_scoped_release release;
-                        rgba = self.to_minimap_rgba_u8(heightmap);
+                        rgba = self.to_minimap_rgba_u8(heightmap, flip_y);
                     }
                     return to_py_bytes(rgba);
-                }, nb::arg("heightmap") = nb::none())
+                }, nb::arg("heightmap") = nb::none(), nb::arg("flip_y") = true)
             .def("__repr__", [](const lotm::map::MapBlendTileData& self) {
             return "<MapBlendTileData v" + std::to_string(self.version) + " " +
                 std::to_string(self.width) + "x" + std::to_string(self.height) +
@@ -673,7 +701,7 @@ namespace lotm::python {
 
         nb::class_<lotm::map::MapFile>(sub, "MapFile", "Handle-free in-memory representation of an EA SAGE .map file")
             .def_static("from_file", [](const std::filesystem::path& file_path,
-                std::optional<Py_ssize_t> max_bytes) {
+                nb::object max_bytes) {
                     const auto limit = parse_map_max_bytes(max_bytes);
                     nb::gil_scoped_release release;
                     return lotm::map::MapFile::from_file(file_path, limit);
@@ -683,7 +711,7 @@ namespace lotm::python {
                 nb::arg("max_bytes") = nb::none(),
                 "Loads a SAGE .map file from disk and releases the OS file handle immediately")
             .def_static("from_bytes", [](nb::object raw_bytes,
-                std::optional<Py_ssize_t> max_bytes) {
+                nb::object max_bytes) {
                     const auto limit = parse_map_max_bytes(max_bytes);
                     ScopedPyBuffer py_buf(raw_bytes);
                     nb::gil_scoped_release release;
@@ -931,6 +959,8 @@ namespace lotm::python {
                 nb::arg("start_id"), nb::arg("end_id"), nb::rv_policy::reference_internal)
             .def("set_scripts", &lotm::map::MapBuilder::set_scripts,
                 nb::arg("script_lists"), nb::rv_policy::reference_internal)
+            .def("set_build_lists", &lotm::map::MapBuilder::set_build_lists,
+                nb::arg("build_lists"), nb::rv_policy::reference_internal)
             .def("set_environment", &lotm::map::MapBuilder::set_environment,
                 nb::arg("env"), nb::rv_policy::reference_internal)
             .def("set_skybox", &lotm::map::MapBuilder::set_skybox,
@@ -955,7 +985,7 @@ namespace lotm::python {
             return lotm::map::is_ear_compressed(py_buf.as_span());
             }, nb::arg("data"), "Returns True if data starts with the 4-byte EAR\\0 RefPack magic");
 
-        sub.def("decompress_refpack", [](nb::object data, std::optional<Py_ssize_t> max_bytes) {
+        sub.def("decompress_refpack", [](nb::object data, nb::object max_bytes) {
             const auto limit = parse_map_max_bytes(max_bytes);
             ScopedPyBuffer py_buf(data);
             std::vector<std::uint8_t> out;
@@ -982,7 +1012,7 @@ namespace lotm::python {
 
         sub.def("extract_map_references", [](nb::object source,
             bool include_terrain,
-            std::optional<Py_ssize_t> max_bytes) {
+            nb::object max_bytes) {
                 const auto limit = parse_map_max_bytes(max_bytes);
                 if (nb::isinstance<nb::str>(source) || nb::hasattr(source, "__fspath__")) {
                     const std::filesystem::path file_path = nb::cast<std::filesystem::path>(source);

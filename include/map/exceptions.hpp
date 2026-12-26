@@ -33,4 +33,9 @@ namespace lotm::map {
         using MapError::MapError;
     };
 
+    class MapValidationError : public MapError {
+    public:
+        using MapError::MapError;
+    };
+
 } // namespace lotm::map

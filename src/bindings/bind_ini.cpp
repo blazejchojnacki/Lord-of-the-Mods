@@ -816,7 +816,7 @@ namespace lotm::python {
                 const std::filesystem::path& name,
                 bool strict,
                 std::optional<std::string> file_content,
-                std::optional<Py_ssize_t> max_bytes) {
+                nb::object max_bytes) {
                     std::string name_str = to_utf8(name);
                     const auto limit = parse_py_max_bytes(max_bytes, lotm::ini::MAX_INI_FILE_SIZE);
                     nb::gil_scoped_release release;
@@ -835,7 +835,7 @@ namespace lotm::python {
                 bool strict,
                 std::optional<std::string> file_content,
                 std::optional<std::size_t> active_group,
-                std::optional<Py_ssize_t> max_bytes) {
+                nb::object max_bytes) {
                     std::string name_str = to_utf8(name);
                     const auto limit = parse_py_max_bytes(max_bytes, lotm::ini::MAX_INI_FILE_SIZE);
                     nb::gil_scoped_release release;
@@ -865,7 +865,7 @@ namespace lotm::python {
                 const std::filesystem::path& name,
                 bool strict,
                 nb::object file_buffer,
-                std::optional<Py_ssize_t> max_bytes) {
+                nb::object max_bytes) {
                     std::string name_str = to_utf8(name);
                     const auto limit = parse_py_max_bytes(max_bytes, lotm::ini::MAX_INI_FILE_SIZE);
                     ScopedPyBuffer py_buf(file_buffer);

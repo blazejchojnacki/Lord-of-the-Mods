@@ -209,19 +209,23 @@ TEST_CASE("lotm::map decode_heightmap decodes v5 16-bit and legacy v3 8-bit/16-b
         CHECK_THROWS_AS((void)hm.elevation_at(4u, 0u), std::out_of_range);
         CHECK_THROWS_AS((void)hm.elevation_at(0u, 4u), std::out_of_range);
 
-        // Normalized grayscale maps min -> 0 and max -> 255
+        // Normalized grayscale defaults to north-up (row 3 at top, row 0 at bottom)
         const auto norm_gray = hm.to_grayscale_u8(true);
         REQUIRE(norm_gray.size() == 16u);
-        CHECK(norm_gray.front() == 0u);
-        CHECK(norm_gray.back() == 255u);
+        CHECK(norm_gray[12u] == 0u);
+        CHECK(norm_gray[3u] == 255u);
+        // Raw south-to-north row order (flip_y=false) maps min -> front, max -> back
+        const auto norm_gray_raw = hm.to_grayscale_u8(true, false);
+        CHECK(norm_gray_raw.front() == 0u);
+        CHECK(norm_gray_raw.back() == 255u);
 
         // Unnormalized 16-bit shifts right by 8
-        const auto raw_gray = hm.to_grayscale_u8(false);
+        const auto raw_gray = hm.to_grayscale_u8(false, false);
         CHECK(raw_gray.front() == 0x01u);
         CHECK(raw_gray.back() == 0x10u);
 
-        // RGBA conversion expands grayscale with alpha 255
-        const auto rgba = hm.to_rgba_u8(true);
+        // RGBA conversion expands grayscale with alpha 255 (flip_y=false for raw row order)
+        const auto rgba = hm.to_rgba_u8(true, false);
         REQUIRE(rgba.size() == 64u);
         CHECK(rgba[0] == 0u);
         CHECK(rgba[3] == 255u);
@@ -379,11 +383,13 @@ TEST_CASE("lotm::map decode_blend_tile_data decodes v14/v15/v18, masks, and mini
             CHECK(pass_m[9] == 0u);
             CHECK(pass_m[19] == 255u);
 
-            // Render unshaded and heightmap-shaded minimaps deterministically
+            // Render unshaded and heightmap-shaded minimaps deterministically (default north-up)
             const auto unshaded = bt.to_minimap_rgba_u8(nullptr);
             REQUIRE(unshaded.size() == w * h * 4u);
-            CHECK(unshaded[7u * 4u] == 128u); // unmapped fallback gray
-            CHECK(unshaded[7u * 4u + 3u] == 255u);
+            const auto unshaded_raw = bt.to_minimap_rgba_u8(nullptr, false);
+            CHECK(unshaded_raw[7u * 4u] == 128u); // unmapped fallback gray (y=0, x=7)
+            CHECK(unshaded_raw[7u * 4u + 3u] == 255u);
+            CHECK(unshaded[((h - 1u) * w + 7u) * 4u] == 128u); // north-up maps y=0 to bottom row
 
             MapHeightData slope_hm;
             slope_hm.width = w;

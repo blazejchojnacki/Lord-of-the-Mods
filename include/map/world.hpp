@@ -230,6 +230,7 @@ namespace lotm::map {
         MapBuilder& add_trigger(MapTriggerPolygon trigger);
         MapBuilder& add_waypoint_link(std::uint32_t start_id, std::uint32_t end_id);
         MapBuilder& set_scripts(std::vector<MapScriptList> script_lists);
+        MapBuilder& set_build_lists(std::vector<MapBuildListEntry> build_lists);
         MapBuilder& set_environment(MapEnvironmentData env);
         MapBuilder& set_skybox(MapSkyboxSettings skybox);
         MapBuilder& set_global_lighting(MapGlobalLighting lighting);
@@ -238,6 +239,8 @@ namespace lotm::map {
         [[nodiscard]] std::vector<std::uint8_t> build_bytes(bool compressed = false) const;
 
     private:
+        [[nodiscard]] MapFile build_draft() const;
+
         std::uint32_t width_{ 0 };
         std::uint32_t height_{ 0 };
         std::uint32_t border_{ 0 };
@@ -255,6 +258,7 @@ namespace lotm::map {
         std::vector<MapWaypointLink> waypoint_links_{};
         std::vector<MapMPPositionInfo> mp_positions_{};
         std::optional<std::vector<MapScriptList>> script_lists_{};
+        std::optional<std::vector<MapBuildListEntry>> build_lists_{};
         MapEnvironmentData environment_{};
         MapSkyboxSettings skybox_{};
         std::optional<MapGlobalLighting> global_lighting_{};

@@ -378,7 +378,8 @@ TEST_CASE("lotm::map binary Dict decode_dict and encode_dict cover all 5 types a
         REQUIRE(dec.has_value());
         CHECK(consumed == 7u);
         REQUIRE(dec->size() == 1u);
-        CHECK((*dec)[0].key_name == "<unknown_id_99>");
+        CHECK((*dec)[0].key_id == 99u);
+        CHECK((*dec)[0].key_name.empty());
         CHECK(std::get<bool>((*dec)[0].value) == false);
 
         // decode_dict failure paths

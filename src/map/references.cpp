@@ -12,6 +12,8 @@
 #include <map/exceptions.hpp>
 #include <map/limits.hpp>
 #include <map/refpack.hpp>
+#include <map/scripts.hpp>
+#include <map/terrain.hpp>
 
 #include <core/endian.hpp>
 #include <core/exceptions.hpp>
@@ -87,9 +89,14 @@ namespace lotm::map {
             return std::isalnum(u) != 0 || ch == '_';
         }
 
+        [[nodiscard]] bool is_str_ident_char(char ch) noexcept {
+            const auto u = static_cast<unsigned char>(ch);
+            return std::isalnum(u) != 0 || ch == '_' || ch == '-' || ch == '.';
+        }
+
         [[nodiscard]] bool is_sage_str_key(std::string_view value) noexcept {
             const std::size_t colon = value.find(':');
-            if (colon == std::string_view::npos || colon == 0u || colon + 1u >= value.size()) {
+            if (colon == std::string_view::npos || colon < 2u || colon + 1u >= value.size()) {
                 return false;
             }
             if (value.find(':', colon + 1u) != std::string_view::npos) {
@@ -105,11 +112,12 @@ namespace lotm::map {
                 }
             }
             for (std::size_t i = colon + 1u; i < value.size(); ++i) {
-                if (!is_ident_char(value[i])) {
+                if (!is_str_ident_char(value[i])) {
                     return false;
                 }
             }
-            return true;
+            const char last = value.back();
+            return last != '.' && last != '-';
         }
 
         void add_whitespace_tokens(std::string_view text, std::set<std::string>& dest) {
@@ -163,6 +171,26 @@ namespace lotm::map {
             payload_out = buf.subspan(pos, data_size);
             pos += data_size;
             return true;
+        }
+
+        void scan_world_info(
+            std::span<const std::uint8_t> payload,
+            const std::unordered_map<std::uint32_t, std::string>& toc_map,
+            ReferenceAccumulator& acc
+        ) {
+            const auto dict = decode_dict(payload, toc_map);
+            if (!dict.has_value()) {
+                return;
+            }
+            for (const auto& entry : *dict) {
+                const auto* str_val = std::get_if<std::string>(&entry.value);
+                if (str_val == nullptr || str_val->empty()) {
+                    continue;
+                }
+                if (is_sage_str_key(*str_val)) {
+                    acc.string_keys.insert(*str_val);
+                }
+            }
         }
 
         void scan_objects_list(
@@ -364,7 +392,7 @@ namespace lotm::map {
                 if (!read_u32_le(payload, pos, ptype)) {
                     return;
                 }
-                if (ptype == 16u) { // COORD3D (3 IEEE-754 floats)
+                if (ptype == SCRIPT_PARAM_COORD3D) { // COORD3D (3 IEEE-754 floats)
                     if (payload.size() - pos < 12u) {
                         return;
                     }
@@ -598,7 +626,7 @@ namespace lotm::map {
                 !read_u32_le(payload, pos, num_blended) ||
                 !read_u32_le(payload, pos, num_cliff) ||
                 !read_u32_le(payload, pos, class_count) ||
-                class_count > 4096u) {
+                class_count > MAX_BLEND_TEXTURE_CLASSES) {
                 return;
             }
 
@@ -730,6 +758,9 @@ namespace lotm::map {
                     blend_version = version;
                     has_blend = true;
                 }
+            }
+            else if (chunk_name == "WorldInfo") {
+                scan_world_info(payload, toc_map, acc);
             }
             else if (chunk_name == "ObjectsList") {
                 scan_objects_list(payload, toc_map, acc);

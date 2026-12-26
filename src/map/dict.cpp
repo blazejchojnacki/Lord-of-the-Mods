@@ -252,7 +252,7 @@ namespace lotm::map {
             const auto key_it = toc_map.find(key_id);
             std::string key_name = (key_it != toc_map.end())
                 ? key_it->second
-                : ("<unknown_id_" + std::to_string(key_id) + ">");
+                : std::string{};
 
             MapDictEntry entry;
             entry.key_id = key_id;

@@ -463,7 +463,7 @@ namespace lotm::python {
                 std::optional<std::string_view> file_content,
                 bool allow_ini_comments,
                 nb::handle dialect,
-                std::optional<Py_ssize_t> max_bytes) {
+                nb::object max_bytes) {
                     const std::string path_str = to_utf8(file_path);
                     const lotm::lua::LuaDialectId resolved = resolve_py_lua_dialect(dialect);
                     const auto limit = parse_py_max_bytes(max_bytes, lotm::lua::MAX_LUA_SCRIPT_SIZE);
@@ -499,7 +499,7 @@ namespace lotm::python {
             bool strict,
             bool allow_ini_comments,
             nb::handle dialect,
-            std::optional<Py_ssize_t> max_bytes) {
+            nb::object max_bytes) {
                 const std::string path_str = to_utf8(file_path);
                 const lotm::lua::LuaDialectId resolved = resolve_py_lua_dialect(dialect);
                 const auto limit = parse_py_max_bytes(max_bytes, lotm::lua::MAX_LUA_SCRIPT_SIZE);

@@ -102,6 +102,26 @@ namespace lotm::map {
             return idx;
         }
 
+        [[nodiscard]] std::size_t checked_grid_cells(
+            std::uint32_t width,
+            std::uint32_t height,
+            std::size_t bytes_per_pixel
+        ) {
+            const std::uint64_t w = static_cast<std::uint64_t>(width);
+            const std::uint64_t h = static_cast<std::uint64_t>(height);
+            if (w == 0ULL || h == 0ULL) {
+                return 0u;
+            }
+            const std::uint64_t max_cells =
+                static_cast<std::uint64_t>(MAX_MAP_UNCOMPRESSED_SIZE) / bytes_per_pixel;
+            if (w > max_cells / h) {
+                throw MapSecurityError(
+                    "Terrain output buffer dimensions exceed MAX_MAP_UNCOMPRESSED_SIZE."
+                );
+            }
+            return static_cast<std::size_t>(w * h);
+        }
+
         [[nodiscard]] std::vector<std::uint16_t> read_u16_plane(
             std::span<const std::uint8_t> buf,
             std::size_t& pos,
@@ -241,18 +261,36 @@ namespace lotm::map {
         return *std::ranges::max_element(elevations);
     }
 
-    std::vector<std::uint8_t> MapHeightData::to_grayscale_u8(bool normalize) const {
+    std::vector<std::uint8_t> MapHeightData::to_grayscale_u8(bool normalize, bool flip_y) const {
         std::vector<std::uint8_t> gray;
         gray.resize(elevations.size(), 0u);
         if (elevations.empty()) {
             return gray;
         }
 
+        const bool do_flip = flip_y &&
+            width > 0u &&
+            height > 1u &&
+            static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) == elevations.size();
+
+        auto write_sample = [&](std::size_t idx, std::uint8_t val) noexcept {
+            if (do_flip) {
+                const std::size_t y = idx / static_cast<std::size_t>(width);
+                const std::size_t x = idx % static_cast<std::size_t>(width);
+                const std::size_t dst_y = static_cast<std::size_t>(height) - 1u - y;
+                gray[dst_y * static_cast<std::size_t>(width) + x] = val;
+            }
+            else {
+                gray[idx] = val;
+            }
+            };
+
         if (!normalize) {
             for (std::size_t i = 0; i < elevations.size(); ++i) {
-                gray[i] = is_16bit
+                const std::uint8_t val = is_16bit
                     ? static_cast<std::uint8_t>(elevations[i] >> 8u)
                     : static_cast<std::uint8_t>(elevations[i] & 0xFFu);
+                write_sample(i, val);
             }
             return gray;
         }
@@ -267,13 +305,18 @@ namespace lotm::map {
         for (std::size_t i = 0; i < elevations.size(); ++i) {
             const std::uint32_t scaled =
                 ((static_cast<std::uint32_t>(elevations[i]) - min_val) * 255u) / span;
-            gray[i] = static_cast<std::uint8_t>(scaled);
+            write_sample(i, static_cast<std::uint8_t>(scaled));
         }
         return gray;
     }
 
-    std::vector<std::uint8_t> MapHeightData::to_rgba_u8(bool normalize) const {
-        const auto gray = to_grayscale_u8(normalize);
+    std::vector<std::uint8_t> MapHeightData::to_rgba_u8(bool normalize, bool flip_y) const {
+        if (elevations.size() > MAX_MAP_UNCOMPRESSED_SIZE / 4u) {
+            throw MapSecurityError(
+                "Heightmap RGBA output buffer exceeds MAX_MAP_UNCOMPRESSED_SIZE."
+            );
+        }
+        const auto gray = to_grayscale_u8(normalize, flip_y);
         std::vector<std::uint8_t> rgba;
         rgba.resize(gray.size() * 4u, 255u);
         for (std::size_t i = 0; i < gray.size(); ++i) {
@@ -333,7 +376,7 @@ namespace lotm::map {
         }
         const auto& plane = bitfields[plane_index];
         const std::size_t row_bytes = (static_cast<std::size_t>(width) + 7u) / 8u;
-        const std::size_t cells = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        const std::size_t cells = checked_grid_cells(width, height, 1u);
         std::vector<std::uint8_t> mask(cells, 0u);
 
         for (std::uint32_t y = 0; y < height; ++y) {
@@ -361,23 +404,22 @@ namespace lotm::map {
 
     std::vector<std::uint8_t> MapBlendTileData::passability_mask() const {
         if (bitfields.empty()) {
-            return std::vector<std::uint8_t>(
-                static_cast<std::size_t>(width) * static_cast<std::size_t>(height),
-                0u
-            );
+            const std::size_t cells = checked_grid_cells(width, height, 1u);
+            return std::vector<std::uint8_t>(cells, 0u);
         }
         const std::size_t plane_idx = (version >= 18u && bitfields.size() > 5u) ? 5u : 0u;
         return bitfield_mask(plane_idx);
     }
 
     std::vector<std::uint8_t> MapBlendTileData::to_minimap_rgba_u8(
-        const MapHeightData* heightmap
+        const MapHeightData* heightmap,
+        bool flip_y
     ) const {
         if (heightmap != nullptr && (heightmap->width != width || heightmap->height != height)) {
             throw std::invalid_argument("Heightmap dimensions must match BlendTileData dimensions.");
         }
 
-        const std::size_t cells = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        const std::size_t cells = checked_grid_cells(width, height, 4u);
         std::vector<std::uint8_t> rgba(cells * 4u, 255u);
 
         std::vector<std::array<std::uint8_t, 3>> class_colors;
@@ -427,7 +469,9 @@ namespace lotm::map {
                     shade *= std::clamp(slope_light, 0.55, 1.35);
                 }
 
-                const std::size_t px = idx * 4u;
+                const std::uint32_t dst_y = flip_y ? (height - 1u - y) : y;
+                const std::size_t px =
+                    (static_cast<std::size_t>(dst_y) * static_cast<std::size_t>(width) + x) * 4u;
                 rgba[px] = clamp_u8(static_cast<double>(rgb[0]) * shade);
                 rgba[px + 1u] = clamp_u8(static_cast<double>(rgb[1]) * shade);
                 rgba[px + 2u] = clamp_u8(static_cast<double>(rgb[2]) * shade);

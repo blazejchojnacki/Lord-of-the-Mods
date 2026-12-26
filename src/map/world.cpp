@@ -355,8 +355,10 @@ namespace lotm::map {
     }
 
     void set_world_info(MapFile& map_file, std::span<const MapDictEntry> entries) {
+        TocRollbackGuard toc_guard(map_file);
         auto bytes = map_file.encode_dict_entries(entries);
         upsert_leaf_chunk(map_file, "WorldInfo", 1u, std::move(bytes));
+        toc_guard.committed = true;
     }
 
     std::optional<MapObject> decode_object(
@@ -378,9 +380,11 @@ namespace lotm::map {
         }
 
         if (pos < buf.size()) {
-            if (auto props = decode_dict(buf, toc_map, pos)) {
-                obj.properties = std::move(*props);
+            auto props = decode_dict(buf, toc_map, pos);
+            if (!props.has_value()) {
+                return std::nullopt;
             }
+            obj.properties = std::move(*props);
         }
         return obj;
     }
@@ -404,14 +408,19 @@ namespace lotm::map {
         if (objs == nullptr) {
             return result;
         }
+        if (!objs->is_container && !objs->data.empty()) {
+            throw MapParseError("Corrupted ObjectsList container payload.");
+        }
         result.reserve(objs->children.size());
         for (const auto& child : objs->children) {
             if (child.name != "Object") {
                 continue;
             }
-            if (auto decoded = decode_object(child, map_file.toc_map())) {
-                result.push_back(std::move(*decoded));
+            auto decoded = decode_object(child, map_file.toc_map());
+            if (!decoded.has_value()) {
+                throw MapParseError("Malformed Object chunk payload in ObjectsList.");
             }
+            result.push_back(std::move(*decoded));
         }
         return result;
     }
@@ -859,6 +868,9 @@ namespace lotm::map {
         if (list == nullptr) {
             return positions;
         }
+        if (!list->is_container && !list->data.empty()) {
+            throw MapParseError("Corrupted MPPositionList container payload.");
+        }
         positions.reserve(list->children.size());
         for (const auto& child : list->children) {
             if (child.name != "MPPositionInfo") {
@@ -1161,6 +1173,11 @@ namespace lotm::map {
         return *this;
     }
 
+    MapBuilder& MapBuilder::set_build_lists(std::vector<MapBuildListEntry> build_lists) {
+        build_lists_ = std::move(build_lists);
+        return *this;
+    }
+
     MapBuilder& MapBuilder::set_environment(MapEnvironmentData env) {
         environment_ = std::move(env);
         return *this;
@@ -1176,7 +1193,7 @@ namespace lotm::map {
         return *this;
     }
 
-    MapFile MapBuilder::build() const {
+    MapFile MapBuilder::build_draft() const {
         MapFile draft;
         const bool is_bfme1 = (profile_ == MapProfile::Bfme1);
 
@@ -1257,6 +1274,12 @@ namespace lotm::map {
 
         const std::uint16_t psl_ver = is_bfme1 ? 5u : 1u;
         if (script_lists_.has_value()) {
+            if (script_lists_->size() != sides_list.sides.size()) {
+                throw MapValidationError(
+                    "MapBuilder script_lists count (" + std::to_string(script_lists_->size()) +
+                    ") does not match sides count (" + std::to_string(sides_list.sides.size()) + ")."
+                );
+            }
             set_player_scripts(draft, *script_lists_, psl_ver);
         }
         else {
@@ -1264,14 +1287,42 @@ namespace lotm::map {
             set_player_scripts(draft, empty_lists, psl_ver);
         }
 
-        std::vector<MapBuildListEntry> build_lists;
-        build_lists.reserve(sides_list.sides.size());
-        for (std::size_t i = 0; i < sides_list.sides.size(); ++i) {
-            MapBuildListEntry entry;
-            entry.faction_name = (i == 0u) ? "UNKNOWN" : "Civilian";
-            build_lists.push_back(std::move(entry));
+        if (build_lists_.has_value()) {
+            if (build_lists_->size() != sides_list.sides.size()) {
+                throw MapValidationError(
+                    "MapBuilder build_lists count (" + std::to_string(build_lists_->size()) +
+                    ") does not match sides count (" + std::to_string(sides_list.sides.size()) + ")."
+                );
+            }
+            lotm::map::set_build_lists(draft, *build_lists_);
         }
-        set_build_lists(draft, build_lists);
+        else {
+            std::vector<MapBuildListEntry> build_lists;
+            build_lists.reserve(sides_list.sides.size());
+            for (const auto& side : sides_list.sides) {
+                MapBuildListEntry entry;
+                std::string faction;
+                for (const auto& prop : side.properties) {
+                    if (prop.key_name == "playerFaction") {
+                        if (const auto* s = std::get_if<std::string>(&prop.value)) {
+                            faction = *s;
+                        }
+                        break;
+                    }
+                }
+                if (faction.starts_with("Faction") && faction.size() > 7u) {
+                    entry.faction_name = faction.substr(7u);
+                }
+                else if (!faction.empty()) {
+                    entry.faction_name = std::move(faction);
+                }
+                else {
+                    entry.faction_name = "UNKNOWN";
+                }
+                build_lists.push_back(std::move(entry));
+            }
+            lotm::map::set_build_lists(draft, build_lists);
+        }
 
         set_objects(draft, objects_);
 
@@ -1303,11 +1354,15 @@ namespace lotm::map {
             set_skybox_settings(draft, skybox_);
         }
 
-        return MapFile::from_bytes(draft.serialize_ckmp());
+        return draft;
+    }
+
+    MapFile MapBuilder::build() const {
+        return MapFile::from_bytes(build_draft().serialize_ckmp());
     }
 
     std::vector<std::uint8_t> MapBuilder::build_bytes(bool compressed) const {
-        return build().to_bytes(compressed);
+        return build_draft().to_bytes(compressed);
     }
 
 } // namespace lotm::map

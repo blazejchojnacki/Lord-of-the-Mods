@@ -85,6 +85,13 @@ namespace lotm::map {
                 const std::size_t avail = literal_end - literal_start;
                 const std::size_t blocks = (std::min<std::size_t>)(avail / 4u, 28u);
                 const std::size_t chunk_len = blocks * 4u;
+                if (out.size() > MAX_MAP_COMPRESSED_SIZE ||
+                    chunk_len + 1u > MAX_MAP_COMPRESSED_SIZE - out.size()) {
+                    throw MapSecurityError(
+                        "Compressed map output exceeds maximum limit (" +
+                        std::to_string(MAX_MAP_COMPRESSED_SIZE) + " bytes)."
+                    );
+                }
                 out.push_back(static_cast<std::uint8_t>(0xE0u | (blocks - 1u)));
                 const auto first = data.begin() + static_cast<std::ptrdiff_t>(literal_start);
                 out.insert(out.end(), first, first + static_cast<std::ptrdiff_t>(chunk_len));
@@ -401,6 +408,9 @@ namespace lotm::map {
             else {
                 insert_hash(pos);
                 ++pos;
+                if (pos - literal_start >= 112u) {
+                    flush_long_literals(data, literal_start, pos, out);
+                }
             }
 
             if (out.size() > MAX_MAP_COMPRESSED_SIZE) {
