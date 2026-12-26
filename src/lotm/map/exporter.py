@@ -11,15 +11,14 @@ from __future__ import annotations
 
 import os
 import struct
-import tempfile
 import zlib
+from collections.abc import Buffer, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TypeAlias
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
+from lotm._io import write_atomic_bytes
 
-PixelBuffer: TypeAlias = bytes | bytearray | memoryview
+PixelBuffer: TypeAlias = Buffer
 _PNG_SIGNATURE: bytes = b"\x89PNG\r\n\x1a\n"
 _MAX_PNG_DIMENSION: int = 0x7FFFFFFF
 _SUPPORTED_FORMATS: frozenset[str] = frozenset({"png", "tga"})
@@ -64,35 +63,17 @@ def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
-def _write_bytes_atomic(path: Path, payload: bytes) -> None:
-    """Write bytes atomically to disk via a same-directory temporary file."""
-    parts_to_check = path.parts[1:] if path.drive else path.parts
-    if (
-        "\x00" in str(path)
-        or (path.drive and not path.root)
-        or any(":" in part for part in parts_to_check)
-    ):
-        raise ValueError(f"Unsafe output path {str(path)!r}.")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".lotm_tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        try:
-            handle = os.fdopen(fd, "wb")
-        except BaseException:
-            os.close(fd)
-            raise
-        with handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+def _flip_rows(raw: bytes, height: int, stride: int) -> bytes:
+    """Reverse row order in a flat row-major image buffer."""
+    if height <= 1:
+        return raw
+    flipped = bytearray(len(raw))
+    dst = 0
+    for row in range(height - 1, -1, -1):
+        start = row * stride
+        flipped[dst : dst + stride] = raw[start : start + stride]
+        dst += stride
+    return bytes(flipped)
 
 
 def encode_png(
@@ -101,6 +82,7 @@ def encode_png(
     pixels: PixelBuffer,
     *,
     color_type: int = 2,
+    flip_y: bool = False,
 ) -> bytes:
     """Encode an 8-bit grayscale, RGB, or RGBA buffer into deterministic PNG bytes.
 
@@ -110,10 +92,13 @@ def encode_png(
         Image width in pixels (must be ``>= 1``).
     height : int
         Image height in pixels (must be ``>= 1``).
-    pixels : bytes | bytearray | memoryview
-        Row-major top-down pixel data matching ``width * height * channels``.
+    pixels : Buffer
+        Row-major pixel data matching ``width * height * channels``.
     color_type : int, optional
         PNG color type: ``0`` (grayscale), ``2`` (RGB, default), or ``6`` (RGBA).
+    flip_y : bool, optional
+        Flip rows vertically before encoding (e.g. ``True`` for raw south-to-north
+        SAGE grids; default ``False`` for already top-down buffers).
 
     Returns
     -------
@@ -154,6 +139,8 @@ def encode_png(
         )
 
     stride = width * channels
+    if flip_y:
+        raw = _flip_rows(raw, height, stride)
     scanlines = bytearray()
     for row in range(height):
         start = row * stride
@@ -177,6 +164,7 @@ def encode_tga(
     *,
     channels: int = 4,
     top_down: bool = True,
+    flip_y: bool = False,
 ) -> bytes:
     """Encode an 8-bit grayscale, RGB, or RGBA buffer into an uncompressed TGA image.
 
@@ -186,13 +174,16 @@ def encode_tga(
         Image width in pixels (``1..65535``).
     height : int
         Image height in pixels (``1..65535``).
-    pixels : bytes | bytearray | memoryview
+    pixels : Buffer
         Row-major pixel data matching ``width * height * channels`` (RGB/RGBA input is
         converted to BGR/BGRA per the TGA specification).
     channels : int, optional
         Channel count: ``1`` (grayscale), ``3`` (RGB), or ``4`` (RGBA, default).
     top_down : bool, optional
         Store scanlines top-to-bottom when ``True`` (default); bottom-to-top otherwise.
+    flip_y : bool, optional
+        Flip input rows vertically before encoding (e.g. ``True`` for raw south-to-north
+        SAGE grids; default ``False`` for already top-down buffers).
 
     Returns
     -------
@@ -227,6 +218,10 @@ def encode_tga(
             f"TGA pixel buffer length ({len(raw)}) does not match expected size ({expected})."
         )
 
+    stride = width * channels
+    if flip_y:
+        raw = _flip_rows(raw, height, stride)
+
     image_type = 3 if channels == 1 else 2
     pixel_depth = channels * 8
     descriptor = (0x20 if top_down else 0x00) | (0x08 if channels == 4 else 0x00)
@@ -246,7 +241,6 @@ def encode_tga(
         descriptor,
     )
 
-    stride = width * channels
     row_indices = range(height) if top_down else range(height - 1, -1, -1)
     body = bytearray(expected)
     dst = 0
@@ -284,12 +278,18 @@ def export_heightmap(
     normalize: bool = True,
     is_16bit: bool = True,
     top_down: bool = True,
+    flip_y: bool | None = None,
 ) -> Path:
     """Export map heightmap elevations to an 8-bit grayscale PNG or TGA file.
 
+    EA SAGE stores heightmap rows south-to-north (``y = 0`` is the southern edge).
+    By default, raw integer sequences are flipped vertically (``flip_y=True``) to emit
+    north-up images, whereas pre-rendered byte buffers (such as
+    ``MapHeightData.to_grayscale_u8()``) default to ``flip_y=False`` to avoid double-flipping.
+
     Parameters
     ----------
-    elevations : Sequence[int] | bytes | bytearray | memoryview
+    elevations : Sequence[int] | Buffer
         Flat row-major heightmap buffer of length ``width * height``. Byte buffers are
         written directly as 8-bit grayscale; integer sequences are scaled according to
         ``normalize`` and ``is_16bit``.
@@ -307,6 +307,9 @@ def export_heightmap(
         Treat integer sequence samples as 16-bit (``0..65535``) when ``True`` or 8-bit otherwise.
     top_down : bool, optional
         TGA row orientation flag (default ``True``; ignored for PNG).
+    flip_y : bool | None, optional
+        Explicit vertical flip override (default ``True`` for integer sequences,
+        ``False`` for byte buffers).
 
     Returns
     -------
@@ -334,12 +337,13 @@ def export_heightmap(
     fmt = _resolve_format(dest, image_format)
     expected = width * height
 
-    if isinstance(elevations, (bytes, bytearray, memoryview)):
+    if isinstance(elevations, Buffer):
         gray = _coerce_pixel_bytes(elevations)
         if len(gray) != expected:
             raise ValueError(
                 f"Heightmap buffer length ({len(gray)}) does not match expected size ({expected})."
             )
+        effective_flip = False if flip_y is None else flip_y
     else:
         if len(elevations) != expected:
             raise ValueError(
@@ -363,13 +367,16 @@ def export_heightmap(
             for idx, value in enumerate(elevations):
                 out[idx] = (value >> 8) if is_16bit else value
         gray = bytes(out)
+        effective_flip = True if flip_y is None else flip_y
 
     payload = (
-        encode_png(width, height, gray, color_type=0)
+        encode_png(width, height, gray, color_type=0, flip_y=effective_flip)
         if fmt == "png"
-        else encode_tga(width, height, gray, channels=1, top_down=top_down)
+        else encode_tga(
+            width, height, gray, channels=1, top_down=top_down, flip_y=effective_flip
+        )
     )
-    _write_bytes_atomic(dest, payload)
+    write_atomic_bytes(dest, payload, create_parents=True)
     return dest
 
 
@@ -382,12 +389,16 @@ def export_minimap(
     channels: int = 4,
     image_format: str | None = None,
     top_down: bool = True,
+    flip_y: bool = False,
 ) -> Path:
     """Export an RGB or RGBA minimap buffer to a PNG or TGA file.
 
+    Defaults to ``flip_y=False`` because ``MapBlendTileData.to_minimap_rgba_u8()`` already
+    emits north-up rows. Pass ``flip_y=True`` when exporting raw south-to-north SAGE buffers.
+
     Parameters
     ----------
-    pixels : bytes | bytearray | memoryview
+    pixels : Buffer
         Flat row-major RGB (``channels=3``) or RGBA (``channels=4``) pixel data.
     width : int
         Image width in pixels.
@@ -401,6 +412,8 @@ def export_minimap(
         Output format (``'png'`` or ``'tga'``); inferred from ``output_path`` suffix when omitted.
     top_down : bool, optional
         TGA row orientation flag (default ``True``; ignored for PNG).
+    flip_y : bool, optional
+        Flip rows vertically before encoding (default ``False``).
 
     Returns
     -------
@@ -430,11 +443,22 @@ def export_minimap(
 
     if fmt == "png":
         color_type = 2 if channels == 3 else 6
-        payload = encode_png(width, height, pixels, color_type=color_type)
+        payload = encode_png(
+            width, height, pixels, color_type=color_type, flip_y=flip_y
+        )
     else:
         payload = encode_tga(
-            width, height, pixels, channels=channels, top_down=top_down
+            width, height, pixels, channels=channels, top_down=top_down, flip_y=flip_y
         )
 
-    _write_bytes_atomic(dest, payload)
+    write_atomic_bytes(dest, payload, create_parents=True)
     return dest
+
+
+__all__ = [
+    "PixelBuffer",
+    "encode_png",
+    "encode_tga",
+    "export_heightmap",
+    "export_minimap",
+]

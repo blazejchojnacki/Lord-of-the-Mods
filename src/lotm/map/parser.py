@@ -10,12 +10,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Buffer
 from pathlib import Path
 from typing import TypeAlias
 
 from lotm._core import map as _core_map
-from lotm._io import write_atomic_bytes
+from lotm._io import _validate_output_path, write_atomic_bytes
 
 PathLikeStr: TypeAlias = str | os.PathLike[str]
 
@@ -48,17 +49,19 @@ def _read_source_bytes(
     if isinstance(source, (str, os.PathLike)):
         path = Path(source)
         try:
-            size = path.stat().st_size
-        except OSError as exc:
-            raise _core_map.MapIoError(f"Cannot stat map file '{path}': {exc}") from exc
-        if size > effective_limit:
-            raise _core_map.MapSecurityError(
-                f"Map file size ({size} bytes) exceeds maximum limit ({effective_limit} bytes)."
-            )
-        try:
-            return path.read_bytes()
+            with path.open("rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise _core_map.MapIoError(
+                        f"Map path is not a regular file: {path}"
+                    )
+                raw = handle.read(effective_limit + 1)
         except OSError as exc:
             raise _core_map.MapIoError(f"Cannot read map file '{path}': {exc}") from exc
+        if len(raw) > effective_limit:
+            raise _core_map.MapSecurityError(
+                f"Map file size exceeds maximum limit ({effective_limit} bytes)."
+            )
+        return raw
 
     with memoryview(source) as view:
         if not view.c_contiguous:
@@ -141,17 +144,6 @@ def open_map(
     if isinstance(source, (str, os.PathLike)):
         return _core_map.MapFile.from_file(source, max_bytes=limit)
     return _core_map.MapFile.from_bytes(source, max_bytes=limit)
-
-
-def _validate_output_path(dest: Path) -> None:
-    """Reject NUL bytes, drive-relative paths, and NTFS ADS ':' in any non-drive segment."""
-    if "\x00" in str(dest):
-        raise ValueError(f"Unsafe output path {str(dest)!r}.")
-    if dest.drive and not dest.root:
-        raise ValueError(f"Unsafe output path {str(dest)!r}.")
-    parts_to_check = dest.parts[1:] if dest.drive else dest.parts
-    if any(":" in part for part in parts_to_check):
-        raise ValueError(f"Unsafe output path {str(dest)!r}.")
 
 
 def save_map(
@@ -345,3 +337,14 @@ def compress_map(
     """
     ckmp = decompress_map(source, max_bytes=max_bytes)
     return _core_map.compress_refpack(ckmp)
+
+
+__all__ = [
+    "PathLikeStr",
+    "compress_map",
+    "decompress_map",
+    "extract_map_references",
+    "is_ear_compressed",
+    "open_map",
+    "save_map",
+]

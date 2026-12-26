@@ -102,6 +102,140 @@ def _count_scripts(script_lists: list[_core_map.MapScriptList]) -> int:
     return total
 
 
+def _is_waypoint_object(obj: _core_map.MapObject) -> bool:
+    """Return True if ``obj`` matches the waypoint predicate used by ``decode_waypoints()``."""
+    if obj.type_name == "*Waypoints/Waypoint":
+        return True
+    for entry in obj.properties:
+        if entry.key_name == "waypointName" and isinstance(entry.value, str):
+            return True
+        if (
+            entry.key_name == "waypointID"
+            and isinstance(entry.value, int)
+            and not isinstance(entry.value, bool)
+        ):
+            return True
+    return False
+
+
+def _inspect_open_map(
+    map_file: _core_map.MapFile, display_path: str
+) -> MapInspectionReport:
+    """Validate all recognised standard chunks on an already-opened ``MapFile``."""
+    errors: list[str] = []
+    chunk_versions = {chunk.name: chunk.version for chunk in map_file.chunks}
+
+    width: int | None = None
+    height: int | None = None
+    border_size: int | None = None
+    try:
+        hm = map_file.heightmap()
+        if hm is not None:
+            width = hm.width
+            height = hm.height
+            border_size = hm.border_size
+    except _core_map.MapError as exc:
+        errors.append(f"HeightMapData: {exc}")
+
+    texture_count = 0
+    try:
+        bt = map_file.blend_tile_data()
+        if bt is not None:
+            texture_count = len(bt.texture_classes)
+    except _core_map.MapError as exc:
+        errors.append(f"BlendTileData: {exc}")
+
+    try:
+        map_file.world_info()
+    except _core_map.MapError as exc:
+        errors.append(f"WorldInfo: {exc}")
+
+    object_count = 0
+    waypoint_count = 0
+    try:
+        objects = map_file.objects()
+        object_count = len(objects)
+        waypoint_count = sum(1 for obj in objects if _is_waypoint_object(obj))
+    except _core_map.MapError as exc:
+        errors.append(f"ObjectsList: {exc}")
+
+    try:
+        map_file.sides_list()
+    except _core_map.MapError as exc:
+        errors.append(f"SidesList: {exc}")
+
+    try:
+        map_file.teams()
+    except _core_map.MapError as exc:
+        errors.append(f"Teams: {exc}")
+
+    try:
+        map_file.build_lists()
+    except _core_map.MapError as exc:
+        errors.append(f"BuildLists: {exc}")
+
+    trigger_count = 0
+    try:
+        trigger_count = len(map_file.triggers())
+    except _core_map.MapError as exc:
+        errors.append(f"Triggers: {exc}")
+
+    try:
+        map_file.waypoint_links()
+    except _core_map.MapError as exc:
+        errors.append(f"WaypointsList: {exc}")
+
+    try:
+        map_file.mp_positions()
+    except _core_map.MapError as exc:
+        errors.append(f"MPPositionList: {exc}")
+
+    try:
+        map_file.skybox_settings()
+    except _core_map.MapError as exc:
+        errors.append(f"SkyboxSettings: {exc}")
+
+    try:
+        map_file.environment_data()
+    except _core_map.MapError as exc:
+        errors.append(f"EnvironmentData: {exc}")
+
+    try:
+        map_file.global_lighting()
+    except _core_map.MapError as exc:
+        errors.append(f"GlobalLighting: {exc}")
+
+    script_list_count = 0
+    script_count = 0
+    try:
+        script_lists = map_file.player_scripts()
+        script_list_count = len(script_lists)
+        script_count = _count_scripts(script_lists)
+    except _core_map.MapError as exc:
+        errors.append(f"PlayerScriptsList: {exc}")
+
+    return MapInspectionReport(
+        path=display_path,
+        valid=len(errors) == 0,
+        was_compressed=map_file.was_compressed,
+        compressed_size=map_file.compressed_size,
+        uncompressed_size=map_file.uncompressed_size,
+        toc_count=len(map_file.toc),
+        top_chunk_count=len(map_file.chunks),
+        chunk_versions=chunk_versions,
+        width=width,
+        height=height,
+        border_size=border_size,
+        object_count=object_count,
+        waypoint_count=waypoint_count,
+        trigger_count=trigger_count,
+        script_list_count=script_list_count,
+        script_count=script_count,
+        texture_count=texture_count,
+        errors=tuple(errors),
+    )
+
+
 def inspect_map(
     source: PathLikeStr | Buffer,
     *,
@@ -171,102 +305,7 @@ def inspect_map(
             errors=(str(exc),),
         )
 
-    errors: list[str] = []
-    chunk_versions = {chunk.name: chunk.version for chunk in map_file.chunks}
-
-    width: int | None = None
-    height: int | None = None
-    border_size: int | None = None
-    try:
-        hm = map_file.heightmap()
-        if hm is not None:
-            width = hm.width
-            height = hm.height
-            border_size = hm.border_size
-    except _core_map.MapError as exc:
-        errors.append(f"HeightMapData: {exc}")
-
-    texture_count = 0
-    try:
-        bt = map_file.blend_tile_data()
-        if bt is not None:
-            texture_count = len(bt.texture_classes)
-    except _core_map.MapError as exc:
-        errors.append(f"BlendTileData: {exc}")
-
-    try:
-        map_file.world_info()
-    except _core_map.MapError as exc:
-        errors.append(f"WorldInfo: {exc}")
-
-    object_count = 0
-    waypoint_count = 0
-    try:
-        object_count = len(map_file.objects())
-        waypoint_count = len(map_file.waypoints())
-    except _core_map.MapError as exc:
-        errors.append(f"ObjectsList: {exc}")
-
-    try:
-        map_file.sides_list()
-    except _core_map.MapError as exc:
-        errors.append(f"SidesList: {exc}")
-
-    try:
-        map_file.teams()
-    except _core_map.MapError as exc:
-        errors.append(f"Teams: {exc}")
-
-    try:
-        map_file.build_lists()
-    except _core_map.MapError as exc:
-        errors.append(f"BuildLists: {exc}")
-
-    trigger_count = 0
-    try:
-        trigger_count = len(map_file.triggers())
-    except _core_map.MapError as exc:
-        errors.append(f"Triggers: {exc}")
-
-    try:
-        map_file.waypoint_links()
-    except _core_map.MapError as exc:
-        errors.append(f"WaypointsList: {exc}")
-
-    try:
-        map_file.mp_positions()
-    except _core_map.MapError as exc:
-        errors.append(f"MPPositionList: {exc}")
-
-    script_list_count = 0
-    script_count = 0
-    try:
-        script_lists = map_file.player_scripts()
-        script_list_count = len(script_lists)
-        script_count = _count_scripts(script_lists)
-    except _core_map.MapError as exc:
-        errors.append(f"PlayerScriptsList: {exc}")
-
-    return MapInspectionReport(
-        path=display_path,
-        valid=len(errors) == 0,
-        was_compressed=map_file.was_compressed,
-        compressed_size=map_file.compressed_size,
-        uncompressed_size=map_file.uncompressed_size,
-        toc_count=len(map_file.toc),
-        top_chunk_count=len(map_file.chunks),
-        chunk_versions=chunk_versions,
-        width=width,
-        height=height,
-        border_size=border_size,
-        object_count=object_count,
-        waypoint_count=waypoint_count,
-        trigger_count=trigger_count,
-        script_list_count=script_list_count,
-        script_count=script_count,
-        texture_count=texture_count,
-        errors=tuple(errors),
-    )
+    return _inspect_open_map(map_file, display_path)
 
 
 def scan_maps(

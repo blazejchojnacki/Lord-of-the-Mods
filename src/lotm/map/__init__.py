@@ -53,6 +53,7 @@ from lotm._core.map import MapSkyboxSettings as MapSkyboxSettings
 from lotm._core.map import MapTeam as MapTeam
 from lotm._core.map import MapTextureClass as MapTextureClass
 from lotm._core.map import MapTriggerPolygon as MapTriggerPolygon
+from lotm._core.map import MapValidationError as MapValidationError
 from lotm._core.map import MapWaypoint as MapWaypoint
 from lotm._core.map import MapWaypointLink as MapWaypointLink
 from lotm._core.map import TocEntry as TocEntry
@@ -64,8 +65,7 @@ from lotm._core.map import decompress_refpack as decompress_refpack
 from lotm._core.map import disassemble_script as disassemble_script
 from lotm._core.map import disassemble_scripts as disassemble_scripts
 
-from . import builder, cli, diagnostics, exporter, parser
-from .builder import create_map_builder
+from .builder import MapProfileInput, create_map_builder
 from .diagnostics import MapInspectionReport, inspect_map, scan_maps
 from .exporter import encode_png, encode_tga, export_heightmap, export_minimap
 from .parser import (
@@ -112,6 +112,7 @@ __all__ = [
     "MapParseError",
     "MapPoint3D",
     "MapProfile",
+    "MapProfileInput",
     "MapReferenceSet",
     "MapScript",
     "MapScriptGroup",
@@ -124,11 +125,10 @@ __all__ = [
     "MapTeam",
     "MapTextureClass",
     "MapTriggerPolygon",
+    "MapValidationError",
     "MapWaypoint",
     "MapWaypointLink",
     "TocEntry",
-    "builder",
-    "cli",
     "compress_map",
     "compress_refpack",
     "create_map_builder",
@@ -137,19 +137,16 @@ __all__ = [
     "decode_heightmap",
     "decompress_map",
     "decompress_refpack",
-    "diagnostics",
     "disassemble_script",
     "disassemble_scripts",
     "encode_png",
     "encode_tga",
     "export_heightmap",
     "export_minimap",
-    "exporter",
     "extract_map_references",
     "inspect_map",
     "is_ear_compressed",
     "open_map",
-    "parser",
     "save_map",
     "scan_maps",
 ]

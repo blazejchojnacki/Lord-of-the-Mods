@@ -10,13 +10,19 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from lotm._core import map as _core_map
-from lotm.map.diagnostics import inspect_map, scan_maps
-from lotm.map.parser import extract_map_references, open_map, save_map
+from lotm.map.diagnostics import _inspect_open_map, scan_maps
+from lotm.map.parser import (
+    _validate_max_bytes,
+    extract_map_references,
+    open_map,
+    save_map,
+)
 
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
@@ -159,11 +165,14 @@ def _handle_inspect(args: argparse.Namespace) -> int:
                     print(f"  {err}", file=sys.stderr)
         return EXIT_SUCCESS if failed == 0 else EXIT_ERROR
 
-    report = inspect_map(target, max_bytes=args.max_bytes)
-    if not report.valid and report.top_chunk_count == 0:
-        for err in report.errors:
-            print(f"Error: {err}", file=sys.stderr)
+    limit = _validate_max_bytes(args.max_bytes)
+    try:
+        map_file = open_map(target, max_bytes=limit)
+    except (_core_map.MapError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return EXIT_ERROR
+
+    report = _inspect_open_map(map_file, os.fspath(target))
 
     fmt_label = (
         "EAR\\0 RefPack -> CkMp" if report.was_compressed else "CkMp (uncompressed)"
@@ -185,7 +194,6 @@ def _handle_inspect(args: argparse.Namespace) -> int:
     )
 
     if args.chunks or args.world_info or args.objects or args.scripts:
-        map_file = open_map(target, max_bytes=args.max_bytes)
         if args.chunks:
             print("Top-Level Chunks:")
             for chunk in map_file.chunks:
@@ -211,7 +219,7 @@ def _handle_inspect(args: argparse.Namespace) -> int:
 
     if args.references:
         refs = extract_map_references(
-            target, include_terrain=True, max_bytes=args.max_bytes
+            map_file.raw_ckmp_bytes, include_terrain=True, max_bytes=limit
         )
         print("References:")
         print(f"  Objects ({len(refs.objects)}): {', '.join(refs.objects)}")

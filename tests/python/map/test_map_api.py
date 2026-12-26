@@ -230,15 +230,15 @@ def test_refpack_compress_decompress_and_validation(
     with pytest.raises(ValueError, match="C-contiguous"):
         decompress_map(strided)
 
-    real_read_bytes = Path.read_bytes
+    real_open = Path.open
 
-    def _boom_read(self: Path) -> bytes:
+    def _boom_open(self: Path, *args: object, **kwargs: object) -> object:
         raise OSError("unreadable map")
 
-    monkeypatch.setattr(Path, "read_bytes", _boom_read)
+    monkeypatch.setattr(Path, "open", _boom_open)
     with pytest.raises(MapIoError, match="Cannot read map file"):
         decompress_map(map_path)
-    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+    monkeypatch.setattr(Path, "open", real_open)
 
 
 def test_dict_chunk_world_script_roundtrip_and_builder() -> None:
@@ -499,12 +499,12 @@ def test_terrain_bindings_and_exporter_integration(tmp_path: Path) -> None:
     assert len(mini_tga.read_bytes()) == 18 + 320
 
 
-def test_diagnostics_inspect_and_scan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_diagnostics_inspect_and_scan(tmp_path: Path) -> None:
     """Verify inspect_map(), scan_maps(), and per-chunk error reporting branches."""
     valid_bytes = (
-        MapBuilder(8, 8, 1).set_scripts(_make_sample_scripts()).build_bytes(True)
+        MapBuilder(8, 8, 1)
+        .set_scripts([*_make_sample_scripts(), MapScriptList(), MapScriptList()])
+        .build_bytes(True)
     )
     sub_dir = tmp_path / "nested"
     sub_dir.mkdir()
@@ -544,12 +544,26 @@ def test_diagnostics_inspect_and_scan(
         "BuildLists",
         "TriggerAreas",
         "WaypointsList",
+        "EnvironmentData",
+        "GlobalLighting",
     }
     for chunk in mf.chunks:
         if chunk.name in bad_names:
             corrupted_chunks.append(
                 MapChunk(
                     name=chunk.name, version=chunk.version, data=b"\x01", id=chunk.id
+                )
+            )
+        elif chunk.name == "ObjectsList":
+            obj_id = mf.ensure_toc_entry("Object")
+            bad_obj = MapChunk(name="Object", version=3, data=b"\x01\x02", id=obj_id)
+            corrupted_chunks.append(
+                MapChunk(
+                    name="ObjectsList",
+                    version=3,
+                    children=[bad_obj],
+                    is_container=True,
+                    id=chunk.id,
                 )
             )
         elif chunk.name == "MPPositionList":
@@ -590,14 +604,12 @@ def test_diagnostics_inspect_and_scan(
             )
         else:
             corrupted_chunks.append(chunk)
+    sky_id = mf.ensure_toc_entry("SkyboxSettings")
+    corrupted_chunks.append(
+        MapChunk(name="SkyboxSettings", version=1, data=b"\x01", id=sky_id)
+    )
     mf.chunks = corrupted_chunks
 
-    def _boom_objects(self: MapFile) -> list[MapObject]:
-        raise MapParseError("Simulated objects failure")
-
-    # MapFile is a C++ bound type; patch inspect_map's open_map return only if needed via subclass?
-    # Use direct monkeypatch on core_map.MapFile.objects is not writable on nanobind types;
-    # wrap via a lightweight fake only for the ObjectsList error branch below.
     rep_chunks = inspect_map(mf.to_bytes())
     assert not rep_chunks.valid
     joined = "\n".join(rep_chunks.errors)
@@ -605,63 +617,19 @@ def test_diagnostics_inspect_and_scan(
         "HeightMapData:",
         "BlendTileData:",
         "WorldInfo:",
+        "ObjectsList:",
         "SidesList:",
         "Teams:",
         "BuildLists:",
         "Triggers:",
         "WaypointsList:",
         "MPPositionList:",
+        "SkyboxSettings:",
+        "EnvironmentData:",
+        "GlobalLighting:",
         "PlayerScriptsList:",
     ):
         assert expected in joined
-
-    class _BoomMap:
-        """Minimal stub simulating MapError from MapFile.objects()."""
-
-        def __init__(self) -> None:
-            self.was_compressed = False
-            self.compressed_size = 0
-            self.uncompressed_size = 0
-            self.toc: list[TocEntry] = []
-            self.chunks: list[MapChunk] = []
-
-        def heightmap(self) -> None:
-            return None
-
-        def blend_tile_data(self) -> None:
-            return None
-
-        def world_info(self) -> list[MapDictEntry]:
-            return []
-
-        def objects(self) -> list[MapObject]:
-            return _boom_objects(mf)
-
-        def sides_list(self) -> None:
-            return None
-
-        def teams(self) -> list[MapTeam]:
-            return []
-
-        def build_lists(self) -> list[MapBuildListEntry]:
-            return []
-
-        def triggers(self) -> list[MapTriggerPolygon]:
-            return []
-
-        def waypoint_links(self) -> list[MapWaypointLink]:
-            return []
-
-        def mp_positions(self) -> list[MapMPPositionInfo]:
-            return []
-
-        def player_scripts(self) -> list[MapScriptList]:
-            return []
-
-    monkeypatch.setattr(lotm_map.diagnostics, "open_map", lambda *a, **kw: _BoomMap())
-    rep_obj_err = inspect_map(valid_bytes)
-    assert not rep_obj_err.valid
-    assert any("ObjectsList:" in err for err in rep_obj_err.errors)
 
     # Confirm core_map module reference stays consistent
     assert core_map.MapFile is MapFile

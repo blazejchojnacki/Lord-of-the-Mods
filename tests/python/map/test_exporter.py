@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from lotm._io import write_atomic_bytes
 from lotm.map.exporter import (
-    _write_bytes_atomic,
     encode_png,
     encode_tga,
     export_heightmap,
@@ -160,6 +160,7 @@ def test_export_heightmap_variants_and_errors(tmp_path: Path) -> None:
         normalize=True,
         is_16bit=True,
         top_down=False,
+        flip_y=False,
     )
     assert tga_out.read_bytes()[18:] == bytes([255, 63, 0, 127])
 
@@ -181,7 +182,8 @@ def test_export_heightmap_variants_and_errors(tmp_path: Path) -> None:
         normalize=False,
         is_16bit=True,
     )
-    assert raw_16.read_bytes()[18:] == bytes([1, 2, 16, 255])
+    # Sequence[int] defaults to north-up (flip_y=True): row 1 ([16, 255]) precedes row 0 ([1, 2])
+    assert raw_16.read_bytes()[18:] == bytes([16, 255, 1, 2])
 
     raw_8 = export_heightmap(
         [1, 2, 3, 4],
@@ -191,7 +193,7 @@ def test_export_heightmap_variants_and_errors(tmp_path: Path) -> None:
         normalize=False,
         is_16bit=False,
     )
-    assert raw_8.read_bytes()[18:] == bytes([1, 2, 3, 4])
+    assert raw_8.read_bytes()[18:] == bytes([3, 4, 1, 2])
 
     with pytest.raises(ValueError, match="positive integers"):
         export_heightmap([0], 0, 1, tmp_path / "bad.png")
@@ -235,7 +237,7 @@ def test_export_minimap_and_atomic_cleanup(
 
     monkeypatch.setattr(os, "replace", _boom_replace)
     with pytest.raises(OSError, match="replace failure"):
-        _write_bytes_atomic(target, b"abc")
+        write_atomic_bytes(target, b"abc", create_parents=True)
     assert not target.exists()
     assert list(tmp_path.glob("*.lotm_tmp")) == []
 
@@ -253,7 +255,7 @@ def test_export_minimap_and_atomic_cleanup(
     monkeypatch.setattr(os, "close", _track_close)
     monkeypatch.setattr(os, "fdopen", _boom_fdopen)
     with pytest.raises(OSError, match="fdopen failure"):
-        _write_bytes_atomic(target, b"xyz")
+        write_atomic_bytes(target, b"xyz", create_parents=True)
     assert len(closed_fds) == 1
     assert list(tmp_path.glob("*.lotm_tmp")) == []
     monkeypatch.setattr(os, "fdopen", real_fdopen)
@@ -267,7 +269,7 @@ def test_export_minimap_and_atomic_cleanup(
 
     monkeypatch.setattr(Path, "unlink", _boom_unlink)
     with pytest.raises(OSError, match="replace failure"):
-        _write_bytes_atomic(target, b"err")
+        write_atomic_bytes(target, b"err", create_parents=True)
     monkeypatch.setattr(Path, "unlink", real_unlink)
     for leftover in tmp_path.glob("*.lotm_tmp"):
         leftover.unlink(missing_ok=True)

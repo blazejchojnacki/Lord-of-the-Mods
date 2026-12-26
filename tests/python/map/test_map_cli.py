@@ -56,7 +56,7 @@ def _make_cli_fixture_map(path: Path) -> Path:
         .set_name("CliTestMap")
         .add_player_start(1, 10.0, 10.0)
         .add_object(MapObject(type_name="GondorBarracks", x=20.0, y=20.0))
-        .set_scripts([sl])
+        .set_scripts([sl, MapScriptList(), MapScriptList()])
         .build_bytes(compressed=True)
     )
     path.write_bytes(raw)
