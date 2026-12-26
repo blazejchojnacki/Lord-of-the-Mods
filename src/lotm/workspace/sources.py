@@ -55,6 +55,7 @@ from lotm.map import (
 from lotm.map import (
     extract_map_references as _extract_map_references,
 )
+from lotm.map.parser import _validate_max_bytes as _validate_map_max_bytes
 from lotm.strings import (
     SUPPORTED_EXTENSIONS as STR_EXTENSIONS,
 )
@@ -910,23 +911,24 @@ class WorkspaceSource:
             special powers, terrain textures, and localization keys.
         """
         self._ensure_open()
+        limit = _validate_map_max_bytes(max_bytes)
         if entry.key in self._overrides:
             return _extract_map_references(
                 self._overrides[entry.key],
                 include_terrain=include_terrain,
-                max_bytes=max_bytes,
+                max_bytes=limit,
             )
         if entry.disk_path is not None:
             return _extract_map_references(
                 entry.disk_path,
                 include_terrain=include_terrain,
-                max_bytes=max_bytes,
+                max_bytes=limit,
             )
         assert self._archive_handle is not None
-        limit = MAX_MAP_UNCOMPRESSED_SIZE if max_bytes is None else max_bytes
-        raw = self._archive_handle.read_entry(entry.path, max_bytes=limit + 1)
+        read_limit = (MAX_MAP_UNCOMPRESSED_SIZE if limit is None else limit) + 1
+        raw = self._archive_handle.read_entry(entry.path, max_bytes=read_limit)
         return _extract_map_references(
-            raw, include_terrain=include_terrain, max_bytes=max_bytes
+            raw, include_terrain=include_terrain, max_bytes=limit
         )
 
     def parse_ini(

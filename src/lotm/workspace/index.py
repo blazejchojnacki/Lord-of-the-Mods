@@ -246,7 +246,7 @@ class StrReference:
         Localization key identifier after ``:``.
     source_entry : WorkspaceEntry
         File containing the reference.
-    context : Literal["statement", "block_header", "define_value", "script", "ui", "binary"]
+    context : Literal["statement", "block_header", "define_value", "script", "ui", "map", "binary"]
         Source context where the reference occurred.
     text : str
         Statement, block header, ``#define`` line, script line, UI string, or binary string.
@@ -530,11 +530,13 @@ def _map_str_refs_from_set(
 class WorkspaceIndex:
     """
     Reusable multi-file and ``BigOverlay`` index covering INI constructs, ``#include``/``#define``
-    directives, ``.str`` localization entries, and standalone or embedded Lua scripts.
+    directives, ``.str`` localization entries, standalone or embedded Lua scripts, UI files,
+    and ``.map`` asset/localization references.
 
-    Parses each ``.ini``, ``.inc``, ``.str``, and ``.lua`` file once via ``WorkspaceSource``
-    (zero-copy memory mapping on disk and Buffer Protocol ingestion on ``.big`` payloads) and
-    retains the resulting ASTs handle-free for repeated queries and cross-reference tracing.
+    Parses each ``.ini``, ``.inc``, ``.str``, ``.lua``, ``.apt``/``.const``, and ``.map`` file
+    once via ``WorkspaceSource`` (zero-copy memory mapping on disk and Buffer Protocol ingestion
+    on ``.big`` payloads) and retains the resulting ASTs/reference sets handle-free for repeated
+    queries and cross-reference tracing.
 
     Examples
     --------
@@ -658,7 +660,7 @@ class WorkspaceIndex:
             Optional ``#include`` virtual root override (ignored when `source` is already
             a ``WorkspaceSource``).
         strict : bool, default=False
-            If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` / ``GameUiError``
+            If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` / ``GameUiError`` / ``MapError``
             on the first malformed file. If False, records diagnostics in ``parse_errors`` and
             continues indexing.
         filter_pattern : str, default="*"
@@ -951,9 +953,9 @@ class WorkspaceIndex:
         return self._map_entries
 
     @property
-    def map_references(self) -> dict[str, MapReferenceSet]:
-        """Return a shallow copy mapping normalized ``.map`` entry keys to extracted references."""
-        return dict(self._map_references)
+    def map_references(self) -> Mapping[str, MapReferenceSet]:
+        """Return a read-only mapping of normalized ``.map`` entry keys to extracted references."""
+        return MappingProxyType(self._map_references)
 
     @property
     def map_str_references(self) -> tuple[StrReference, ...]:
@@ -1017,7 +1019,7 @@ class WorkspaceIndex:
 
     @property
     def parse_errors(self) -> tuple[FileIndexError, ...]:
-        """Return all non-fatal parse errors recorded across ``.ini``, ``.inc``, ``.str``, ``.lua``, ``.apt``, and ``.const`` files."""
+        """Return all non-fatal parse errors recorded across ``.ini``, ``.inc``, ``.str``, ``.lua``, ``.apt``, ``.const``, and ``.map`` files."""
         return self._parse_errors
 
     @property
@@ -1517,7 +1519,7 @@ def index_workspace(
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root directory or virtual archive prefix.
     strict : bool, default=False
-        If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` / ``GameUiError`` on the first malformed file.
+        If True, raises ``IniParseError`` / ``StrError`` / ``LuaError`` / ``GameUiError`` / ``MapError`` on the first malformed file.
     filter_pattern : str, default="*"
         Optional glob pattern restricting which entries are indexed.
     lua_dialect : LuaDialect | str, default="4.0"

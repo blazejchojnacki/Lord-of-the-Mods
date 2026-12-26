@@ -1,6 +1,6 @@
 """
 @file src/lotm/pipeline/openers.py
-@brief Direct zero-copy AST openers bridging lotm.big archives with lotm.ini, lotm.strings, and lotm.lua.
+@brief Direct zero-copy AST openers bridging lotm.big archives with lotm.ini, lotm.strings, lotm.lua, and lotm.map.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -36,8 +36,13 @@ def _read_entry_from_big(
     domain_max: int,
 ) -> tuple[str, bytes]:
     """Resolve and read bounded bytes for `entry_name` from a BIG archive, overlay, or path."""
-    if max_bytes is not None and (max_bytes < 0 or max_bytes > domain_max):
-        raise ValueError(f"max_bytes must be between 0 and {domain_max}.")
+    if max_bytes is not None:
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
+            raise TypeError(
+                f"max_bytes must be an integer or None, not {type(max_bytes).__name__}."
+            )
+        if max_bytes < 0 or max_bytes > domain_max:
+            raise ValueError(f"max_bytes must be between 0 and {domain_max}.")
     read_limit = (domain_max if max_bytes is None else max_bytes) + 1
     if isinstance(archive, (_big.BigArchive, _big.BigOverlay)):
         resolved = archive.resolve(entry_name)

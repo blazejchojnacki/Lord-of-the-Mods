@@ -482,4 +482,8 @@ class MapStage:
         target_compressed = (
             map_file.was_compressed if self.compressed is None else self.compressed
         )
+        if target_compressed == map_file.was_compressed and (
+            self.mutator is None or map_file.serialize_ckmp() == map_file.raw_ckmp_bytes
+        ):
+            return bytes(payload)
         return map_file.to_bytes(compressed=target_compressed)

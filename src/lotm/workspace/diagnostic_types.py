@@ -510,7 +510,7 @@ class WorkspaceDiagnosticReport:
     orphan_constructs : tuple[ConstructDefinition, ...]
         Top-level constructs in checked classes with zero cross-file references.
     orphan_str_definitions : tuple[StrDefinition, ...]
-        ``.str`` localization definitions never referenced in indexed INI/INC files.
+        ``.str`` localization definitions never referenced in indexed INI/INC, Lua, UI, or ``.map`` files.
     missing_construct_references : tuple[MissingConstructReference, ...]
         Dangling ``ChildObject``/``ObjectReskin`` parents and typed property targets.
     missing_str_references : tuple[StrReference, ...]

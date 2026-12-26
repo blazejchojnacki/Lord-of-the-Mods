@@ -147,6 +147,7 @@ def _collect_referenced_construct_tokens(
     index: WorkspaceIndex,
     *,
     include_scripts: bool,
+    include_maps: bool = True,
 ) -> set[str]:
     """Collect all lowercase construct-referencing tokens across indexed INI/INC ASTs."""
     referenced: set[str] = set()
@@ -199,18 +200,19 @@ def _collect_referenced_construct_tokens(
                 if arg_val:
                     referenced.add(arg_val.lower())
 
-    for map_ref_set in index.map_references.values():
-        for values in (
-            map_ref_set.objects,
-            map_ref_set.audio_events,
-            map_ref_set.upgrades,
-            map_ref_set.sciences,
-            map_ref_set.special_powers,
-            map_ref_set.terrain_textures,
-        ):
-            for val in values:
-                if val:
-                    referenced.add(val.lower())
+    if include_maps:
+        for map_ref_set in index.map_references.values():
+            for values in (
+                map_ref_set.objects,
+                map_ref_set.audio_events,
+                map_ref_set.upgrades,
+                map_ref_set.sciences,
+                map_ref_set.special_powers,
+                map_ref_set.terrain_textures,
+            ):
+                for val in values:
+                    if val:
+                        referenced.add(val.lower())
 
     return referenced
 
@@ -853,6 +855,7 @@ def analyze_workspace(
     reference_properties: Mapping[str, str] | None = None,
     include_scripts: bool = True,
     include_ui: bool = True,
+    include_maps: bool = True,
     exclude_engine_str_keys: bool = True,
     scan_binaries: bool = False,
     binary_paths: Sequence[str | os.PathLike[str]] = (),
@@ -889,6 +892,9 @@ def analyze_workspace(
     include_ui : bool, default=True
         Whether to include ``.apt`` / ``.const`` UI references (``context="ui"``) when checking
         ``.str`` localization usage and orphans.
+    include_maps : bool, default=True
+        Whether to include ``.map`` asset and localization references (``context="map"``) when
+        checking construct/``.str`` orphans and missing ``.str`` references.
     exclude_engine_str_keys : bool, default=True
         Whether to exempt engine-reserved ``.str`` categories and prefixes
         (``ENGINE_RESERVED_STR_CATEGORIES``, ``ENGINE_RESERVED_STR_PREFIXES``) from
@@ -983,7 +989,7 @@ def analyze_workspace(
         } - {_normalize_block_class(c).lower() for c in exclude_construct_classes}
 
         referenced_tokens = _collect_referenced_construct_tokens(
-            index, include_scripts=include_scripts
+            index, include_scripts=include_scripts, include_maps=include_maps
         )
         orphan_constructs = tuple(
             defn
@@ -1008,6 +1014,7 @@ def analyze_workspace(
         index,
         include_scripts=include_scripts,
         include_ui=include_ui,
+        include_maps=include_maps,
         scan_binaries=scan_binaries,
         binary_paths=binary_paths,
     )

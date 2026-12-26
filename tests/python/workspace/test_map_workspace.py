@@ -61,7 +61,7 @@ def _build_map_with_refs(
         MapBuilder(8, 8, 1)
         .set_terrain_textures([terrain_name])
         .add_object(MapObject(type_name=object_name, x=10.0, y=20.0))
-        .set_scripts([script_list])
+        .set_scripts([script_list, MapScriptList(), MapScriptList()])
         .build_bytes(compressed=compressed)
     )
 

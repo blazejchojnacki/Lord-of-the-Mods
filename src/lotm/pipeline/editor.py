@@ -34,7 +34,8 @@ from lotm.lua import (
     LuaScriptWarning,
     parse_lua,
 )
-from lotm.map import MapFile, MapParseError, open_map
+from lotm.map import MAX_MAP_UNCOMPRESSED_SIZE, MapFile, MapParseError, open_map
+from lotm.map.parser import _validate_max_bytes as _validate_map_max_bytes
 from lotm.strings import StrDocument, StrFormatOptions, parse_str
 
 from .stages import (
@@ -206,12 +207,14 @@ def _render_ast_bytes(
 class ArchiveEditor:
     """
     Zero-copy archive session bridging `lotm.big` payloads with `lotm.ini`, `lotm.strings`,
-    and `lotm.lua` documents.
+    `lotm.lua`, and `lotm.map` documents.
 
     Supports opening from a `.big` file path (managed automatically via context
     manager or `close()`) or borrowing an existing open `BigArchive` or `BigOverlay`.
-    Opening an entry via `open_ini()`, `open_str()`, or `open_lua()` caches the document
-    without marking it modified until it is mutated, explicitly formatted, or re-encoded.
+    Opening an entry via `open_ini()`, `open_str()`, `open_lua()`, or `open_map()` caches
+    the document without marking it modified until it is mutated, explicitly formatted,
+    re-encoded, or has its compression overridden. Raises domain `*Error` subclasses
+    (including `MapError`) on malformed payloads or security limit violations.
 
     Parameters
     ----------
@@ -286,12 +289,17 @@ class ArchiveEditor:
         if self._source_handle.closed:
             raise _big.BigArchiveError("Underlying archive or overlay has been closed.")
 
-    def _read_source_bytes(self, entry_name: str) -> tuple[str, bytes]:
+    def _read_source_bytes(
+        self, entry_name: str, *, max_bytes: int | None = None
+    ) -> tuple[str, bytes]:
         """Resolve and read zero-copy `bytes` from the underlying archive or overlay."""
         self._ensure_open()
         resolved = self._source_handle.resolve(entry_name)
         canonical_name = _to_big_path(resolved.name)
-        payload = self._source_handle.read_entry(resolved.name)
+        if max_bytes is not None:
+            payload = self._source_handle.read_entry(resolved.name, max_bytes=max_bytes)
+        else:
+            payload = self._source_handle.read_entry(resolved.name)
         return canonical_name, payload
 
     def _is_ast_dirty(
@@ -800,6 +808,7 @@ class ArchiveEditor:
         does not mark it modified until mutated or compression is overridden.
         """
         self._ensure_open()
+        limit = _validate_map_max_bytes(max_bytes)
         key = _normalize_entry_path(entry_name)
         if not key.endswith(".map"):
             raise MapParseError(f"Expected a '.map' archive entry, got '{entry_name}'.")
@@ -808,7 +817,7 @@ class ArchiveEditor:
 
         if key in self._raw_overrides:
             canon_name, raw_buf = self._raw_overrides[key]
-            doc = open_map(raw_buf, max_bytes=max_bytes)
+            doc = open_map(raw_buf, max_bytes=limit)
             self._raw_overrides.pop(key, None)
             state = _OpenedMapEntry(
                 canon_name=canon_name,
@@ -818,8 +827,11 @@ class ArchiveEditor:
                 from_raw_override=True,
             )
         else:
-            canon_name, raw_buf = self._read_source_bytes(entry_name)
-            doc = open_map(raw_buf, max_bytes=max_bytes)
+            read_limit = (MAX_MAP_UNCOMPRESSED_SIZE if limit is None else limit) + 1
+            canon_name, raw_buf = self._read_source_bytes(
+                entry_name, max_bytes=read_limit
+            )
+            doc = open_map(raw_buf, max_bytes=limit)
             state = _OpenedMapEntry(
                 canon_name=canon_name,
                 doc=doc,
@@ -845,9 +857,8 @@ class ArchiveEditor:
         mutator(doc)
         if compressed is not None:
             state = self._map_asts[_normalize_entry_path(entry_name)]
-            if compressed != state.compressed:
-                state.compressed = compressed
-                state.compression_overridden = True
+            state.compressed = compressed
+            state.compression_overridden = compressed != state.doc.was_compressed
         return doc
 
     def format_entries(
