@@ -11,6 +11,8 @@
 
 #test coverage cache
 .coverage
+coverage.xml
+cpp-coverage.xml
 /CoverageReport-*
 coverage_cpp
 LastCoverageResults.log

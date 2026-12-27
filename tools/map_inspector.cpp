@@ -1,6 +1,6 @@
 /**
  * @file tools/map_inspector.cpp
- * @brief Phase 0 empirical corpus inspector for EA SAGE .map files (loose files, directories, or .big archives).
+ * @brief Standalone C++20 corpus inspector for EA SAGE .map files (loose files, directories, or .big archives).
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.

@@ -27,6 +27,7 @@ keywords = [
     "big4",
     "ini",
     "lua",
+    "map",
     "str",
     "modding"
 ]
@@ -73,7 +74,7 @@ cmake.build-type = "Release"
 cmake.define = { BUILD_TESTING = "OFF" }
 wheel.packages = ["src/lotm"]
 wheel.py-api = "cp312"
-sdist.exclude = [".github", "_prototype", "tools"]
+sdist.exclude = [".github", "_prototype", "tools", "coverage.xml", "cpp-coverage.xml"]
 # "docs", "examples", "tests" are meant to be in tar.gz, while they are excluded from the wheel by `wheel.packages = ["src/lotm"]`
 
 [tool.mypy]
