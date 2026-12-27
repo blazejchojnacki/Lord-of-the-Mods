@@ -251,7 +251,7 @@ groups:
     - tests/python/lua/test_lua_parser.py
     - tests/python/lua/test_lua_refactor.py
 
-  map:
+  map-src:
     - include/map/chunk.hpp
     - include/map/dict.hpp
     - include/map/exceptions.hpp
@@ -275,6 +275,8 @@ groups:
     - src/map/scripts.cpp
     - src/map/terrain.cpp
     - src/map/world.cpp
+
+  map-tests:
     - tests/cpp/map/test_map_chunks.cpp
     - tests/cpp/map/test_map_terrain.cpp
     - tests/cpp/map/test_map_world_scripts.cpp

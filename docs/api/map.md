@@ -25,6 +25,7 @@ The `lotm.map` package provides a native C++20 `EAR\0` RefPack codec, handle-fre
   * **`MapParseError`**: Malformed `EAR\0` / RefPack stream, invalid `CkMp` headers, truncated chunks, invalid UTF-8, or type/bounds mismatches.
   * **`MapIoError`**: Missing, unreadable, or locked `.map` files on disk.
   * **`MapSecurityError`**: Size, amplification, TOC count/ID, or chunk/script nesting depth limits exceeded.
+  * **`MapValidationError`**: Semantic validation errors (for example, `MapBuilder` side/`script_lists` or side/`build_lists` count mismatches).
 
 ---
 
@@ -53,16 +54,17 @@ Stateless zero-copy scanner skipping terrain, lighting, water, and camera chunks
   * Metadata & raw access: `was_compressed`, `compressed_size`, `uncompressed_size`, `raw_ckmp_bytes`, `toc`, `toc_map`, `name_to_id`, `chunks`, `find_chunk(name)`, `ensure_toc_entry(name)`, `encode_dict_entries(entries)`, `serialize_ckmp()`, `to_bytes(compressed=False)`.
   * Lossless roundtrip: untouched chunks retain raw payloads and existing TOC IDs verbatim; parsed pure containers (`ObjectsList`, `MPPositionList`, `PlayerScriptsList`, `ScriptList`, `OrCondition`, `LibraryMapLists`) keep children without duplicating raw parent bytes.
   * Domain accessors/mutators: `world_info()`/`set_world_info()`, `objects()`/`set_objects()`, `sides_list()`/`set_sides_list()`, `teams()`/`set_teams()`, `build_lists()`/`set_build_lists()`, `triggers()`, `trigger_areas()`/`set_trigger_areas()`, `polygon_triggers()`/`set_polygon_triggers()`, `waypoints()`, `waypoint_links()`/`set_waypoint_links()`, `mp_positions()`/`set_mp_positions()`, `skybox_settings()`/`set_skybox_settings()`, `environment_data()`/`set_environment_data()`, `global_lighting()`/`set_global_lighting()`, `player_scripts()`/`set_player_scripts()`, `heightmap()`, `blend_tile_data()`.
-* **Supporting Data Types:** `TocEntry`, `MapChunk`, `MapDictValueType` (`Bool`, `Int`, `Real`, `AsciiString`, `UnicodeString`), `MapDictEntry`, `MapPoint3D`, `MapObject`, `MapBuildListItem`, `MapSide`, `MapSidesList`, `MapTeam`, `MapBuildListEntry`, `MapTriggerPolygon`, `MapWaypoint`, `MapWaypointLink`, `MapMPPositionInfo`, `MapSkyboxSettings`, `MapEnvironmentData`, `MapGlobalLighting`, `MapScriptParam` (`.is_coord3d`), `MapCondition`, `MapAction`, `MapScript` (`.disassemble()`), `MapScriptGroup`, `MapScriptList`, `MapBorderRect`, `MapHeightData`, `MapTextureClass`, `MapBlendTileData`.
+* **Supporting Data Types:** `TocEntry`, `MapChunk`, `MapDictValueType` (`Bool`, `Int`, `Real`, `AsciiString`, `UnicodeString`), `MapDictEntry`, `MapPoint3D`, `MapObject`, `MapBuildListItem`, `MapSide`, `MapSidesList`, `MapTeam`, `MapBuildListEntry`, `MapTriggerPolygon`, `MapWaypoint`, `MapWaypointLink`, `MapMPPositionInfo`, `MapSkyboxSettings`, `MapEnvironmentData`, `MapGlobalLighting`, `MapScriptParam` (`.is_coord3d`), `MapCondition`, `MapAction`, `MapScript` (`.disassemble()`), `MapScriptGroup`, `MapScriptList`, `MapBorderRect`, `MapHeightData` (`.to_grayscale_u8(normalize=True, flip_y=True)`, `.to_rgba_u8(normalize=True, flip_y=True)`), `MapTextureClass`, `MapBlendTileData` (`.to_minimap_rgba_u8(heightmap=None, flip_y=True)`).
+* **North-Up Orientation:** EA SAGE stores heightmap and terrain rows south-to-north (`y = 0` is the southern edge). The native renderers (`to_grayscale_u8()`, `to_rgba_u8()`, `to_minimap_rgba_u8()`) default to `flip_y=True` to emit north-up images; pass `flip_y=False` to preserve raw south-to-north row order.
 * **Standalone Helpers:** `decode_dict()`, `disassemble_script()`, `disassemble_scripts()`, `decode_heightmap()`, `decode_blend_tile_data()`.
 
 ---
 
 ## Programmatic Map Authoring (`MapBuilder`)
 
-`MapBuilder(width, height, border=16, profile=MapProfile.Bfme2)` (and convenience factory `create_map_builder(width, height, *, border=16, profile="bfme2")`) generates playable `"CkMp"` (or `EAR\0`-compressed) maps from scratch for both **`MapProfile.Bfme2`** (default: `BlendTileData v18`, `GlobalLighting v8`, `PlayerScriptsList v1`, `Script v4`, `TriggerAreas v1`) and **`MapProfile.Bfme1`** (`BlendTileData v15`, `GlobalLighting v7`, `PlayerScriptsList v5`, `Script v2`, `PolygonTriggers v5`, `SkyboxSettings v1`).
+`MapBuilder(width, height, border=16, profile=MapProfile.Bfme2)` (and convenience factory `create_map_builder(width, height, *, border=16, profile="bfme2")`, accepting `MapProfileInput = MapProfile | str`) generates playable `"CkMp"` (or `EAR\0`-compressed) maps from scratch for both **`MapProfile.Bfme2`** (default: `BlendTileData v18`, `GlobalLighting v8`, `PlayerScriptsList v1`, `Script v4`, `TriggerAreas v1`) and **`MapProfile.Bfme1`** (`BlendTileData v15`, `GlobalLighting v7`, `PlayerScriptsList v5`, `Script v2`, `PolygonTriggers v5`, `SkyboxSettings v1`).
 
-Fluent setters: `set_name()`, `set_description()`, `set_world_info()`, `set_flat_elevation()`, `set_elevations()`, `set_terrain_textures()`, `set_tile_indices()`, `add_player_start()`, `add_object()`, `add_side()`, `add_team()`, `add_trigger()`, `add_waypoint_link()`, `set_scripts()`, `set_environment()`, `set_skybox()`, `set_global_lighting()`, finishing with `.build() -> MapFile` or `.build_bytes(compressed=False) -> bytes`.
+Fluent setters: `set_name()`, `set_description()`, `set_world_info()`, `set_flat_elevation()`, `set_elevations()`, `set_terrain_textures()`, `set_tile_indices()`, `add_player_start()`, `add_object()`, `add_side()`, `add_team()`, `add_trigger()`, `add_waypoint_link()`, `set_scripts()`, `set_build_lists()`, `set_environment()`, `set_skybox()`, `set_global_lighting()`, finishing with `.build() -> MapFile` or `.build_bytes(compressed=False) -> bytes`. If explicit `script_lists` or `build_lists` counts do not match the side count, `.build()` and `.build_bytes()` raise `MapValidationError`; when `build_lists` are omitted, faction names are derived from each side's `"playerFaction"` property.
 
 ---
 
@@ -70,10 +72,10 @@ Fluent setters: `set_name()`, `set_description()`, `set_world_info()`, `set_flat
 
 To preserve `lotm`'s zero-runtime-dependency wheel contract (no Pillow dependency), `src/lotm/map/exporter.py` uses Python stdlib `zlib` and `struct`:
 
-* **`encode_png(width, height, pixels, *, color_type=2) -> bytes`**: Deterministic 8-bit PNG writer (`color_type`: `0` grayscale, `2` RGB, `6` RGBA; dimensions `1..0x7FFFFFFF`; rejects `bool`/non-`int` with `TypeError`).
-* **`encode_tga(width, height, pixels, *, channels=4, top_down=True) -> bytes`**: Uncompressed TGA writer (`channels`: `1`, `3` RGB→BGR, `4` RGBA→BGRA; dimensions `1..65535`).
-* **`export_heightmap(elevations, width, height, output_path, *, image_format=None, normalize=True, is_16bit=True, top_down=True) -> Path`**: Writes grayscale PNG or TGA atomically (supports byte buffers directly or 8-/16-bit integer sequences).
-* **`export_minimap(pixels, width, height, output_path, *, channels=4, image_format=None, top_down=True) -> Path`**: Writes RGB/RGBA minimap PNG or TGA atomically.
+* **`encode_png(width, height, pixels, *, color_type=2, flip_y=False) -> bytes`**: Deterministic 8-bit PNG writer (`color_type`: `0` grayscale, `2` RGB, `6` RGBA; dimensions `1..0x7FFFFFFF`; rejects `bool`/non-`int` with `TypeError`; optional `flip_y` reverses rows before encoding).
+* **`encode_tga(width, height, pixels, *, channels=4, top_down=True, flip_y=False) -> bytes`**: Uncompressed TGA writer (`channels`: `1`, `3` RGB→BGR, `4` RGBA→BGRA; dimensions `1..65535`; optional `flip_y` reverses rows before encoding).
+* **`export_heightmap(elevations, width, height, output_path, *, image_format=None, normalize=True, is_16bit=True, top_down=True, flip_y=None) -> Path`**: Writes grayscale PNG or TGA atomically. Raw integer sequences (`Sequence[int]`) default to `flip_y=True` to convert south-to-north SAGE rows to north-up images, whereas pre-rendered byte buffers (`Buffer`, such as `to_grayscale_u8()`) default to `flip_y=False` to avoid double-flipping.
+* **`export_minimap(pixels, width, height, output_path, *, channels=4, image_format=None, top_down=True, flip_y=False) -> Path`**: Writes RGB/RGBA minimap PNG or TGA atomically (defaults to `flip_y=False` for pre-rendered north-up buffers).
 
 Both file exporters reject `\x00` and NTFS Alternate Data Streams (`:` in filename) with `ValueError` and clean up temporary `.lotm_tmp` files on failure.
 

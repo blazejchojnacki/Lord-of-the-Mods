@@ -147,7 +147,7 @@ def index_workspace(
     include_archives: bool = True,
 ) -> WorkspaceIndex
 ```
-Parses all matching `.ini`, `.inc`, `.str`, `.lua`, and `.apt`/`.const` UI files once via `WorkspaceSource` into a reusable handle-free `WorkspaceIndex` (also constructible via `WorkspaceIndex.from_source(...)`). `PreprocessorIndex` remains strictly scoped to `.ini`/`.inc`. When `retain_documents=False`, ASTs are discarded immediately after metadata extraction while lookup tables remain queryable.
+Parses all matching `.ini`, `.inc`, `.str`, `.lua`, `.apt`/`.const` UI files, and `.map` reference sets (via the zero-copy fast-path scanner) once via `WorkspaceSource` into a reusable handle-free `WorkspaceIndex` (also constructible via `WorkspaceIndex.from_source(...)`). `PreprocessorIndex` remains strictly scoped to `.ini`/`.inc`. When `retain_documents=False`, ASTs are discarded immediately after metadata extraction while lookup tables remain queryable.
 
 ### `WorkspaceIndex`
 * **Properties**:
@@ -155,6 +155,9 @@ Parses all matching `.ini`, `.inc`, `.str`, `.lua`, and `.apt`/`.const` UI files
   * `.scoped_entries -> tuple[WorkspaceEntry, ...]` — Workspace entries matching the active `filter_pattern` in deterministic order.
   * `.ui_entries -> tuple[WorkspaceEntry, ...]` — Discovered `.apt` and `.const` UI entries.
   * `.ui_str_references -> tuple[StrReference, ...]` — Localisation references extracted from `.apt`/`.const` UI files (`context="ui"`).
+  * `.map_entries -> tuple[WorkspaceEntry, ...]` — Discovered `.map` entries.
+  * `.map_references -> Mapping[str, MapReferenceSet]` — Read-only `MappingProxyType` mapping normalised `.map` keys to extracted `MapReferenceSet` payloads.
+  * `.map_str_references -> tuple[StrReference, ...]` — Localisation references extracted from `.map` files (`context="map"`).
   * `.disk_root -> Path | None` — Resolved workspace directory root (or `None` for archive-only sources).
   * `.filter_pattern -> str` — Active glob pattern used to build the index.
   * `.documents_released -> bool` — `True` if AST documents have been released.
@@ -174,7 +177,7 @@ Parses all matching `.ini`, `.inc`, `.str`, `.lua`, and `.apt`/`.const` UI files
   * `find_construct_definitions(name, *, block_class=None, top_level_only=True, case_sensitive=False) -> list[ConstructDefinition]`
   * `find_constructs_by_class(block_class, *, top_level_only=True) -> list[ConstructDefinition]`
   * `find_str_definitions(category_or_key, identifier=None, *, case_sensitive=False) -> list[StrDefinition]`
-  * `update_entry(key: str, raw_bytes: bytes) -> None`: Exception-safe incremental re-parse and in-place index update for `.ini`, `.inc`, `.str`, `.lua`, `.apt`, and `.const` entries preserving deterministic file ordering; raises `WorkspaceDocumentsReleasedError` if documents were released.
+  * `update_entry(key: str, raw_bytes: bytes) -> None`: Exception-safe incremental re-parse and in-place index update for `.ini`, `.inc`, `.str`, `.lua`, `.apt`, `.const`, and `.map` entries preserving deterministic file ordering; raises `WorkspaceDocumentsReleasedError` if documents were released.
   * `release_documents() -> None`: Frees retained `ConstructFile`, `StrDocument`, and `LuaDocument` ASTs while keeping metadata lookup tables queryable.
 
 ---
@@ -190,6 +193,7 @@ def trace_construct_usage(
     block_class: str | None = None,
     case_sensitive: bool = False,
     include_scripts: bool = True,
+    include_maps: bool = True,
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
@@ -197,7 +201,7 @@ def trace_construct_usage(
     include_archives: bool = True,
 ) -> ConstructTraceResult
 ```
-Returns a `ConstructTraceResult` (`target`, `block_class`, `definitions`, `references`) locating top-level `ConstructDefinition`s and all `ConstructReference` sites (`name`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`, `source_line`, `source_end_line`, `node_path`) across `"statement"`, `"block_header"` (including `ChildObject` / `ObjectReskin` inheritance), `"define_value"`, and `"script"` (both embedded `BeginScript` and standalone `.lua` call arguments when `include_scripts=True`) contexts while excluding comments and false-positive property keys.
+Returns a `ConstructTraceResult` (`target`, `block_class`, `definitions`, `references`) locating top-level `ConstructDefinition`s and all `ConstructReference` sites (`name`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`, `source_line`, `source_end_line`, `node_path`) across `"statement"`, `"block_header"` (including `ChildObject` / `ObjectReskin` inheritance), `"define_value"`, `"script"` (both embedded `BeginScript` and standalone `.lua` call arguments when `include_scripts=True`), and `"map"` (`.map` references when `include_maps=True`) contexts while excluding comments and false-positive property keys.
 
 ### `trace_str_usage(...) -> StrTraceResult`
 ```python
@@ -209,6 +213,7 @@ def trace_str_usage(
     case_sensitive: bool = False,
     include_scripts: bool = True,
     include_ui: bool = True,
+    include_maps: bool = True,
     scan_binaries: bool = False,
     binary_paths: Sequence[str | os.PathLike[str]] = (),
     virtual_root: str | os.PathLike[str] | None = None,
@@ -218,10 +223,10 @@ def trace_str_usage(
     include_archives: bool = True,
 ) -> StrTraceResult
 ```
-Returns a `StrTraceResult` (`key`, `definitions`, `references`) locating `.str` `StrDefinition`s and all `StrReference` sites (`key`, `category`, `identifier`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`, `source_line`, `source_end_line`, `node_path`) across `.ini`/`.inc`, `.apt`/`.const` UI (`context="ui"`), and opt-in binaries (`context="binary"`) while ignoring URL schemes such as `URL://`.
+Returns a `StrTraceResult` (`key`, `definitions`, `references`) locating `.str` `StrDefinition`s and all `StrReference` sites (`key`, `category`, `identifier`, `source_entry`, `context`, `text`, `property_key`, `enclosing_construct`, `block_path`, `source_line`, `source_end_line`, `node_path`) across `.ini`/`.inc`, `.apt`/`.const` UI (`context="ui"`), `.map` (`context="map"` when `include_maps=True`), and opt-in binaries (`context="binary"`) while ignoring URL schemes such as `URL://`.
 
-### `collect_all_str_references(index, *, include_scripts=True, include_ui=True, scan_binaries=False, binary_paths=(), progress_callback=None) -> list[StrReference]`
-Scans an existing `WorkspaceIndex` once and returns every `CATEGORY:Identifier` reference across indexed `.ini`/`.inc` files, `.apt`/`.const` UI files, and opt-in binaries.
+### `collect_all_str_references(index, *, include_scripts=True, include_ui=True, include_maps=True, scan_binaries=False, binary_paths=(), progress_callback=None) -> list[StrReference]`
+Scans an existing `WorkspaceIndex` once and returns every `CATEGORY:Identifier` reference across indexed `.ini`/`.inc` files, `.apt`/`.const` UI files, `.map` files (when `include_maps=True`), and opt-in binaries.
 
 ```python
 from lotm.workspace import index_workspace, trace_construct_usage, trace_str_usage
@@ -251,6 +256,7 @@ def analyze_workspace(
     reference_properties: Mapping[str, str] | None = None,
     include_scripts: bool = True,
     include_ui: bool = True,
+    include_maps: bool = True,
     exclude_engine_str_keys: bool = True,
     scan_binaries: bool = False,
     binary_paths: Sequence[str | os.PathLike[str]] = (),
@@ -266,7 +272,7 @@ def analyze_workspace(
 ```
 Runs orphan, missing-reference, Lua script cross-reference/lint, patch-aware duplicate, and overlay shadowing diagnostics over a pre-built `WorkspaceIndex` or any `WorkspaceSource` input.
 * **Single-File Scoping:** Cross-file orphan diagnostics (`orphan_includes`, `orphan_constructs`, `orphan_str_definitions`) are automatically suppressed when `index.filter_pattern != "*"` unless `report_orphans=True`. Pass `report_filter="data/ini/weapon.ini"` over a full workspace index to emit single-file diagnostics with zero false-positive cross-file orphans.
-* **UI, Engine Allowlist & Binary `.str` References:** `.apt`/`.const` UI references (`include_ui=True`), curated engine-reserved `.str` keys (`exclude_engine_str_keys=True` via `ENGINE_RESERVED_STR_CATEGORIES` / `ENGINE_RESERVED_STR_PREFIXES`), and opt-in binary strings (`scan_binaries=True` / `binary_paths`) prevent false-positive `orphan_str_definitions` warnings. Binary-extracted strings never emit `missing_str_references`.
+* **UI, Map, Engine Allowlist & Binary `.str` References:** `.apt`/`.const` UI references (`include_ui=True`), `.map` object and `.str` references (`include_maps=True`), curated engine-reserved `.str` keys (`exclude_engine_str_keys=True` via `ENGINE_RESERVED_STR_CATEGORIES` / `ENGINE_RESERVED_STR_PREFIXES`), and opt-in binary strings (`scan_binaries=True` / `binary_paths`) prevent false-positive `orphan_constructs` / `orphan_str_definitions` warnings. Binary-extracted strings never emit `missing_str_references`. Emitting broken `.map -> INI` references into `missing_construct_references` is planned for a future release.
 
 ### Construct Operational Roles & Reference Maps
 * **`classify_construct_role(block_class: str) -> ConstructRole`**: Classifies any top-level (`L0`) INI block class as `"referenceable"`, `"external_entrypoint"`, or `"engine_root"`.

@@ -28,7 +28,7 @@ Standalone zero-copy helpers bridging `lotm.big` (`Path`, `str`, `BigArchive`, o
 * **`open_map_from_big(archive: ArchiveInput, entry_name: str, *, max_bytes: int | None = None) -> MapFile`**: Resolves and reads a `.map` entry (bounded upfront to `max_bytes` / `MAX_MAP_UNCOMPRESSED_SIZE`) and parses it zero-copy into a handle-free `MapFile`.
 * **`MapStage(mutator=None, compressed=None, max_bytes=None)`**: Pluggable `EntryStage` for `.map` entries; preserves input compression when `compressed is None`.
 
-All three helpers raise `FileNotFoundError` for missing filesystem paths, `BigEntryNotFoundError` for missing entries, `ValueError` for out-of-range `max_bytes`, and domain `*SecurityError` / `*ParseError` on limit or strict syntax failures.
+All four helpers raise `FileNotFoundError` for missing filesystem paths, `BigEntryNotFoundError` for missing entries, `TypeError` for boolean or non-integer `max_bytes`, `ValueError` for out-of-range `max_bytes`, and domain `*SecurityError` / `*ParseError` on limit or strict syntax failures.
 
 ---
 
@@ -72,7 +72,7 @@ class ArchiveEditor:
 * **`edit_str(entry_name: str, mutator: Callable[[StrDocument], None], *, strict: bool = False, format_options: StrFormatOptions | None = None) -> StrDocument`**: Opens (or retrieves) the cached `StrDocument`, invokes `mutator(doc)` in-place, and records optional `StrFormatOptions`.
 * **`edit_lua(entry_name: str, mutator: Callable[[LuaDocument], None], *, strict: bool = False, format_options: LuaFormatOptions | None = None, allow_ini_comments: bool = False, dialect: LuaDialectInput = "4.0") -> LuaDocument`**: Opens (or retrieves) the cached `LuaDocument`, invokes `mutator(doc)` in-place, and records optional `LuaFormatOptions`.
 * **`open_map(entry_name: str, *, max_bytes: int | None = None) -> MapFile`**: Parses a `.map` entry zero-copy into a cached handle-free `MapFile` without marking it dirty until mutated or compression is changed.
-* **`edit_map(entry_name: str, mutator: Callable[[MapFile], None], *, compressed: bool | None = None, max_bytes: int | None = None) -> MapFile`**: Opens (or retrieves) the cached `MapFile`, invokes `mutator(map_file)` in-place, and optionally overrides `EAR\0` RefPack compression state.
+* **`edit_map(entry_name: str, mutator: Callable[[MapFile], None], *, compressed: bool | None = None, max_bytes: int | None = None) -> MapFile`**: Opens (or retrieves) the cached `MapFile`, invokes `mutator(map_file)` in-place, and optionally overrides `EAR\0` RefPack compression state (toggling back to `doc.was_compressed` clears the compression override dirty flag).
 
 ### Interactive Session Controls
 * **`.has_changes -> bool`**: `True` if any entry has pending AST mutations, formatting/encoding changes, raw `put_bytes` overrides, or removal markers.
@@ -144,6 +144,7 @@ All built-in stages are frozen dataclasses implementing `EntryStage` and preserv
 * **`LuaAstStage(mutator, format_options=None, allow_ini_comments=False, dialect="4.0")`**: Parses matching `.lua` payloads zero-copy into a `LuaDocument`, invokes `mutator(doc)`, and serialises with optional `LuaFormatOptions` (emitting `LuaScriptWarning` on fallback).
 * **`LuaFormatStage(options=None, minify=False, allow_ini_comments=False, dialect="4.0")`**: Formats or minifies (`minify=True`) matching `.lua` entries preserving source encoding and line endings; falls back verbatim with `LuaScriptWarning` on malformed Lua in non-strict mode.
 * **`LuaValidateStage(allow_ini_comments=False, dialect="4.0", lint_options=None, fail_on_error=True, fail_on_warning=False, diagnostics=None)`**: Pass-through validator/linter returning entry bytes unchanged when clean, optionally collecting `(entry_name, LuaDiagnostic)` pairs into `diagnostics`, and raising `LuaParseError` on disallowed errors or warnings.
+* **`MapStage(mutator=None, compressed=None, max_bytes=None)`**: Parses matching `.map` payloads zero-copy into a `MapFile`, runs optional `mutator`, and preserves the original input bytes verbatim on no-op (when `mutator` is `None` or leaves `CkMp` bytes unchanged and target compression matches `was_compressed`).
 
 ---
 

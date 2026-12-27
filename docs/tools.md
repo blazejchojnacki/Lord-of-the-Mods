@@ -16,6 +16,7 @@ Standalone developer and diagnostic utilities under `tools/` for empirical SAGE 
 | `python tools/ini_schema_analyzer.py evaluate <corpus_dir> --schema <schema_py> [flags]` | Statically diff and corpus-test a candidate schema without recompiling C++ |
 | `python tools/cpp_test_coverage.py [--suite all\|<name>] [--build-dir <dir>] [--cobertura <xml>] [--keep-html <dir>] [--json] [--update-log] [flags]` | Auto-discover Catch2 suites from `tests/CMakeLists.txt`, merge OpenCppCoverage reports, and enforce `pyproject.toml` C++ coverage thresholds |
 | `.\build\tools\lotm_ini_validator.exe <target> [--strict] [--check-roundtrip] [--canonical] [--format-scripts] [--skip-scripts] [--lua-version <ver>] [--iterations <N>] [-o <file>]` | Batch-validate `.ini`/`.inc` structural and embedded `BeginScript` Lua errors, roundtrip idempotence, and parse/serialize throughput |
+| `.\build\tools\lotm_map_inspector.exe <target> [--tree] [--toc] [--world-info] [--objects] [--all-objects] [--hex <names\|*> ...] [--hex-limit <bytes>] [--hex-max-matches <count>] [--probe-p1] [--filter <glob>] [--dump-uncompressed <out.map>]` | Inspect EA SAGE `.map` files across loose files, directories, or `.big` archives (TOC, chunk trees, objects, hex dumps, and structural probes) |
 
 ---
 
@@ -216,3 +217,37 @@ python tools/cpp_test_coverage.py --suite all --update-log
 **Exit Codes:**
 * `0`: Coverage completed and met or exceeded `--min-coverage`.
 * `1`: Missing manifest/executable, zero discovered suites, OpenCppCoverage error/timeout, or overall coverage below `--min-coverage`.
+
+---
+
+## 5. Standalone C++ MAP Corpus Inspector (`tools/map_inspector.cpp`)
+
+`lotm_map_inspector` links directly against `lotm_map` and `lotm_big` to inspect EA SAGE `.map` files from loose paths, directories, or `.big` archives without requiring Python.
+
+### 5.1 Building `lotm_map_inspector`
+
+Built alongside other developer tools when `-DLOTM_BUILD_TOOLS=ON` is configured:
+
+```powershell
+cmake --build build --target lotm_map_inspector
+```
+
+### 5.2 Usage & Options
+
+```powershell
+.\build\tools\lotm_map_inspector.exe "path\to\maps.big" --tree --toc --world-info --filter "*.map"
+.\build\tools\lotm_map_inspector.exe "path\to\map.map" --hex BlendTileData --hex-limit 128
+```
+
+**Options:**
+* `<map-file|directory|big-archive>`: Loose `.map` file, directory, or `.big` archive to scan (positional, required).
+* `--tree`: Print the chunk hierarchy summary.
+* `--toc`: Print the `CkMp` Table of Contents entries.
+* `--world-info`: Print decoded `WorldInfo` dictionary properties.
+* `--objects`: Print summary object information (use `--all-objects` for full listing).
+* `--hex <name1,name2|*>`: Dump raw bytes of matching chunks (accepts one or more comma-separated chunk names or `*`).
+* `--hex-limit <bytes>`: Cap the number of bytes printed per hex dump.
+* `--hex-max-matches <count>`: Cap the number of matching chunks dumped per invocation.
+* `--probe-p1`: Run structural probes across `BlendTileData`, `PolygonTriggers`/`TriggerAreas`, and `PlayerScriptsList`.
+* `--filter <glob>`: Restrict scanned entries inside a directory or `.big` archive by glob pattern.
+* `--dump-uncompressed <out.map>`: Write decompressed `CkMp` bytes to `<out.map>` (single-file target).
