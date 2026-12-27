@@ -382,6 +382,18 @@ TEST_CASE("lotm::map binary Dict decode_dict and encode_dict cover all 5 types a
         CHECK((*dec)[0].key_name.empty());
         CHECK(std::get<bool>((*dec)[0].value) == false);
 
+        // Unknown TOC ID preserves key_id verbatim without polluting TOC on roundtrip (F1)
+        MapFile roundtrip_mf;
+        const std::size_t saved_toc_size = roundtrip_mf.toc().size();
+        const auto reencoded = roundtrip_mf.encode_dict_entries(*dec);
+        CHECK(roundtrip_mf.toc().size() == saved_toc_size);
+        CHECK(roundtrip_mf.toc_map().find(99u) == roundtrip_mf.toc_map().end());
+        const auto redecoded = decode_dict(reencoded, roundtrip_mf.toc_map());
+        REQUIRE(redecoded.has_value());
+        REQUIRE(redecoded->size() == 1u);
+        CHECK((*redecoded)[0].key_id == 99u);
+        CHECK((*redecoded)[0].key_name.empty());
+
         // decode_dict failure paths
         CHECK_FALSE(decode_dict(raw, empty_toc, raw.size() + 1u).has_value());
         CHECK_FALSE(decode_dict(std::vector<std::uint8_t>{ 0x01u }, empty_toc).has_value());
@@ -1007,5 +1019,127 @@ TEST_CASE("lotm::map extract_map_references scans all asset domains without MapC
 
         const MapReferenceSet refs = extract_map_references(toc.build_ckmp(body), true);
         CHECK(refs.terrain_textures.empty());
+    }
+
+    SECTION("Extracts WorldInfo str keys, aligns key grammar, handles DIALOG/direct Script, Blend-before-Height, and span errors") {
+        // Direct span overload error branches
+        CHECK_THROWS_AS((void)extract_map_references(std::vector<std::uint8_t>{ 'N', 'O', 'P', 'E', 0, 0, 0, 0 }), MapParseError);
+        {
+            std::vector<std::uint8_t> bad_toc = { 'C', 'k', 'M', 'p' };
+            append_u32_le(bad_toc, MAX_MAP_TOC_ENTRIES + 1u);
+            CHECK_THROWS_AS((void)extract_map_references(bad_toc), MapSecurityError);
+
+            std::vector<std::uint8_t> trunc_toc_len = { 'C', 'k', 'M', 'p' };
+            append_u32_le(trunc_toc_len, 1u);
+            CHECK_THROWS_AS((void)extract_map_references(trunc_toc_len), MapParseError);
+
+            std::vector<std::uint8_t> trunc_toc_name = { 'C', 'k', 'M', 'p' };
+            append_u32_le(trunc_toc_name, 1u);
+            trunc_toc_name.push_back(10u);
+            trunc_toc_name.push_back('A');
+            CHECK_THROWS_AS((void)extract_map_references(trunc_toc_name), MapParseError);
+
+            std::vector<std::uint8_t> trunc_toc_id = { 'C', 'k', 'M', 'p' };
+            append_u32_le(trunc_toc_id, 1u);
+            trunc_toc_id.push_back(1u);
+            trunc_toc_id.push_back('A');
+            CHECK_THROWS_AS((void)extract_map_references(trunc_toc_id), MapParseError);
+
+            SyntheticToc t;
+            const std::uint32_t id_x = t.add("X");
+            const std::vector<std::uint8_t> trunc_hdr_body = { 1u, 2u, 3u };
+            std::vector<std::uint8_t> trunc_hdr = t.build_ckmp(trunc_hdr_body);
+            CHECK_THROWS_AS((void)extract_map_references(trunc_hdr), MapParseError);
+
+            std::vector<std::uint8_t> trunc_payload;
+            append_u32_le(trunc_payload, id_x);
+            append_u16_le(trunc_payload, 1u);
+            append_u32_le(trunc_payload, 99u);
+            CHECK_THROWS_AS((void)extract_map_references(t.build_ckmp(trunc_payload)), MapParseError);
+
+            std::vector<std::uint8_t> small_raw = t.build_ckmp({});
+            CHECK_THROWS_AS((void)extract_map_references(small_raw, true, 4u), MapSecurityError);
+        }
+
+        // WorldInfo .str keys, aligned str-key grammar, DIALOG param 21, direct ScriptList->Script, BlendTileData before HeightMapData
+        SyntheticToc toc;
+        const std::uint32_t id_wi = toc.add("WorldInfo");
+        const std::uint32_t id_map_name = toc.add("mapName");
+        const std::uint32_t id_map_desc = toc.add("mapDescription");
+        const std::uint32_t id_bad_key = toc.add("badKey");
+        const std::uint32_t id_hm = toc.add("HeightMapData");
+        const std::uint32_t id_bt = toc.add("BlendTileData");
+        const std::uint32_t id_psl = toc.add("PlayerScriptsList");
+        const std::uint32_t id_sl = toc.add("ScriptList");
+        const std::uint32_t id_sc = toc.add("Script");
+        const std::uint32_t id_act = toc.add("ScriptAction");
+
+        std::vector<MapDictEntry> wi_entries = {
+            { id_map_name, "mapName", MapDictValueType::AsciiString, std::string("MAP:Good-Name.1") },
+            { id_map_desc, "mapDescription", MapDictValueType::AsciiString, std::string("C:TooShort") },
+            { id_bad_key, "badKey", MapDictValueType::AsciiString, std::string("MAP:TrailingDot.") },
+        };
+        const auto wi_payload = encode_dict(wi_entries, toc.name_to_id);
+
+        // Minimal 2x2 BlendTileData v18 placed BEFORE HeightMapData
+        std::vector<std::uint8_t> bt_payload;
+        append_u32_le(bt_payload, 4u);
+        bt_payload.resize(4u + 4u * 15u + 6u * 2u, 0u);
+        append_u32_le(bt_payload, 1u);
+        append_u32_le(bt_payload, 1u);
+        append_u32_le(bt_payload, 1u);
+        append_u32_le(bt_payload, 1u);
+        bt_payload.resize(bt_payload.size() + 16u, 0u);
+        append_ascii_u16(bt_payload, "BeforeHeightTex");
+
+        std::vector<std::uint8_t> hm_payload;
+        append_u32_le(hm_payload, 2u);
+        append_u32_le(hm_payload, 2u);
+        append_u32_le(hm_payload, 0u);
+        append_u32_le(hm_payload, 0u);
+        append_u32_le(hm_payload, 4u);
+        hm_payload.resize(hm_payload.size() + 8u, 0u);
+
+        // Direct ScriptList -> Script with DIALOG param (21) and key grammar check
+        std::vector<std::uint8_t> act_payload;
+        append_u32_le(act_payload, 7u); // opcode
+        append_u32_le(act_payload, (id_act << 8u) | 3u);
+        append_u32_le(act_payload, 2u); // param_count
+        append_u32_le(act_payload, 21u); // DIALOG
+        append_u32_le(act_payload, 0u);
+        append_u32_le(act_payload, 0u);
+        append_ascii_u16(act_payload, "VoiceIntro");
+        append_u32_le(act_payload, 5u); // generic string
+        append_u32_le(act_payload, 0u);
+        append_u32_le(act_payload, 0u);
+        append_ascii_u16(act_payload, "GUI:Sub-Key.2");
+
+        std::vector<std::uint8_t> sc_payload;
+        append_ascii_u16(sc_payload, "DirectScript");
+        append_ascii_u16(sc_payload, "");
+        append_ascii_u16(sc_payload, "");
+        append_ascii_u16(sc_payload, "");
+        sc_payload.insert(sc_payload.end(), 6u, 0u);
+        append_u32_le(sc_payload, 0u); // v2 delay
+        append_chunk(sc_payload, id_act, 2u, act_payload);
+
+        std::vector<std::uint8_t> sl_payload;
+        append_chunk(sl_payload, id_sc, 2u, sc_payload);
+        std::vector<std::uint8_t> psl_payload;
+        append_chunk(psl_payload, id_sl, 1u, sl_payload);
+
+        std::vector<std::uint8_t> body;
+        append_chunk(body, id_wi, 1u, wi_payload);
+        append_chunk(body, id_bt, 18u, bt_payload);
+        append_chunk(body, id_hm, 5u, hm_payload);
+        append_chunk(body, id_psl, 5u, psl_payload);
+
+        const MapReferenceSet refs = extract_map_references(toc.build_ckmp(body), true);
+        CHECK(std::find(refs.string_keys.begin(), refs.string_keys.end(), "MAP:Good-Name.1") != refs.string_keys.end());
+        CHECK(std::find(refs.string_keys.begin(), refs.string_keys.end(), "GUI:Sub-Key.2") != refs.string_keys.end());
+        CHECK(std::find(refs.string_keys.begin(), refs.string_keys.end(), "C:TooShort") == refs.string_keys.end());
+        CHECK(std::find(refs.string_keys.begin(), refs.string_keys.end(), "MAP:TrailingDot.") == refs.string_keys.end());
+        CHECK(std::find(refs.audio_events.begin(), refs.audio_events.end(), "VoiceIntro") != refs.audio_events.end());
+        CHECK(std::find(refs.terrain_textures.begin(), refs.terrain_textures.end(), "BeforeHeightTex") != refs.terrain_textures.end());
     }
 }

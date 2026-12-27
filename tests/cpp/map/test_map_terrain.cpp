@@ -501,4 +501,28 @@ TEST_CASE("lotm::map decode_blend_tile_data decodes v14/v15/v18, masks, and mini
         CHECK_FALSE(wrap_bt.texture_class_index_for_tile(static_cast<std::uint16_t>(1u)).has_value());
         CHECK_FALSE(wrap_bt.texture_class_index_for_tile(static_cast<std::uint16_t>(0x3FFCu)).has_value());
     }
+
+    SECTION("Enforces overflow and MAX_MAP_UNCOMPRESSED_SIZE limits on writable terrain dimensions (F3)") {
+        MapBlendTileData huge_bt;
+        huge_bt.width = 0x10000u;
+        huge_bt.height = 0x10000u;
+        huge_bt.bitfields.resize(1u);
+        CHECK_THROWS_AS((void)huge_bt.bitfield_mask(0u), MapSecurityError);
+        CHECK_THROWS_AS((void)huge_bt.passability_mask(), MapSecurityError);
+        CHECK_THROWS_AS((void)huge_bt.to_minimap_rgba_u8(nullptr), MapSecurityError);
+
+        MapBlendTileData huge_empty;
+        huge_empty.width = 0x10000u;
+        huge_empty.height = 0x10000u;
+        CHECK_THROWS_AS((void)huge_empty.passability_mask(), MapSecurityError);
+
+        // North-up flip_y=true vs raw south-to-north flip_y=false on 1x2 grid
+        MapHeightData two_row;
+        two_row.width = 1u;
+        two_row.height = 2u;
+        two_row.is_16bit = false;
+        two_row.elevations = { 10u, 200u }; // y=0 south (10), y=1 north (200)
+        CHECK(two_row.to_grayscale_u8(false, true) == std::vector<std::uint8_t>{ 200u, 10u });
+        CHECK(two_row.to_grayscale_u8(false, false) == std::vector<std::uint8_t>{ 10u, 200u });
+    }
 }

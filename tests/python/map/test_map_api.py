@@ -46,6 +46,7 @@ from lotm.map import (
     MapSkyboxSettings,
     MapTeam,
     MapTriggerPolygon,
+    MapValidationError,
     MapWaypointLink,
     TocEntry,
     compress_map,
@@ -67,6 +68,7 @@ from lotm.map import (
     save_map,
     scan_maps,
 )
+from lotm.map.parser import _read_source_bytes
 
 
 def _make_sample_scripts() -> list[MapScriptList]:
@@ -133,6 +135,7 @@ def test_exception_hierarchy_and_constants() -> None:
     assert issubclass(MapParseError, MapError)
     assert issubclass(MapIoError, MapError)
     assert issubclass(MapSecurityError, MapError)
+    assert issubclass(MapValidationError, MapError)
     assert lotm_map.MAX_MAP_AMPLIFICATION_RATIO == 64
     assert lotm_map.MAX_MAP_AMPLIFICATION_FLOOR == 16 * 1024 * 1024
     assert lotm_map.MAX_MAP_TOC_ID == 0x00FFFFFF
@@ -180,6 +183,15 @@ def test_open_save_handle_free_and_max_bytes(tmp_path: Path) -> None:
         open_map(raw_path, max_bytes=MAX_MAP_UNCOMPRESSED_SIZE + 1)
     with pytest.raises(TypeError, match="integer or None"):
         open_map(raw_path, max_bytes=True)
+    for bad_bool in (True, False):
+        with pytest.raises(TypeError, match="integer or None"):
+            core_map.MapFile.from_file(raw_path, max_bytes=bad_bool)
+        with pytest.raises(TypeError, match="integer or None"):
+            core_map.MapFile.from_bytes(raw_ear, max_bytes=bad_bool)
+        with pytest.raises(TypeError, match="integer or None"):
+            core_map.decompress_refpack(raw_ear, max_bytes=bad_bool)
+        with pytest.raises(TypeError, match="integer or None"):
+            core_map.extract_map_references(raw_ear, max_bytes=bad_bool)
     with pytest.raises(ValueError, match="Unsafe output path"):
         save_map(mf, tmp_path / "bad.map:ads")
     with pytest.raises(ValueError, match="Unsafe output path"):
@@ -240,19 +252,32 @@ def test_refpack_compress_decompress_and_validation(
         decompress_map(map_path)
     monkeypatch.setattr(Path, "open", real_open)
 
+    # _read_source_bytes rejects non-regular files and growing-file over-reads in one handle open
+    import stat
+
+    monkeypatch.setattr(stat, "S_ISREG", lambda _mode: False)
+    with pytest.raises(MapIoError, match="not a regular file"):
+        _read_source_bytes(map_path)
+    monkeypatch.undo()
+
+    with pytest.raises(MapSecurityError, match="exceeds maximum limit"):
+        _read_source_bytes(map_path, max_bytes=1)
+
 
 def test_dict_chunk_world_script_roundtrip_and_builder() -> None:
     """Verify Dict coercion, world/script mutations, disassembly, and BFME1/BFME2 profiles."""
     toc_entry = TocEntry(id=1, name="WorldInfo")
     assert "TocEntry" in repr(toc_entry)
 
-    # Real accepts Python int via coercion in bind_map.cpp
+    # Real accepts Python int via coercion in both constructor and setter (bind_map.cpp)
     real_entry = MapDictEntry(
         key_name="cameraMaxHeight",
         type=MapDictValueType.Real,
         value=500,
     )
     assert real_entry.value == pytest.approx(500.0)
+    real_entry.value = 750
+    assert real_entry.value == pytest.approx(750.0)
     assert "MapDictEntry" in repr(real_entry)
 
     chunk = MapChunk(name="CustomModChunk", version=2, data=b"\x01\x02")
@@ -440,6 +465,49 @@ def test_dict_chunk_world_script_roundtrip_and_builder() -> None:
     with pytest.raises(ValueError, match="Unsupported map profile"):
         create_map_builder(8, 8, border=1, profile="rotwk")  # type: ignore[arg-type]
 
+    # MapBuilder validation: mismatched script lists / build lists raise MapValidationError
+    mismatch_scripts = (
+        MapBuilder(8, 8, 1)
+        .add_side(side)
+        .set_scripts([MapScriptList(), MapScriptList()])
+    )
+    with pytest.raises(MapValidationError):
+        mismatch_scripts.build()
+
+    explicit_bl = MapBuildListEntry(faction_name="Gondor", items=[side_item])
+    mismatch_bl = (
+        MapBuilder(8, 8, 1)
+        .add_side(side)
+        .add_side(side)
+        .set_build_lists([explicit_bl])
+    )
+    with pytest.raises(MapValidationError):
+        mismatch_bl.build()
+
+    side_with_faction = MapSide(
+        properties=[
+            MapDictEntry("playerName", MapDictValueType.AsciiString, "PlyrMen"),
+            MapDictEntry("playerFaction", MapDictValueType.AsciiString, "FactionMen"),
+        ],
+        build_list=[side_item],
+    )
+    derived_mf = (
+        MapBuilder(8, 8, 1)
+        .add_side(side_with_faction)
+        .set_scripts([MapScriptList()])
+        .build()
+    )
+    assert derived_mf.build_lists()[0].faction_name == "Men"
+
+    explicit_mf = (
+        MapBuilder(8, 8, 1)
+        .add_side(side_with_faction)
+        .set_scripts([MapScriptList()])
+        .set_build_lists([explicit_bl])
+        .build()
+    )
+    assert explicit_mf.build_lists()[0].faction_name == "Gondor"
+
 
 def test_terrain_bindings_and_exporter_integration(tmp_path: Path) -> None:
     """Verify HeightMapData, BlendTileData, minimap rendering, and PNG/TGA export."""
@@ -532,6 +600,35 @@ def test_diagnostics_inspect_and_scan(tmp_path: Path) -> None:
     assert len(scan_maps(tmp_path, recursive=True)) == 2
     with pytest.raises(FileNotFoundError):
         scan_maps(tmp_path / "does_not_exist")
+
+    # Cover _is_waypoint_object property branches (waypointName str, waypointID int, non-waypoint)
+    wp_map = (
+        MapBuilder(8, 8, 1)
+        .add_object(
+            MapObject(
+                type_name="CustomMarkerA",
+                properties=[
+                    MapDictEntry("waypointName", MapDictValueType.AsciiString, "WP_A")
+                ],
+            )
+        )
+        .add_object(
+            MapObject(
+                type_name="CustomMarkerB",
+                properties=[MapDictEntry("waypointID", MapDictValueType.Int, 7)],
+            )
+        )
+        .add_object(
+            MapObject(
+                type_name="PlainProp",
+                properties=[MapDictEntry("waypointID", MapDictValueType.Bool, True)],
+            )
+        )
+        .build_bytes()
+    )
+    wp_rep = inspect_map(wp_map)
+    assert wp_rep.waypoint_count == 2
+    assert wp_rep.object_count == 3
 
     # Build a CkMp map with malformed payloads in every standard chunk to cover error branches
     mf = MapBuilder(8, 8, 1).build()

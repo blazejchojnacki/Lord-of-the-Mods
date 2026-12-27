@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import pkgutil
 import stat
 import struct
 from dataclasses import FrozenInstanceError
@@ -110,15 +111,10 @@ def test_public_exports_and_exception_hierarchy() -> None:
 def test_game_ui_acyclic_isolation() -> None:
     """Verify lotm.game_ui does not import any sibling lotm subpackages."""
     forbidden_siblings = {
-        "_core",
-        "big",
-        "cli",
-        "ini",
-        "lua",
-        "pipeline",
-        "strings",
-        "workspace",
-    }
+        mod.name
+        for mod in pkgutil.iter_modules(lotm.__path__)
+        if mod.ispkg and mod.name != "game_ui"
+    } | {"_core", "cli"}
     module_paths = [Path(inspect.getfile(game_ui)), Path(inspect.getfile(apt_module))]
 
     for module_path in module_paths:

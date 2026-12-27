@@ -14,11 +14,21 @@ from pathlib import Path
 import pytest
 
 from lotm.big import BigArchive, BigOverlay, pack_to_memory
-from lotm.map import MapBuilder, MapFile, MapObject, MapParseError, open_map
+from lotm.map import (
+    MapBuilder,
+    MapFile,
+    MapObject,
+    MapParseError,
+    MapSecurityError,
+    open_map,
+)
 from lotm.pipeline import (
     ArchiveEditor,
     MapStage,
+    open_ini_from_big,
+    open_lua_from_big,
     open_map_from_big,
+    open_str_from_big,
     transform_archive,
 )
 
@@ -61,6 +71,16 @@ def test_open_map_from_big_sources_and_validation(tmp_path: Path) -> None:
         open_map_from_big(arc_path, "maps/demo/demo.map", max_bytes=True)
     with pytest.raises(ValueError, match="between 1 and"):
         open_map_from_big(arc_path, "maps/demo/demo.map", max_bytes=0)
+    with pytest.raises(MapSecurityError):
+        open_map_from_big(arc_path, "maps/demo/demo.map", max_bytes=16)
+
+    for bad_bool in (True, False):
+        with pytest.raises(TypeError, match="integer or None"):
+            open_ini_from_big(arc_path, "maps/demo/demo.map", max_bytes=bad_bool)
+        with pytest.raises(TypeError, match="integer or None"):
+            open_str_from_big(arc_path, "maps/demo/demo.map", max_bytes=bad_bool)
+        with pytest.raises(TypeError, match="integer or None"):
+            open_lua_from_big(arc_path, "maps/demo/demo.map", max_bytes=bad_bool)
 
 
 def test_map_stage_and_transform_archive(tmp_path: Path) -> None:
@@ -84,10 +104,13 @@ def test_map_stage_and_transform_archive(tmp_path: Path) -> None:
     assert mf.was_compressed
     assert mf.objects()[0].type_name == "RohanPeasant"
 
-    # compressed=None preserves original compression flag
+    # compressed=None preserves original compression flag and raw bytes verbatim on no-op
     preserve = MapStage()
     rebuilt = preserve.apply("maps/demo/demo.map", mf.to_bytes(compressed=False))
     assert not open_map(rebuilt).was_compressed
+
+    orig_compressed = mf.to_bytes(compressed=True)
+    assert preserve.apply("maps/demo/demo.map", orig_compressed) == orig_compressed
 
 
 def test_archive_editor_map_lifecycle_and_dirty_tracking(tmp_path: Path) -> None:
@@ -98,6 +121,10 @@ def test_archive_editor_map_lifecycle_and_dirty_tracking(tmp_path: Path) -> None
     with ArchiveEditor(arc_path) as editor:
         with pytest.raises(MapParseError, match="Expected a '.map'"):
             editor.open_map("data/ini/bad.ini")
+        with pytest.raises(TypeError, match="integer or None"):
+            editor.open_map("maps/demo/demo.map", max_bytes=True)
+        with pytest.raises(MapSecurityError):
+            editor.open_map("maps/demo/demo.map", max_bytes=16)
 
         mf1 = editor.open_map("maps/demo/demo.map")
         mf2 = editor.open_map("MAPS\\DEMO\\DEMO.MAP")
@@ -106,6 +133,16 @@ def test_archive_editor_map_lifecycle_and_dirty_tracking(tmp_path: Path) -> None
         assert not editor.is_staged("maps/demo/demo.map")
         assert editor.staged_entries == []
         assert open_map(editor.preview_entry_bytes("maps/demo/demo.map")).was_compressed
+
+        # No-op MapStage on a compressed map preserves raw bytes without dirtying editor
+        editor.apply_stage(MapStage())
+        assert not editor.has_changes
+
+        # Toggling compression override back to original state clears dirty flag
+        editor.edit_map("maps/demo/demo.map", lambda _mf: None, compressed=False)
+        assert editor.has_changes
+        editor.edit_map("maps/demo/demo.map", lambda _mf: None, compressed=True)
+        assert not editor.has_changes
 
         # Unchanged map falls through _read_current_bytes cleanly
         rebuilt_clean = editor.to_memory()

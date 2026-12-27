@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -39,6 +40,14 @@ namespace {
         const std::size_t old_size = out.size();
         out.resize(old_size + sizeof(le));
         std::memcpy(out.data() + old_size, &le, sizeof(le));
+    }
+
+    void append_ascii_u16(std::vector<std::uint8_t>& out, std::string_view text) {
+        const std::uint16_t len = lotm::core::to_little_endian(static_cast<std::uint16_t>(text.size()));
+        const std::size_t old_size = out.size();
+        out.resize(old_size + sizeof(len));
+        std::memcpy(out.data() + old_size, &len, sizeof(len));
+        out.insert(out.end(), text.begin(), text.end());
     }
 
     [[nodiscard]] MapFile make_empty_map() {
@@ -744,5 +753,116 @@ TEST_CASE("lotm::map MapBuilder builds playable BFME2 (default) and BFME1 maps",
         CHECK_THROWS_AS(b.set_terrain_textures({}), std::invalid_argument);
         CHECK_THROWS_AS(b.add_player_start(0u, 0.0f, 0.0f), std::invalid_argument);
         CHECK_THROWS_AS(b.add_player_start(9u, 0.0f, 0.0f), std::invalid_argument);
+    }
+
+    SECTION("Enforces MapValidationError on side/script/build_lists mismatch, derives factions, and matches build_bytes") {
+        MapBuilder b(8u, 8u, 1u);
+        b.set_scripts({ MapScriptList{} }); // 1 vs 3 default sides
+        CHECK_THROWS_AS((void)b.build(), MapValidationError);
+        CHECK_THROWS_AS((void)b.build_bytes(false), MapValidationError);
+
+        MapBuilder b2(8u, 8u, 1u);
+        b2.set_build_lists({ MapBuildListEntry{ "Custom", 0u, {} } }); // 1 vs 3 default sides
+        CHECK_THROWS_AS((void)b2.build(), MapValidationError);
+
+        // Derived BuildLists faction names strip leading "Faction" prefix
+        const MapFile derived = MapBuilder(8u, 8u, 1u).build();
+        const auto bl = decode_build_lists(derived);
+        REQUIRE(bl.size() == 3u);
+        CHECK(bl[0].faction_name == "UNKNOWN");
+        CHECK(bl[1].faction_name == "Civilian");
+        CHECK(bl[2].faction_name == "Neutral");
+
+        // Explicit set_build_lists and build_bytes parity
+        MapBuilder b3(8u, 8u, 1u);
+        b3.set_build_lists({
+            MapBuildListEntry{ "UNKNOWN", 0u, {} },
+            MapBuildListEntry{ "Men", 0u, {} },
+            MapBuildListEntry{ "Isengard", 0u, {} },
+        });
+        CHECK(b3.build_bytes(false) == b3.build().to_bytes(false));
+        const auto explicit_bl = decode_build_lists(b3.build());
+        REQUIRE(explicit_bl.size() == 3u);
+        CHECK(explicit_bl[1].faction_name == "Men");
+        CHECK(explicit_bl[2].faction_name == "Isengard");
+    }
+
+    SECTION("Throws MapParseError on malformed Objects, corrupt pure containers, and rolls back WorldInfo TOC") {
+        // Malformed Object with truncated trailing Dict
+        MapFile mf = MapBuilder(8u, 8u, 1u).build();
+        const std::uint32_t obj_id = mf.ensure_toc_entry("Object");
+        std::vector<std::uint8_t> bad_obj_payload(20u, 0u);
+        append_ascii_u16(bad_obj_payload, "GondorSoldier");
+        bad_obj_payload.push_back(0x05u); // truncated Dict pair_count
+        MapChunk bad_obj;
+        bad_obj.id = obj_id;
+        bad_obj.name = "Object";
+        bad_obj.version = 3u;
+        bad_obj.data = std::move(bad_obj_payload);
+        bad_obj.data_size = static_cast<std::uint32_t>(bad_obj.data.size());
+        auto* objs = mf.find_chunk("ObjectsList");
+        REQUIRE(objs != nullptr);
+        objs->is_container = true;
+        objs->children = { bad_obj };
+        CHECK_THROWS_AS((void)decode_objects(mf), MapParseError);
+
+        // Corrupted pure container chunks (!is_container && !data.empty())
+        for (const char* name : { "ObjectsList", "MPPositionList", "PlayerScriptsList" }) {
+            MapFile cmf = MapBuilder(8u, 8u, 1u).build();
+            auto* c = cmf.find_chunk(name);
+            REQUIRE(c != nullptr);
+            c->is_container = false;
+            c->children.clear();
+            c->data = { 0xDEu, 0xADu, 0xBEu, 0xEFu };
+            c->data_size = 4u;
+            if (std::string_view(name) == "ObjectsList") {
+                CHECK_THROWS_AS((void)decode_objects(cmf), MapParseError);
+            }
+            else if (std::string_view(name) == "MPPositionList") {
+                CHECK_THROWS_AS((void)decode_mp_positions(cmf), MapParseError);
+            }
+            else {
+                CHECK_THROWS_AS((void)decode_player_scripts(cmf), MapParseError);
+            }
+        }
+
+        // Corrupted ScriptList inside PlayerScriptsList
+        {
+            MapFile cmf = MapBuilder(8u, 8u, 1u).build();
+            auto* psl = cmf.find_chunk("PlayerScriptsList");
+            REQUIRE(psl != nullptr);
+            REQUIRE(!psl->children.empty());
+            psl->children[0].is_container = false;
+            psl->children[0].children.clear();
+            psl->children[0].data = { 0x01u, 0x02u };
+            psl->children[0].data_size = 2u;
+            CHECK_THROWS_AS((void)decode_player_scripts(cmf), MapParseError);
+        }
+
+        // set_world_info rolls back TOC entries when encode_dict_entries fails mid-call
+        {
+            MapFile rm;
+            const std::size_t before = rm.toc().size();
+            const std::vector<MapDictEntry> bad_entries = {
+                { 0u, "ValidNewKey", MapDictValueType::Bool, true },
+                { 0u, "BadTypeKey", MapDictValueType::Int, std::string("wrong-type") },
+            };
+            CHECK_THROWS_AS(set_world_info(rm, bad_entries), MapParseError);
+            CHECK(rm.toc().size() == before);
+            CHECK(rm.name_to_id().find("ValidNewKey") == rm.name_to_id().end());
+        }
+    }
+
+    SECTION("Disassembler uses classic locale and op_id fallback for unresolved opcodes") {
+        MapScript sc;
+        sc.name = "LocaleTest";
+        sc.is_active = true;
+        MapAction act;
+        act.name = "";
+        act.name_key_id = 42u;
+        act.params.push_back(MapScriptParam{ 0u, 0, 1.5f, "", 0.0f, 0.0f, 0.0f });
+        sc.actions.push_back(act);
+        const std::string text = disassemble_script(sc);
+        CHECK(text.find("<op_id_42>(1.5)") != std::string::npos);
     }
 }

@@ -130,6 +130,16 @@ def test_encode_tga_channels_and_orientation() -> None:
     assert tga_rgba[17] == 0x28
     assert tga_rgba[18:] == bytes([30, 20, 10, 200, 60, 50, 40, 250])
 
+    # Explicit flip_y=True reverses rows before PNG and TGA encoding
+    flipped_png = encode_png(2, 2, bytes([1, 2, 3, 4]), color_type=0, flip_y=True)
+    flipped_chunks = _parse_png_chunks(flipped_png)
+    assert zlib.decompress(flipped_chunks[1][1]) == b"\x00\x03\x04\x00\x01\x02"
+
+    flipped_tga = encode_tga(
+        2, 2, bytes([1, 2, 3, 4]), channels=1, top_down=True, flip_y=True
+    )
+    assert flipped_tga[18:] == bytes([3, 4, 1, 2])
+
 
 def test_encode_tga_validation() -> None:
     """Reject out-of-range dimensions, booleans, invalid channels, and length mismatches."""
@@ -195,6 +205,24 @@ def test_export_heightmap_variants_and_errors(tmp_path: Path) -> None:
     )
     assert raw_8.read_bytes()[18:] == bytes([3, 4, 1, 2])
 
+    # Pre-rendered Buffer (including memoryview) defaults to flip_y=False (no double-flip)
+    buf_default = export_heightmap(
+        memoryview(bytes([1, 2, 3, 4])),
+        2,
+        2,
+        tmp_path / "hm_buf_default.tga",
+    )
+    assert buf_default.read_bytes()[18:] == bytes([1, 2, 3, 4])
+
+    buf_flipped = export_heightmap(
+        memoryview(bytes([1, 2, 3, 4])),
+        2,
+        2,
+        tmp_path / "hm_buf_flipped.tga",
+        flip_y=True,
+    )
+    assert buf_flipped.read_bytes()[18:] == bytes([3, 4, 1, 2])
+
     with pytest.raises(ValueError, match="positive integers"):
         export_heightmap([0], 0, 1, tmp_path / "bad.png")
     with pytest.raises(ValueError, match="Unsupported image format"):
@@ -224,6 +252,23 @@ def test_export_minimap_and_atomic_cleanup(
     rgba = bytes([10, 20, 30, 255, 40, 50, 60, 128])
     mini_tga = export_minimap(rgba, 2, 1, tmp_path / "mini.tga", channels=4)
     assert mini_tga.read_bytes()[17] == 0x28
+
+    # memoryview Buffer + explicit flip_y=True on minimap export
+    rgb_2x2 = bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    mini_flipped = export_minimap(
+        memoryview(rgb_2x2),
+        2,
+        2,
+        tmp_path / "mini_flip.tga",
+        channels=3,
+        flip_y=True,
+    )
+    assert mini_flipped.read_bytes()[18:] == bytes(
+        [9, 8, 7, 12, 11, 10, 3, 2, 1, 6, 5, 4]
+    )
+
+    with pytest.raises(ValueError, match="cannot be a directory"):
+        write_atomic_bytes(tmp_path, b"abc")
 
     with pytest.raises(ValueError, match="Unsupported minimap channel count"):
         export_minimap(rgb, 2, 1, tmp_path / "bad.png", channels=1)
