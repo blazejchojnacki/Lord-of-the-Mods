@@ -476,10 +476,7 @@ def test_dict_chunk_world_script_roundtrip_and_builder() -> None:
 
     explicit_bl = MapBuildListEntry(faction_name="Gondor", items=[side_item])
     mismatch_bl = (
-        MapBuilder(8, 8, 1)
-        .add_side(side)
-        .add_side(side)
-        .set_build_lists([explicit_bl])
+        MapBuilder(8, 8, 1).add_side(side).add_side(side).set_build_lists([explicit_bl])
     )
     with pytest.raises(MapValidationError):
         mismatch_bl.build()
