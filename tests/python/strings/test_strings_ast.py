@@ -207,11 +207,16 @@ def test_str_document_wildcard_queries_mutations_and_remove() -> None:
     # Invalid argument types for remove() raise TypeError
     invalid_str: Any = "OBJECT:GondorArcher"
     invalid_bytes: Any = b"OBJECT:GondorArcher"
+    invalid_bytearray: Any = bytearray(b"OBJECT:GondorArcher")
     invalid_seq: Any = [12345]
-    with pytest.raises(TypeError, match="not str/bytes"):
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
         doc.remove(invalid_str)
-    with pytest.raises(TypeError, match="not str/bytes"):
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
         doc.remove(invalid_bytes)
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
+        doc.remove(invalid_bytearray)
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
+        doc.remove(bytearray())  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="Expected StrEntry, CommentNode"):
         doc.remove(invalid_seq)
 

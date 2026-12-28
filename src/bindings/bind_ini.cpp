@@ -199,8 +199,9 @@ namespace lotm::python {
                 .def("remove", [](ContainerT& self, const nb::sequence& targets) {
                 if (nb::isinstance<nb::str>(targets) ||
                     nb::isinstance<nb::bytes>(targets) ||
+                    nb::isinstance<nb::bytearray>(targets) ||
                     nb::isinstance<lotm::ini::ConstructFile>(targets)) {
-                    throw nb::type_error("remove() expects AST node reference(s) from find_block()/find_all(), not str/bytes/ConstructFile.");
+                    throw nb::type_error("remove() expects AST node reference(s) from find_block()/find_all(), not str/bytes/bytearray/ConstructFile.");
                 }
                 std::vector<const void*> ptrs;
                 ptrs.reserve(nb::len(targets));

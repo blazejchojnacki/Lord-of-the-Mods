@@ -1455,15 +1455,20 @@ def test_remove_by_identity_all_node_types_and_validation() -> None:
     assert doc.remove(hero) is True
     assert len(doc) == 0
 
-    # Validation: str, bytes, and non-AST objects raise TypeError
+    # Validation: str, bytes, bytearray, and non-AST objects raise TypeError
     bad_str: Any = "Object"
     bad_bytes: Any = b"Object"
+    bad_bytearray: Any = bytearray(b"Object")
     bad_int: Any = 42
     bad_seq: Any = [ini.CommentNode("; ok"), 99]
-    with pytest.raises(TypeError, match="not str/bytes"):
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
         doc.remove(bad_str)
-    with pytest.raises(TypeError, match="not str/bytes"):
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
         doc.remove(bad_bytes)
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
+        doc.remove(bad_bytearray)
+    with pytest.raises(TypeError, match="not str/bytes/bytearray"):
+        doc.remove(bytearray())  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         doc.remove(bad_int)
     with pytest.raises(TypeError, match="Expected an INI AST node"):
@@ -1558,7 +1563,7 @@ def test_move_to_cross_container_identity_gc_and_errors() -> None:
     ):
         src_doc.move_to(hero_b, bad_dst)
     bad_remove_doc: Any = src_doc
-    with pytest.raises(TypeError, match="not str/bytes/ConstructFile"):
+    with pytest.raises(TypeError, match="not str/bytes/bytearray/ConstructFile"):
         src_doc.remove(bad_remove_doc)
 
     # Leading '=' StructuredValue query must not match ConstructClass rules, and 9+ token queries return False/empty

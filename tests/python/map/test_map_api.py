@@ -262,6 +262,8 @@ def test_refpack_compress_decompress_and_validation(
 
     with pytest.raises(MapSecurityError, match="exceeds maximum limit"):
         _read_source_bytes(map_path, max_bytes=1)
+    with pytest.raises(MapSecurityError, match="Map buffer size"):
+        _read_source_bytes(bytearray(b"0123456789"), max_bytes=4)
 
 
 def test_dict_chunk_world_script_roundtrip_and_builder() -> None:

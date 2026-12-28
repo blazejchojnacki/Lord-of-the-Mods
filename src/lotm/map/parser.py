@@ -66,11 +66,12 @@ def _read_source_bytes(
     with memoryview(source) as view:
         if not view.c_contiguous:
             raise ValueError("Map byte buffer must be C-contiguous.")
-        raw = view.cast("B").tobytes()
-    if len(raw) > effective_limit:
-        raise _core_map.MapSecurityError(
-            f"Map buffer size ({len(raw)} bytes) exceeds maximum limit ({effective_limit} bytes)."
-        )
+        if view.nbytes > effective_limit:
+            raise _core_map.MapSecurityError(
+                f"Map buffer size ({view.nbytes} bytes) exceeds maximum limit ({effective_limit} bytes)."
+            )
+        with view.cast("B") as byte_view:
+            raw = byte_view.tobytes()
     return raw
 
 

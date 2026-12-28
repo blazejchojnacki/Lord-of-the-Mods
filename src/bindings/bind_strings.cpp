@@ -340,8 +340,10 @@ namespace lotm::python {
                 nb::arg("target"),
                 "Removes a single StatementNode by exact C++ object identity")
             .def("remove", [](lotm::strings::StrDocument& self, const nb::sequence& targets) {
-            if (nb::isinstance<nb::str>(targets) || nb::isinstance<nb::bytes>(targets)) {
-                throw nb::type_error("remove() expects AST node reference(s) from find_entry()/find_all(), not str/bytes.");
+            if (nb::isinstance<nb::str>(targets) ||
+                nb::isinstance<nb::bytes>(targets) ||
+                nb::isinstance<nb::bytearray>(targets)) {
+                throw nb::type_error("remove() expects AST node reference(s) from find_entry()/find_all(), not str/bytes/bytearray.");
             }
             std::vector<const void*> ptrs;
             ptrs.reserve(nb::len(targets));

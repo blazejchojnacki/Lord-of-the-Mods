@@ -49,14 +49,17 @@ namespace lotm::map {
 
         [[nodiscard]] std::uint32_t compute_children_data_size(
             const std::vector<MapChunk>& children
-        ) noexcept {
+        ) {
+            constexpr std::uint64_t kMaxU32 = (std::numeric_limits<std::uint32_t>::max)();
             std::uint64_t total = 0;
             for (const auto& child : children) {
-                total += 10ULL + static_cast<std::uint64_t>(child.data_size);
+                const std::uint64_t entry_size = 10ULL + static_cast<std::uint64_t>(child.data_size);
+                if (entry_size > kMaxU32 - total) {
+                    throw MapSecurityError("Child chunk container size exceeds 32-bit chunk limit.");
+                }
+                total += entry_size;
             }
-            return total <= (std::numeric_limits<std::uint32_t>::max)()
-                ? static_cast<std::uint32_t>(total)
-                : (std::numeric_limits<std::uint32_t>::max)();
+            return static_cast<std::uint32_t>(total);
         }
 
         [[nodiscard]] std::int32_t checked_round_i32(float value) {
