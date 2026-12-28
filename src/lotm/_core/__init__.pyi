@@ -9,7 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from typing import Literal, TypeAlias
 
-from . import big, ini, lua, strings
+from . import big, ini, lua, map, strings
 
 LineEndingLiteral: TypeAlias = Literal["\r\n", "\n"]
 
@@ -43,5 +43,6 @@ __all__ = [
     "encode_text",
     "ini",
     "lua",
+    "map",
     "strings",
 ]

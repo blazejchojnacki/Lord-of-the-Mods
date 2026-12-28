@@ -66,35 +66,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: Run C++ Code Coverage (OpenCppCoverage)
-        run: |
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --export_type binary:cpp_big.cov `
-            -- .\build\tests\lotm_big_tests.exe
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_big.cov `
-            --export_type binary:cpp_ini.cov `
-            -- .\build\tests\lotm_ini_tests.exe
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_ini.cov `
-            --export_type binary:cpp_strings.cov `
-            -- .\build\tests\lotm_strings_tests.exe
-          & "C:\Program Files\OpenCppCoverage\OpenCppCoverage.exe" `
-            --sources "${{ github.workspace }}\src" `
-            --sources "${{ github.workspace }}\include" `
-            --excluded_sources "${{ github.workspace }}\tests" `
-            --input_coverage cpp_strings.cov `
-            --export_type cobertura:cpp-coverage.xml `
-            --export_type html:coverage_cpp `
-            -- .\build\tests\lotm_lua_tests.exe
+        run: python tools/cpp_test_coverage.py --suite all --cobertura cpp-coverage.xml --keep-html coverage_cpp
 
       - name: Upload C++ Coverage Report
         uses: actions/upload-artifact@v4
@@ -178,6 +150,10 @@ jobs:
           lotm lua check --help
           lotm lua fix --help
           lotm lua inspect --help
+          lotm map --help
+          lotm map check --help
+          lotm map fix --help
+          lotm map inspect --help
           lotm strings --help
           lotm strings check --help
           lotm strings fix --help
@@ -222,5 +198,6 @@ jobs:
           lotm --version
           lotm --help | Out-Null
           lotm lua --help | Out-Null
+          lotm map --help | Out-Null
           lotm-big --help | Out-Null
           python -c "import importlib, pkgutil, types, lotm; assert lotm.__version__; exported = {n for n in lotm.__all__ if isinstance(getattr(lotm, n), types.ModuleType)}; pkgs = {m.name for m in pkgutil.iter_modules(lotm.__path__) if m.ispkg and not m.name.startswith('_')}; assert exported == pkgs and pkgs, (exported, pkgs); [importlib.import_module(f'lotm.{n}') for n in sorted(pkgs)]"

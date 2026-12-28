@@ -31,10 +31,12 @@ def test_pipeline_public_exports() -> None:
         "LuaAstStage",
         "LuaFormatStage",
         "LuaValidateStage",
+        "MapStage",
         "StrAstStage",
         "TransformResult",
         "open_ini_from_big",
         "open_lua_from_big",
+        "open_map_from_big",
         "open_str_from_big",
         "transform_archive",
     }

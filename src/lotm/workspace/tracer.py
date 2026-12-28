@@ -62,7 +62,7 @@ class ConstructReference:
         Matched construct symbol token as written at the reference site.
     source_entry : WorkspaceEntry
         File containing the reference.
-    context : Literal["statement", "block_header", "define_value", "script"]
+    context : Literal["statement", "block_header", "define_value", "script", "map"]
         AST context where the reference occurred.
     text : str
         Statement, block header, ``#define`` line, or script line containing the reference.
@@ -500,6 +500,7 @@ def collect_all_str_references(
     *,
     include_scripts: bool = True,
     include_ui: bool = True,
+    include_maps: bool = True,
     scan_binaries: bool = False,
     binary_paths: Sequence[str | os.PathLike[str]] = (),
     progress_callback: ProgressCallback | None = None,
@@ -515,6 +516,8 @@ def collect_all_str_references(
         Whether to also scan ``BeginScript`` lines outside comments.
     include_ui : bool, default=True
         Whether to include ``.apt`` and ``.const`` UI references (``context="ui"``).
+    include_maps : bool, default=True
+        Whether to include ``.map`` localization key references (``context="map"``).
     scan_binaries : bool, default=False
         If True, also scan unpacked binaries (``game.dat``, ``*.exe``, ``*.dll``) in the
         workspace root for localization keys (``context="binary"``).
@@ -659,6 +662,9 @@ def collect_all_str_references(
     if include_ui:
         results.extend(index.ui_str_references)
 
+    if include_maps:
+        results.extend(index.map_str_references)
+
     if scan_binaries or binary_paths:
         results.extend(
             _collect_binary_str_references(
@@ -678,6 +684,7 @@ def trace_construct_usage(
     block_class: str | None = None,
     case_sensitive: bool = False,
     include_scripts: bool = True,
+    include_maps: bool = True,
     virtual_root: str | os.PathLike[str] | None = None,
     strict: bool = False,
     filter_pattern: str = "*",
@@ -700,6 +707,8 @@ def trace_construct_usage(
         Whether symbol matching is case-sensitive.
     include_scripts : bool, default=True
         Whether to include matches inside ``BeginScript`` blocks (including quoted strings).
+    include_maps : bool, default=True
+        Whether to include references extracted from ``.map`` files (``context="map"``).
     virtual_root : str | os.PathLike[str] | None, default=None
         Optional ``#include`` virtual root override when building a new index.
     strict : bool, default=False
@@ -795,6 +804,36 @@ def trace_construct_usage(
                         )
                     )
 
+    if include_maps:
+        target_cmp = trimmed if case_sensitive else trimmed.lower()
+        map_entries_by_key = {e.key: e for e in index.map_entries}
+        for map_key, map_ref_set in index.map_references.items():
+            map_entry = map_entries_by_key[map_key]
+            for category, values in (
+                ("objects", map_ref_set.objects),
+                ("audio_events", map_ref_set.audio_events),
+                ("upgrades", map_ref_set.upgrades),
+                ("sciences", map_ref_set.sciences),
+                ("special_powers", map_ref_set.special_powers),
+                ("terrain_textures", map_ref_set.terrain_textures),
+            ):
+                for val in values:
+                    if (val if case_sensitive else val.lower()) == target_cmp:
+                        refs.append(
+                            ConstructReference(
+                                name=val,
+                                source_entry=map_entry,
+                                context="map",
+                                text=f"{category}:{val}",
+                                property_key=category,
+                                enclosing_construct=None,
+                                block_path=(),
+                                source_line=0,
+                                source_end_line=0,
+                                node_path=(),
+                            )
+                        )
+
     return ConstructTraceResult(
         target=trimmed,
         block_class=block_class,
@@ -811,6 +850,7 @@ def trace_str_usage(
     case_sensitive: bool = False,
     include_scripts: bool = True,
     include_ui: bool = True,
+    include_maps: bool = True,
     scan_binaries: bool = False,
     binary_paths: Sequence[str | os.PathLike[str]] = (),
     virtual_root: str | os.PathLike[str] | None = None,
@@ -821,7 +861,7 @@ def trace_str_usage(
 ) -> StrTraceResult:
     """
     Trace where a ``.str`` localization key (e.g. ``"OBJECT:GondorAragorn"``) or category
-    is defined and referenced across ``.ini``, ``.inc``, ``.apt``/``.const`` UI, and optional binaries.
+    is defined and referenced across ``.ini``, ``.inc``, ``.apt``/``.const`` UI, ``.map`` files, and optional binaries.
 
     Parameters
     ----------
@@ -837,6 +877,8 @@ def trace_str_usage(
         Whether to include matches inside ``BeginScript`` blocks.
     include_ui : bool, default=True
         Whether to include ``.apt`` and ``.const`` UI references (``context="ui"``).
+    include_maps : bool, default=True
+        Whether to include ``.map`` localization key references (``context="map"``).
     scan_binaries : bool, default=False
         If True, also scan workspace root binaries (``game.dat``, ``*.exe``, ``*.dll``).
     binary_paths : Sequence[str | os.PathLike[str]], default=()
@@ -898,6 +940,7 @@ def trace_str_usage(
         index,
         include_scripts=include_scripts,
         include_ui=include_ui,
+        include_maps=include_maps,
         scan_binaries=scan_binaries,
         binary_paths=binary_paths,
         progress_callback=progress_callback,

@@ -183,6 +183,7 @@ def test_workspace_public_exports() -> None:
         "IncludeStatus",
         "LoadLayer",
         "LoadLayerKind",
+        "MAP_EXTENSIONS",
         "MissingConstructReference",
         "MissingScriptReference",
         "OverlayShadowDiagnostic",

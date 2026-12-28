@@ -1,7 +1,7 @@
 # Lord-of-the-Mods
 # Command-Line Interface (CLI)
 
-`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, and check, fix, and inspect SAGE `.ini`/`.inc` configuration files, `.lua` script files, and `.str` localisation files.
+`lotm` provides terminal commands to inspect, pack, extract, and compare EA BIG4 archives, and check, fix, and inspect SAGE `.ini`/`.inc` configuration files, `.lua` script files, `.map` world data files, and `.str` localisation files.
 
 ## 1. Quick Reference
 
@@ -17,6 +17,9 @@
 | `lotm lua check <target> [--syntax] [--lint] [--format] [--diff] [--lua-version <ver>] [--allow-ini-comments] [-o <report>] [flags]` | Read-only syntax, dialect-compatibility, SAGE API lint, and formatting check for `.lua` files or directories |
 | `lotm lua fix [target] [--format] [--minify] [--to-utf8] [--lua-version <ver>] [--allow-ini-comments] [flags]` | Format, minify, or re-encode `.lua` files (prints help when invoked without action flags) |
 | `lotm lua inspect <file> [--strict] [--show-warnings] [--warn-as-error] [--lua-version <ver>] [--allow-ini-comments]` | Display Lua dialect, functions, call sites, SAGE API usage, and diagnostics |
+| `lotm map check <target> [--no-recursive] [--max-bytes <n>]` | Read-only validation for `.map` files or directories |
+| `lotm map fix [target] [--compress\|--decompress] [--replace-object OLD=NEW] [--disable-script NAME] [--enable-script NAME] [-o <out>] [--dry-run] [--max-bytes <n>]` | Compress/decompress or patch `.map` objects and scripts (prints help when invoked without action flags) |
+| `lotm map inspect <target> [--no-recursive] [--chunks] [--world-info] [--objects] [--references] [--scripts] [--max-bytes <n>]` | Display `.map` structure, chunk versions, world info, objects, references, or disassembled scripts |
 | `lotm strings check <target> [--syntax] [--warnings] [--format] [--diff] [-o <report>] [flags]` | Read-only syntax, duplicate-key warning, and formatting check for `.str` files or directories |
 | `lotm strings fix [target] [--format] [--to-utf8] [-o <out>] [--strict] [--dry-run] [--diff] [flags]` | Format or re-encode `.str` files (prints help when invoked without action flags) |
 | `lotm strings inspect <file> [--strict]` | Display `.str` entry counts, category breakdown, and structural errors |
@@ -286,3 +289,58 @@ lotm lua inspect "mod_workspace/data/scripts/scripts.lua" --show-warnings --lua-
 * `--warn-as-error`: Display warnings and fail with a non-zero status code if any are present.
 * `--allow-ini-comments`: Treat `;` and `//` outside strings as SAGE INI line comments.
 * `--lua-version`: Target Lua dialect version (default: `4.0`).
+
+---
+
+## 15. Validating Maps (`lotm map check`)
+
+Validates a single `.map` file or directory tree in strictly read-only mode, checking `EAR\0` RefPack streams, `CkMp` framing, standard world/script/terrain chunks, and security bounds.
+
+```powershell
+lotm map check "mod_workspace/maps" --max-bytes 134217728
+```
+
+**Options:**
+* `target`: Path to a `.map` file or directory (Positional, Required).
+* `--no-recursive`: Only check `.map` files directly inside `target`.
+* `--max-bytes`: Optional maximum allowed compressed/uncompressed map byte size (`1..268435456`).
+
+---
+
+## 16. Patching & Converting Maps (`lotm map fix`)
+
+Applies explicit transformations atomically in-place (or to `-o <out>`). When invoked without any action flag (`--compress`, `--decompress`, `--replace-object`, `--disable-script`, `--enable-script`), prints help text and exits with code `0` without modifying disk.
+
+```powershell
+lotm map fix "maps/mymap.map" --decompress --dry-run
+lotm map fix "maps/mymap.map" --compress --replace-object "OldTree=NewTree" --disable-script "DebugIntro" -o "out/mymap.map"
+```
+
+**Options:**
+* `target`: Path to the target `.map` file (Positional; required when an action flag is supplied).
+* `--compress` / `--decompress`: Mutually exclusive output format switches (`EAR\0` RefPack vs. raw `CkMp`).
+* `--replace-object OLD=NEW`: Replace matching placed object template names in `ObjectsList` (repeatable).
+* `--disable-script NAME` / `--enable-script NAME`: Set `is_active` on matching script names recursively across nested `ScriptGroup` trees (repeatable; conflicting names fail).
+* `-o`, `--output`: Destination `.map` path (defaults to atomic in-place update).
+* `--dry-run`: Report planned edits without writing any file.
+* `--max-bytes`: Optional maximum allowed map byte size (`1..268435456`).
+
+---
+
+## 17. Inspecting Maps (`lotm map inspect`)
+
+Displays structural metadata for a `.map` file or directory summary, with optional chunk, `WorldInfo`, object template, asset reference, and script disassembly views.
+
+```powershell
+lotm map inspect "maps/mymap.map" --chunks --world-info --objects --references --scripts
+```
+
+**Options:**
+* `target`: Path to a `.map` file or directory (Positional, Required).
+* `--no-recursive`: Only inspect `.map` files directly inside `target` when inspecting a directory.
+* `--chunks`: List top-level `CkMp` chunks, versions, sizes, and child counts.
+* `--world-info`: Print decoded `WorldInfo` `Dict` entries.
+* `--objects`: Print placed object template counts.
+* `--references`: Extract and print cross-file asset references (`Object`, `Terrain`, `Audio`, `Upgrade`, `Science`, `SpecialPower`, `STR`).
+* `--scripts`: Disassemble `PlayerScriptsList` scripts.
+* `--max-bytes`: Optional maximum allowed map byte size (`1..268435456`).

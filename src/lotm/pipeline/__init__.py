@@ -19,6 +19,7 @@ from .editor import (
 from .openers import (
     open_ini_from_big,
     open_lua_from_big,
+    open_map_from_big,
     open_str_from_big,
 )
 from .stages import (
@@ -28,6 +29,7 @@ from .stages import (
     LuaAstStage,
     LuaFormatStage,
     LuaValidateStage,
+    MapStage,
     StrAstStage,
 )
 
@@ -41,10 +43,12 @@ __all__ = [
     "LuaAstStage",
     "LuaFormatStage",
     "LuaValidateStage",
+    "MapStage",
     "StrAstStage",
     "TransformResult",
     "open_ini_from_big",
     "open_lua_from_big",
+    "open_map_from_big",
     "open_str_from_big",
     "transform_archive",
 ]

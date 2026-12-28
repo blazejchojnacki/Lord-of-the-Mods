@@ -20,5 +20,21 @@ target_compile_options(lotm_ini_validator PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
 )
 
+add_executable(lotm_map_inspector
+    map_inspector.cpp
+)
+
+target_link_libraries(lotm_map_inspector PRIVATE
+    lotm_map
+    lotm_big
+)
+
+target_compile_features(lotm_map_inspector PRIVATE cxx_std_20)
+
+target_compile_options(lotm_map_inspector PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive->
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
+)
+
 # cmake -B build -G Ninja -DLOTM_BUILD_TOOLS=ON
-# ninja -C build lotm_ini_validator
+# ninja -C build lotm_ini_validator lotm_map_inspector

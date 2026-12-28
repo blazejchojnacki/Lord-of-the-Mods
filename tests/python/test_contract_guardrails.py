@@ -10,15 +10,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import ast
+import importlib
 import pkgutil
 import re
+import tomllib
 import types
 from pathlib import Path
 
 import pytest
 
 import lotm
-from lotm import _core, big, game_ui, ini, lua, strings, workspace
+from lotm import _core, big, game_ui, ini, lua, pipeline, strings, workspace
+from lotm import map as lotm_map
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"
@@ -158,6 +161,11 @@ def test_exception_hierarchy_contract() -> None:
     assert issubclass(game_ui.GameUiError, RuntimeError)
     assert issubclass(ini.IniError, ValueError)
     assert issubclass(lua.LuaError, ValueError)
+    assert issubclass(lotm_map.MapError, ValueError)
+    assert issubclass(lotm_map.MapParseError, lotm_map.MapError)
+    assert issubclass(lotm_map.MapIoError, lotm_map.MapError)
+    assert issubclass(lotm_map.MapSecurityError, lotm_map.MapError)
+    assert issubclass(lotm_map.MapValidationError, lotm_map.MapError)
     assert issubclass(strings.StrError, ValueError)
     assert issubclass(workspace.WorkspaceCancelledError, RuntimeError)
     assert issubclass(workspace.WorkspaceDocumentsReleasedError, RuntimeError)
@@ -195,6 +203,67 @@ def test_all_python_modules_declare_future_annotations() -> None:
             if not has_future:
                 missing.append(py_file.relative_to(REPO_ROOT).as_posix())
     assert not missing, f"Missing 'from __future__ import annotations' in: {missing}"
+
+
+def test_subpackages_do_not_reexport_submodules_in_all() -> None:
+    """Ensure public domain subpackages do not leak internal submodule objects in __all__."""
+    offenders: list[str] = []
+    for mod in pkgutil.iter_modules(lotm.__path__):
+        if not mod.ispkg or mod.name.startswith("_"):
+            continue
+        subpkg = importlib.import_module(f"lotm.{mod.name}")
+        for sym in getattr(subpkg, "__all__", ()):
+            if isinstance(getattr(subpkg, sym, None), types.ModuleType):
+                offenders.append(f"lotm.{mod.name}.{sym}")
+    assert not offenders, f"Submodules leaked in __all__: {offenders}"
+
+
+def test_max_bytes_rejects_bool_across_domains() -> None:
+    """Ensure max_bytes=True/False raises TypeError across native and Python entrypoints."""
+    for bad_bool in (True, False):
+        with pytest.raises(TypeError):
+            ini.parse_ini("a.ini", file_content=b"", max_bytes=bad_bool)
+        with pytest.raises(TypeError):
+            strings.parse_str("a.str", file_content=b"", max_bytes=bad_bool)
+        with pytest.raises(TypeError):
+            lua.parse_lua("a.lua", file_content=b"", max_bytes=bad_bool)
+        with pytest.raises(TypeError):
+            lotm_map.open_map(b"CkMp", max_bytes=bad_bool)
+        with pytest.raises(TypeError):
+            lotm_map.extract_map_references(b"CkMp", max_bytes=bad_bool)
+        with pytest.raises(TypeError):
+            game_ui.extract_apt_strings(b"", max_bytes=bad_bool)
+        with pytest.raises(TypeError):
+            pipeline.open_map_from_big("missing.big", "maps/a.map", max_bytes=bad_bool)
+
+
+def test_coverage_xml_excluded_from_git_and_sdist() -> None:
+    """Ensure coverage XML artifacts are gitignored and excluded from sdist packaging."""
+    gitignore_lines = {
+        line.strip()
+        for line in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    sdist_exclude = set(pyproject["tool"]["scikit-build"]["sdist"]["exclude"])
+    for artifact in ("coverage.xml", "cpp-coverage.xml"):
+        assert artifact in gitignore_lines, f"{artifact} missing from .gitignore"
+        assert artifact in sdist_exclude, (
+            f"{artifact} missing from pyproject.toml sdist.exclude"
+        )
+
+
+def test_pyproject_ssot_contract() -> None:
+    """Ensure pyproject.toml remains the consistent SSOT for version and coverage metadata."""
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    assert pyproject["project"]["version"] == lotm.__version__
+    assert pyproject["tool"]["coverage"]["report"]["fail_under"] == 100
+    lotm_cov = pyproject["tool"]["lotm"]["coverage"]
+    assert (REPO_ROOT / lotm_cov["cmake_tests"]).is_file()
+    assert (REPO_ROOT / lotm_cov["coverage_log"]).is_file()
 
 
 def test_cpp_tests_avoid_raw_filesystem_path_string() -> None:

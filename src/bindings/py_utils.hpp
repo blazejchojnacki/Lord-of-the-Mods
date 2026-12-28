@@ -94,18 +94,31 @@ namespace lotm::python {
      * @brief Validates an optional Python `max_bytes` ceiling against `[0, hard_cap]`.
      */
     [[nodiscard]] inline std::optional<std::size_t> parse_py_max_bytes(
-        const std::optional<Py_ssize_t>& max_bytes,
+        nanobind::handle max_bytes,
         std::size_t hard_cap = lotm::core::MAX_TEXT_FILE_SIZE
     ) {
-        if (!max_bytes.has_value()) {
+        if (max_bytes.is_none()) {
             return std::nullopt;
         }
-        if (*max_bytes < 0 || static_cast<std::size_t>(*max_bytes) > hard_cap) {
+        if (nanobind::isinstance<nanobind::bool_>(max_bytes) ||
+            !nanobind::isinstance<nanobind::int_>(max_bytes)) {
+            throw nanobind::type_error("max_bytes must be an integer or None.");
+        }
+        Py_ssize_t value = 0;
+        try {
+            value = nanobind::cast<Py_ssize_t>(max_bytes);
+        }
+        catch (const nanobind::cast_error&) {
             throw nanobind::value_error(
                 ("max_bytes must be between 0 and " + std::to_string(hard_cap) + ".").c_str()
             );
         }
-        return static_cast<std::size_t>(*max_bytes);
+        if (value < 0 || static_cast<std::size_t>(value) > hard_cap) {
+            throw nanobind::value_error(
+                ("max_bytes must be between 0 and " + std::to_string(hard_cap) + ".").c_str()
+            );
+        }
+        return static_cast<std::size_t>(value);
     }
 
     /**

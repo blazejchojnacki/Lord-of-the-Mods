@@ -5,11 +5,11 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.10.x  | :white_check_mark: |
+| 0.11.x  | :white_check_mark: |
 
 ## Reporting a Vulnerability
 
-Lord of the Mods processes untrusted binary `.big` archives and `.ini`/`.inc`/`.lua`/`.str` configuration and script files. If you discover a security vulnerability (such as a path traversal or `#include` virtual chroot evasion, integer or 32-bit SAGE buffer overflow, or memory/stack exhaustion exploit):
+Lord of the Mods processes untrusted binary `.big` archives, `.map` world data containers (with `EAR\0` RefPack streams capped at 128 MiB compressed, 256 MiB uncompressed, 64× amplification ratio with a 16 MiB floor, 65,536 TOC entries, 24-bit TOC IDs, and nesting depth 32), and `.ini`/`.inc`/`.lua`/`.str` configuration and script files. If you discover a security vulnerability (such as a path traversal, NTFS Alternate Data Stream bypass, `#include` virtual chroot evasion, integer or 32-bit SAGE buffer overflow, or memory/stack exhaustion exploit):
 
 1. **Do not open a public GitHub issue.**
 2. Send a vulnerability report directly to [blazej.chojnacki@outlook.com](mailto:blazej.chojnacki@outlook.com).

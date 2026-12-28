@@ -340,8 +340,10 @@ namespace lotm::python {
                 nb::arg("target"),
                 "Removes a single StatementNode by exact C++ object identity")
             .def("remove", [](lotm::strings::StrDocument& self, const nb::sequence& targets) {
-            if (nb::isinstance<nb::str>(targets) || nb::isinstance<nb::bytes>(targets)) {
-                throw nb::type_error("remove() expects AST node reference(s) from find_entry()/find_all(), not str/bytes.");
+            if (nb::isinstance<nb::str>(targets) ||
+                nb::isinstance<nb::bytes>(targets) ||
+                nb::isinstance<nb::bytearray>(targets)) {
+                throw nb::type_error("remove() expects AST node reference(s) from find_entry()/find_all(), not str/bytes/bytearray.");
             }
             std::vector<const void*> ptrs;
             ptrs.reserve(nb::len(targets));
@@ -414,7 +416,7 @@ namespace lotm::python {
             .def_static("parse_file", [](const std::filesystem::path& file_path,
                 bool strict,
                 std::optional<std::string_view> file_content,
-                std::optional<Py_ssize_t> max_bytes) {
+                nb::object max_bytes) {
                     const std::string path_str = to_utf8(file_path);
                     const auto limit = parse_py_max_bytes(max_bytes, lotm::strings::MAX_STR_FILE_SIZE);
                     nb::gil_scoped_release release;
@@ -430,7 +432,7 @@ namespace lotm::python {
         sub.def("parse_str_buffer", [](const std::filesystem::path& file_path,
             bool strict,
             nb::object file_buffer,
-            std::optional<Py_ssize_t> max_bytes) {
+            nb::object max_bytes) {
                 const std::string path_str = to_utf8(file_path);
                 const auto limit = parse_py_max_bytes(max_bytes, lotm::strings::MAX_STR_FILE_SIZE);
                 ScopedPyBuffer py_buf(file_buffer);
