@@ -40,7 +40,7 @@ src\lotm\map\builder.py                     18      0   100%
 src\lotm\map\cli.py                        238      0   100%
 src\lotm\map\diagnostics.py                144      0   100%
 src\lotm\map\exporter.py                   157      0   100%
-src\lotm\map\parser.py                      67      0   100%
+src\lotm\map\parser.py                      68      0   100%
 src\lotm\pipeline\__init__.py                5      0   100%
 src\lotm\pipeline\editor.py                629      0   100%
 src\lotm\pipeline\openers.py                44      0   100%
@@ -60,14 +60,14 @@ src\lotm\workspace\preprocessor.py         467      0   100%
 src\lotm\workspace\sources.py              447      0   100%
 src\lotm\workspace\tracer.py               333      0   100%
 ----------------------------------------------------------------------
-TOTAL                                     5997      0   100%
+TOTAL                                     5998      0   100%
 ```
 
 ```text
 Cpp coverage at 96%.
 Name                                  Total lines    Coverage    Missing
 -------------------------------------------------------------------------
-build\tests\lotm_map_tests.exe               4020         93%
+build\tests\lotm_map_tests.exe               4028         93%
 build\tests\lotm_big_tests.exe               2894         96%
 build\tests\lotm_lua_tests.exe               2970         96%
 build\tests\lotm_ini_tests.exe               5521         97%
@@ -79,8 +79,8 @@ src\map\references.cpp                        497         89%    46, 77, 111, 11
 include\lua\options.hpp                        10         90%    85
 src\map\chunk.cpp                             284         90%    39, 54, 101, 109, 112, 115, 146, 149, 158, 162, 191, 194-197, 233, 253, 263, 386, 401, 414-417, 436, 450, 473
 include\ini\diagnostics.hpp                    12         92%    46
-src\map\scripts.cpp                           622         92%    42, 57, 73, 116, 129, 151, 171, 177, 185, 250, 262, 284, 296, 329, 334, 341, 350, 363, 402, 420, 437, 479, 500, 582, 653, 671, 731, 815, 824-826, 828-832, 965-966, 970, 972-975, 988, 990-991, 1011-1016
-src\map\world.cpp                             965         92%    113, 173, 189-191, 193-197, 222, 229, 417, 447-452, 481, 497, 503, 539, 576, 595, 635, 651, 656, 690, 704, 708, 712, 721, 731, 842, 877, 922-927, 955, 985, 1085-1088, 1151-1154, 1156-1159, 1181-1184, 1191-1194, 1216-1217, 1240, 1272, 1283-1284, 1317-1318, 1337-1338
+src\map\scripts.cpp                           626         92%    42, 57, 73, 116, 129, 151, 171, 177, 185, 232, 253, 265, 287, 299, 332, 337, 344, 353, 366, 405, 423, 440, 482, 503, 585, 656, 674, 734, 818, 827-829, 831-835, 968-969, 973, 975-978, 991, 993-994, 1014-1019
+src\map\world.cpp                             969         92%    58, 116, 176, 192-194, 196-200, 225, 232, 420, 450-455, 484, 500, 506, 542, 579, 598, 638, 654, 659, 693, 707, 711, 715, 724, 734, 845, 880, 925-930, 958, 988, 1088-1091, 1154-1157, 1159-1162, 1184-1187, 1194-1197, 1219-1220, 1243, 1275, 1286-1287, 1320-1321, 1340-1341
 include\lua\dialect.hpp                        42         95%    143, 151
 src\ini\diagnostics.cpp                       226         95%    425, 467, 484-486, 494, 511, 513, 526, 529-530
 src\ini\include_resolver.cpp                   38         95%    66, 92
@@ -135,7 +135,7 @@ src\ini\serializer.cpp                        348        100%    232
 src\ini\validation_rules.hpp                   49        100%
 src\strings\str_serializer.cpp                 78        100%
 -------------------------------------------------------------------------
-TOTAL                                       12062         96%
+TOTAL                                       12070         96%
 
 Remaining 4% C++ consists of unmockable OS/hardware I/O faults (e.g., sudden disk space exhaustion during `out_file.write()`, physical read truncations) which are exempt from unit testing.
 ```
