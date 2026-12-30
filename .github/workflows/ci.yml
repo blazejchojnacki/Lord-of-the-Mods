@@ -90,8 +90,7 @@ jobs:
           pip install build twine
           python -m build --sdist --wheel
           twine check --strict dist/*
-          python -c "import glob, tarfile; tf = tarfile.open(glob.glob('dist/*.tar.gz')[0]); names = tf.getnames(); assert any(n.endswith('/LICENSE.md') for n in names); assert any(n.endswith('/docs/lua-support.md') for n in names); assert any('/docs/' in n for n in names); assert any('/examples/' in n for n in names); assert any('/tests/' in n for n in names); assert not any('/.github/' in n or '/tools/' in n for n in names)"
-
+          python -c "import glob, tarfile; tf = tarfile.open(glob.glob('dist/*.tar.gz')[0]); names = tf.getnames(); assert any(n.endswith('/LICENSE.md') for n in names); assert any(n.endswith('/third_party/xxhash/LICENSE') for n in names); assert any(n.endswith('/third_party/xxhash/xxhash.h') for n in names); assert any(n.endswith('/docs/lua-support.md') for n in names); assert any(n.endswith('/docs/api/hash.md') for n in names); assert any('/docs/' in n for n in names); assert any('/examples/' in n for n in names); assert any('/tests/' in n for n in names); assert not any('/.github/' in n or '/tools/' in n for n in names)"
       - name: Upload Built Wheel Artifact
         uses: actions/upload-artifact@v4
         with:

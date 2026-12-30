@@ -1,6 +1,6 @@
 /**
  * @file src/bindings/bind_core.cpp
- * @brief Shared lotm._core bindings for EncodeResult, EncodingError, and native text encoding.
+ * @brief Shared lotm._core bindings for EncodeResult, EncodingError, native text encoding, and NTFS path guards.
  *
  * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
  * Part of the Lord of the Mods (lotm) project.
@@ -15,6 +15,7 @@
 #include "py_utils.hpp"
 #include <core/encoding.hpp>
 #include <core/exceptions.hpp>
+#include <core/path_utils.hpp>
 
 #include <optional>
 #include <string>
@@ -72,7 +73,18 @@ namespace lotm::python {
             nb::arg("strict_encoding") = true,
             nb::arg("context") = "",
             "Encodes UTF-8 text into raw bytes using one of the 5 native codecs");
+
+        m.def("is_unsafe_ntfs_component", &lotm::core::is_unsafe_ntfs_component,
+            nb::arg("name"),
+            "Returns True if a single path component is unsafe on Windows NTFS");
+
+        m.def("has_win32_namespace_prefix", &lotm::core::has_win32_namespace_prefix,
+            nb::arg("path"),
+            "Returns True if path begins with an extended Win32 or NT namespace prefix (checks '\\' separators only)");
+
+        m.def("is_drive_relative_path", &lotm::core::is_drive_relative_path,
+            nb::arg("path"),
+            "Returns True if path is a Windows drive-relative path (checks '\\' separators only)");
     }
 
 } // namespace lotm::python
-
