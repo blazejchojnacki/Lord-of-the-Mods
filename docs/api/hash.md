@@ -22,7 +22,7 @@ def xxh3_64_bytes(data: Buffer) -> str
 Computes the unseeded 64-bit XXH3 digest of any contiguous Python Buffer Protocol object (`bytes`, `bytearray`, `memoryview`) while releasing the GIL.
 
 * **Returns**: 16-character lowercase hexadecimal digest string.
-* **Raises**: `TypeError` if `data` does not implement the Buffer Protocol.
+* **Raises**: `TypeError` if `data` does not implement the Buffer Protocol; `BufferError` if `data` is non-contiguous (e.g., a strided `memoryview` slice).
 
 ```python
 from lotm.hash import xxh3_64_bytes
@@ -74,8 +74,8 @@ except HashCancelledError:
 ### `Xxh3_64Hasher(data=None)`
 Stateful incremental XXH3-64 hasher for single-pass hash-on-copy transfers without buffering entire files in memory:
 
-* **`Xxh3_64Hasher(data: Buffer | None = None)`**: Initializes a new hasher state, optionally feeding `data` immediately.
-* **`update(data: Buffer) -> None`**: Pins `data` via the Buffer Protocol and feeds its bytes into the running state with the GIL released.
+* **`Xxh3_64Hasher(data: Buffer | None = None)`**: Initializes a new hasher state, optionally feeding `data` immediately (`TypeError` for non-buffer, `BufferError` for non-contiguous buffer).
+* **`update(data: Buffer) -> None`**: Pins `data` via the Buffer Protocol and feeds its bytes into the running state with the GIL released (`TypeError` for non-buffer, `BufferError` for non-contiguous buffer).
 * **`digest() -> int`**: Returns the current unsigned 64-bit integer digest without mutating internal state.
 * **`hexdigest() -> str`**: Returns the current 16-character lowercase hexadecimal digest without mutating internal state.
 * **`reset() -> None`**: Resets the state back to the empty-input state.
