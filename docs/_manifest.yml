@@ -1,5 +1,5 @@
 project: lotm
-version: 0.11.0
+version: 0.12.0
 
 groups:
   expose:
@@ -318,31 +318,6 @@ groups:
     - tools/schema_suite/loader.py
     - tools/schema_suite/reporter.py
     - tools/schema_suite/usage.py
-
-  agents:
-    - .agents/.gitignore
-    - .agents/agents-guidelines.md
-    - .agents/agents/lotm-architect.md
-    - .agents/agents/lotm-reviewer.md
-    - .agents/agents/lotm-test-engineer.md
-    - .agents/hooks.json
-    - .agents/hooks/post_edit_format.py
-    - .agents/hooks/pre_tool_guard.py
-    - .agents/hooks/stop_lint_gate.py
-    - .agents/rules/00-workspace.md
-    - .agents/rules/cpp-core.md
-    - .agents/rules/python-api.md
-    - .agents/rules/tests-lotm.md
-    - .agents/skills/agent-hub/SKILL.md
-    - .agents/skills/atomic-commit/SKILL.md
-    - .agents/skills/code/SKILL.md
-    - .agents/skills/cpp-coverage/SKILL.md
-    - .agents/skills/design-and-implement/SKILL.md
-    - .agents/skills/error-correction/SKILL.md
-    - .agents/skills/implement-brief/SKILL.md
-    - .agents/skills/shell-commands/SKILL.md
-    - .agents/skills/verify-and-fix/SKILL.md
-    - .agents/skills/verify-and-fix/scripts/verify.py
 
 exclude:
   - LICENSE.md
