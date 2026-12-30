@@ -1,6 +1,6 @@
 """
 @file src/lotm/modstack/__init__.py
-@brief Transactional mod deployment, manifest, and store foundation for lotm.modstack.
+@brief Transactional mod deployment, manifest, and store API for lotm.modstack.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+from .engine import ModStack
 from .exceptions import (
     DependencyLockError,
     DevelopmentModeError,
@@ -72,6 +73,7 @@ __all__ = [
     "ModManifest",
     "ModOrigin",
     "ModRecord",
+    "ModStack",
     "ModStackCancelledError",
     "ModStackError",
     "ModStatus",
