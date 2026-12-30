@@ -9,7 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from typing import Literal, TypeAlias
 
-from . import big, ini, lua, map, strings
+from . import big, hash, ini, lua, map, strings
 
 LineEndingLiteral: TypeAlias = Literal["\r\n", "\n"]
 
@@ -34,6 +34,9 @@ def encode_text(
     strict_encoding: bool = True,
     context: str = "",
 ) -> EncodeResult: ...
+def is_unsafe_ntfs_component(name: str) -> bool: ...
+def has_win32_namespace_prefix(path: str) -> bool: ...
+def is_drive_relative_path(path: str) -> bool: ...
 
 __all__ = [
     "EncodeResult",
@@ -41,7 +44,11 @@ __all__ = [
     "LineEndingLiteral",
     "big",
     "encode_text",
+    "has_win32_namespace_prefix",
+    "hash",
     "ini",
+    "is_drive_relative_path",
+    "is_unsafe_ntfs_component",
     "lua",
     "map",
     "strings",

@@ -7,6 +7,7 @@
 
 add_library(lotm_core STATIC
     encoding.cpp
+    hash.cpp
     mmap_file.cpp
 )
 
@@ -20,9 +21,12 @@ target_compile_options(lotm_core PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
 )
 
-target_include_directories(lotm_core PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>
-    $<INSTALL_INTERFACE:include>
+target_include_directories(lotm_core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/xxhash
 )
 
 target_compile_features(lotm_core PUBLIC cxx_std_20)

@@ -9,7 +9,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <stdexcept>
+#include <string>
 
 namespace lotm::core {
 
@@ -22,11 +24,30 @@ namespace lotm::core {
     };
 
     /**
-     * @brief Thrown when OS file open, stat, or memory-mapping operations fail.
+     * @brief Thrown when OS file open, stat, read, or memory-mapping operations fail.
      */
     class IoError : public CoreError {
     public:
-        using CoreError::CoreError;
+        explicit IoError(
+            const std::string& message,
+            std::uint32_t win32_error = 0u,
+            bool is_directory = false
+        )
+            : CoreError(message), win32_error_(win32_error), is_directory_(is_directory) {}
+
+        explicit IoError(
+            const char* message,
+            std::uint32_t win32_error = 0u,
+            bool is_directory = false
+        )
+            : CoreError(message), win32_error_(win32_error), is_directory_(is_directory) {}
+
+        [[nodiscard]] std::uint32_t win32_error() const noexcept { return win32_error_; }
+        [[nodiscard]] bool is_directory() const noexcept { return is_directory_; }
+
+    private:
+        std::uint32_t win32_error_{ 0u };
+        bool is_directory_{ false };
     };
 
     /**
@@ -49,6 +70,14 @@ namespace lotm::core {
      * @brief Thrown when text cannot be encoded into the requested encoding or the codec is unsupported.
      */
     class EncodingError : public CoreError {
+    public:
+        using CoreError::CoreError;
+    };
+
+    /**
+     * @brief Thrown when a streaming file hash operation is cancelled via callback.
+     */
+    class HashCancelledError : public CoreError {
     public:
         using CoreError::CoreError;
     };

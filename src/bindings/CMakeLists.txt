@@ -10,6 +10,7 @@ nanobind_add_module(_core
     NB_STATIC
     main.cpp
     bind_core.cpp
+    bind_hash.cpp
     bind_map.cpp
     bind_big.cpp
     bind_lua.cpp
