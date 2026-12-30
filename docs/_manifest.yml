@@ -90,13 +90,17 @@ groups:
 
   modstack:
     - src/lotm/modstack/database.py
+    - src/lotm/modstack/engine.py
     - src/lotm/modstack/exceptions.py
     - src/lotm/modstack/filesystem.py
     - src/lotm/modstack/models.py
     - src/lotm/modstack/paths.py
+    - src/lotm/modstack/recovery.py
     - tests/python/modstack/test_database.py
+    - tests/python/modstack/test_engine.py
     - tests/python/modstack/test_filesystem_and_lock.py
     - tests/python/modstack/test_models_and_paths.py
+    - tests/python/modstack/test_recovery.py
 
   misc:
     # pipeline
