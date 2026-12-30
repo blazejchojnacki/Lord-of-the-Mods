@@ -403,8 +403,7 @@ def create_hardlink(
     ):
         _raise_win32_error(dest, ctypes.get_last_error(), "CreateHardLinkW")
 
-    if set_dest_readonly:
-        set_readonly(dest, True)
+    set_readonly(dest, set_dest_readonly)
 
 
 def replace_file_atomic(
