@@ -15,7 +15,7 @@ from importlib.metadata import version
 from lotm._core import EncodeResult as EncodeResult
 from lotm._core import EncodingError as EncodingError
 
-from . import big, game_ui, hash, ini, lua, map, pipeline, strings, workspace
+from . import big, game_ui, hash, ini, lua, map, modstack, pipeline, strings, workspace
 
 # Prevent "No handler found" warnings for users who don't configure logging
 logging.getLogger("lotm").addHandler(logging.NullHandler())
@@ -32,6 +32,7 @@ __all__ = [
     "ini",
     "lua",
     "map",
+    "modstack",
     "pipeline",
     "strings",
     "workspace",
