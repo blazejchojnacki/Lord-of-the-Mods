@@ -80,11 +80,11 @@ namespace lotm::python {
 
         m.def("has_win32_namespace_prefix", &lotm::core::has_win32_namespace_prefix,
             nb::arg("path"),
-            "Returns True if path begins with an extended Win32 or NT namespace prefix");
+            "Returns True if path begins with an extended Win32 or NT namespace prefix (checks '\\' separators only)");
 
         m.def("is_drive_relative_path", &lotm::core::is_drive_relative_path,
             nb::arg("path"),
-            "Returns True if path is a Windows drive-relative path");
+            "Returns True if path is a Windows drive-relative path (checks '\\' separators only)");
     }
 
 } // namespace lotm::python

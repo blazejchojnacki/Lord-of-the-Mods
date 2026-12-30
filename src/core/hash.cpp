@@ -20,7 +20,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 // Windows specific. Change for POSIX
@@ -193,6 +192,27 @@ namespace lotm::core {
         );
         if (raw_handle == INVALID_HANDLE_VALUE) {
             const DWORD err = GetLastError();
+            if (err == ERROR_ACCESS_DENIED &&
+                attrs != INVALID_FILE_ATTRIBUTES &&
+                (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+                HANDLE target_handle = CreateFileW(
+                    win_path.c_str(),
+                    0u,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr,
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    nullptr
+                );
+                if (target_handle != INVALID_HANDLE_VALUE) {
+                    const ScopedWin32Handle scoped_target{ target_handle };
+                    BY_HANDLE_FILE_INFORMATION info{};
+                    if (GetFileInformationByHandle(scoped_target.get(), &info) &&
+                        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+                        throw IoError("Path is a directory: " + to_utf8(path), 0u, true);
+                    }
+                }
+            }
             throw IoError(
                 "Failed to open file for hashing: " + to_utf8(path),
                 static_cast<std::uint32_t>(err)

@@ -22,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace nb = nanobind;
 
@@ -52,31 +53,44 @@ namespace lotm::python {
             return static_cast<std::size_t>(value);
         }
 
+        [[nodiscard]] nb::object decode_utf8_replace(std::string_view text) {
+            PyObject* py_str = PyUnicode_DecodeUTF8(
+                text.data(),
+                static_cast<Py_ssize_t>(text.size()),
+                "replace"
+            );
+            if (py_str == nullptr) {
+                throw nb::python_error();
+            }
+            return nb::steal<nb::object>(py_str);
+        }
+
         [[noreturn]] void raise_py_io_error(
             const lotm::core::IoError& err,
             const std::filesystem::path& path
         ) {
             const std::string filename = lotm::core::to_utf8(path);
+            nb::object py_msg = decode_utf8_replace(err.what());
             nb::object builtins = nb::module_::import_("builtins");
             nb::object exc;
             if (err.is_directory()) {
                 nb::object errno_mod = nb::module_::import_("errno");
                 exc = builtins.attr("IsADirectoryError")(
                     errno_mod.attr("EISDIR"),
-                    nb::str(err.what()),
-                    nb::str(filename.c_str(), filename.size())
+                    py_msg,
+                    decode_utf8_replace(filename)
                 );
             }
             else if (err.win32_error() != 0u) {
                 exc = builtins.attr("OSError")(
                     nb::none(),
-                    nb::str(err.what()),
-                    nb::str(filename.c_str(), filename.size()),
+                    py_msg,
+                    decode_utf8_replace(filename),
                     nb::int_(err.win32_error())
                 );
             }
             else {
-                exc = builtins.attr("OSError")(nb::str(err.what()));
+                exc = builtins.attr("OSError")(py_msg);
             }
             nb::handle exc_type = exc.type();
             PyErr_SetObject(exc_type.ptr(), exc.ptr());

@@ -45,6 +45,8 @@ def xxh3_64_bytes(data: Buffer) -> str:
     ------
     TypeError
         If ``data`` does not implement the Python Buffer Protocol.
+    BufferError
+        If ``data`` is not contiguous (for example, a strided ``memoryview`` slice).
 
     Examples
     --------
@@ -109,6 +111,8 @@ def xxh3_64_file(
     ...     xxh3_64_file(p)
     'd447b1ea40e6988b'
     """
+    if "\x00" in os.fspath(path):
+        raise ValueError("Hash file path cannot be empty or contain NUL characters.")
     return _core_hash.xxh3_64_file(
         path,
         chunk_size=chunk_size,
