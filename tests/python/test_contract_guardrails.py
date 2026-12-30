@@ -13,6 +13,7 @@ import ast
 import importlib
 import pkgutil
 import re
+import sys
 import tomllib
 import types
 from pathlib import Path
@@ -242,7 +243,7 @@ def test_max_bytes_rejects_bool_across_domains() -> None:
 
 
 def test_hash_acyclic_isolation() -> None:
-    """Ensure src/lotm/hash/** imports only stdlib, __future__, and lotm._core."""
+    """Ensure src/lotm/hash/** imports only stdlib, __future__, and lotm._core.hash."""
     hash_dir = REPO_ROOT / "src" / "lotm" / "hash"
     assert hash_dir.is_dir()
     offenders: list[str] = []
@@ -254,9 +255,11 @@ def test_hash_acyclic_isolation() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "lotm" or (
-                        alias.name.startswith("lotm.")
-                        and not alias.name.startswith("lotm._core")
+                    top = alias.name.split(".", 1)[0]
+                    if alias.name == "lotm._core.hash":
+                        continue
+                    if top == "lotm" or (
+                        top != "__future__" and top not in sys.stdlib_module_names
                     ):
                         offenders.append(f"{rel}: import {alias.name}")
             elif isinstance(node, ast.ImportFrom):
@@ -264,18 +267,21 @@ def test_hash_acyclic_isolation() -> None:
                     offenders.append(
                         f"{rel}: relative import level {node.level} ({node.module})"
                     )
-                elif (
-                    node.level == 0
-                    and node.module is not None
-                    and (
-                        node.module == "lotm"
-                        or (
-                            node.module.startswith("lotm.")
-                            and not node.module.startswith("lotm._core")
-                        )
-                    )
-                ):
-                    offenders.append(f"{rel}: from {node.module} import ...")
+                elif node.level == 0 and node.module is not None:
+                    top = node.module.split(".", 1)[0]
+                    if node.module == "lotm._core.hash":
+                        continue
+                    if node.module == "lotm._core":
+                        bad_names = [a.name for a in node.names if a.name != "hash"]
+                        if bad_names:
+                            offenders.append(
+                                f"{rel}: from lotm._core import {', '.join(bad_names)}"
+                            )
+                        continue
+                    if top == "lotm" or (
+                        top != "__future__" and top not in sys.stdlib_module_names
+                    ):
+                        offenders.append(f"{rel}: from {node.module} import ...")
     assert not offenders, f"Disallowed imports in lotm.hash: {offenders}"
 
 

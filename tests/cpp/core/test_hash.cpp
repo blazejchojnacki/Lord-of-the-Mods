@@ -13,6 +13,7 @@
 #include <core/hash.hpp>
 #include <core/path_utils.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -277,6 +278,42 @@ TEST_CASE("lotm::core xxh3_64_file streaming, progress, cancellation, and Win32 
         catch (const IoError& err) {
             CHECK(err.is_directory());
             CHECK(err.win32_error() == 0u);
+        }
+
+        // Extended verbatim prefix disables slash normalization, so Win32 fails to resolve '/'
+        std::wstring fwd_prefixed = L"\\\\?\\" + sample.native();
+        std::replace(fwd_prefixed.begin() + 4, fwd_prefixed.end(), L'\\', L'/');
+        try {
+            (void)xxh3_64_file(std::filesystem::path(fwd_prefixed));
+            FAIL("Expected IoError for \\\\?\\ path with forward slashes");
+        }
+        catch (const IoError& err) {
+            CHECK_FALSE(err.is_directory());
+            CHECK((err.win32_error() == ERROR_FILE_NOT_FOUND ||
+                err.win32_error() == ERROR_PATH_NOT_FOUND ||
+                err.win32_error() == ERROR_INVALID_NAME));
+        }
+
+        // File symlink pointing at a directory resolves target attributes (when symlinks are permitted)
+        const std::filesystem::path target_dir = temp.root() / "real_dir";
+        std::filesystem::create_directories(target_dir);
+        const std::filesystem::path link_path = temp.root() / "dir_file_link";
+        // Windows specific. Change for POSIX
+        const BOOLEAN symlink_ok = CreateSymbolicLinkW(
+            link_path.c_str(),
+            target_dir.c_str(),
+            0x2u /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */
+        );
+        if (symlink_ok != 0) {
+            try {
+                (void)xxh3_64_file(link_path);
+                FAIL("Expected IoError with is_directory for file symlink to directory");
+            }
+            catch (const IoError& err) {
+                CHECK(err.is_directory());
+                CHECK(err.win32_error() == 0u);
+            }
+            DeleteFileW(link_path.c_str());
         }
 
         try {

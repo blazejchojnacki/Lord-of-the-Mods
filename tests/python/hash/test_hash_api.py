@@ -42,13 +42,34 @@ _KERNEL32.CreateFileW.argtypes = [
 _KERNEL32.CreateFileW.restype = ctypes.c_void_p
 _KERNEL32.CloseHandle.argtypes = [ctypes.c_void_p]
 _KERNEL32.CloseHandle.restype = ctypes.c_int
+_KERNEL32.LockFile.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+]
+_KERNEL32.LockFile.restype = ctypes.c_int
+_KERNEL32.UnlockFile.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+    ctypes.c_uint32,
+]
+_KERNEL32.UnlockFile.restype = ctypes.c_int
 
 _GENERIC_READ = 0x80000000
+_FILE_SHARE_READ = 0x00000001
+_FILE_SHARE_WRITE = 0x00000002
 _OPEN_EXISTING = 3
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _ERROR_FILE_NOT_FOUND = 2
+_ERROR_PATH_NOT_FOUND = 3
 _ERROR_SHARING_VIOLATION = 32
+_ERROR_LOCK_VIOLATION = 33
+_ERROR_INVALID_NAME = 123
 
 _EMPTY_HEX = "2d06800538d394c2"
 _HELLO_WORLD_HEX = "d447b1ea40e6988b"
@@ -87,6 +108,10 @@ def test_xxh3_64_bytes_vectors_and_buffer_types() -> None:
         with pytest.raises(TypeError):
             xxh3_64_bytes(invalid)  # type: ignore[arg-type]
 
+    non_contiguous = memoryview(b"abcdef")[::2]
+    with pytest.raises(BufferError):
+        xxh3_64_bytes(non_contiguous)
+
 
 def test_streaming_hasher_lifecycle_and_equivalence() -> None:
     """Verify Xxh3_64Hasher incremental updates, non-destructive digests, copy, and reset."""
@@ -115,6 +140,21 @@ def test_streaming_hasher_lifecycle_and_equivalence() -> None:
 
     seeded = Xxh3_64Hasher(b"hello world")
     assert seeded.hexdigest() == _HELLO_WORLD_HEX
+
+    none_seeded = Xxh3_64Hasher(None)
+    assert none_seeded.hexdigest() == _EMPTY_HEX
+
+    for invalid in ("hello", 123):
+        with pytest.raises(TypeError):
+            Xxh3_64Hasher(invalid)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            none_seeded.update(invalid)  # type: ignore[arg-type]
+
+    non_contiguous = memoryview(b"abcdef")[::2]
+    with pytest.raises(BufferError):
+        Xxh3_64Hasher(non_contiguous)
+    with pytest.raises(BufferError):
+        none_seeded.update(non_contiguous)
 
     payload = bytes((i * 73 + 11) % 256 for i in range(10_000))
     streamed = Xxh3_64Hasher()
@@ -178,6 +218,14 @@ def test_xxh3_64_file_streaming_paths_and_progress(tmp_path: Path) -> None:
         assert xxh3_64_file(deep_file, chunk_size=2048) == expected_hex
     finally:
         ext_file.unlink(missing_ok=True)
+        for cur in (
+            ext_dir,
+            ext_dir.parent,
+            ext_dir.parent.parent,
+            ext_dir.parent.parent.parent,
+        ):
+            if cur.exists():
+                cur.rmdir()
 
 
 def test_xxh3_64_file_validation_os_errors_and_sharing_violation(
@@ -206,6 +254,17 @@ def test_xxh3_64_file_validation_os_errors_and_sharing_violation(
     with pytest.raises(ValueError, match="empty"):
         xxh3_64_file("")
 
+    with pytest.raises(ValueError):
+        xxh3_64_file("bad\x00name.bin")
+
+    with pytest.raises(OSError) as bad_prefix_exc:
+        xxh3_64_file(f"\\\\?\\{sample.resolve().as_posix()}")
+    assert bad_prefix_exc.value.winerror in {
+        _ERROR_FILE_NOT_FOUND,
+        _ERROR_PATH_NOT_FOUND,
+        _ERROR_INVALID_NAME,
+    }
+
     with pytest.raises(IsADirectoryError):
         xxh3_64_file(tmp_path)
 
@@ -230,6 +289,28 @@ def test_xxh3_64_file_validation_os_errors_and_sharing_violation(
         assert lock_exc.value.winerror == _ERROR_SHARING_VIOLATION
     finally:
         _KERNEL32.CloseHandle(handle)
+
+    # Mandatory byte-range lock triggers ERROR_LOCK_VIOLATION (33) during ReadFile
+    range_handle = _KERNEL32.CreateFileW(
+        str(sample),
+        _GENERIC_READ,
+        _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+        None,
+        _OPEN_EXISTING,
+        _FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    assert range_handle != _INVALID_HANDLE_VALUE
+    try:
+        assert _KERNEL32.LockFile(range_handle, 0, 0, 11, 0) != 0
+        try:
+            with pytest.raises(OSError) as range_exc:
+                xxh3_64_file(sample)
+            assert range_exc.value.winerror == _ERROR_LOCK_VIOLATION
+        finally:
+            _KERNEL32.UnlockFile(range_handle, 0, 0, 11, 0)
+    finally:
+        _KERNEL32.CloseHandle(range_handle)
 
 
 def test_xxh3_64_file_cancellation_callback_exceptions_and_threading(
@@ -289,6 +370,8 @@ def test_core_ntfs_path_guard_bindings() -> None:
 
     assert _core.has_win32_namespace_prefix(r"\\?\C:\game\a.big") is True
     assert _core.has_win32_namespace_prefix(r"data\ini\weapon.ini") is False
+    assert _core.has_win32_namespace_prefix("//?/C:/game/a.big") is False
 
     assert _core.is_drive_relative_path(r"C:relative.big") is True
     assert _core.is_drive_relative_path(r"C:\absolute.big") is False
+    assert _core.is_drive_relative_path("C:/absolute.big") is True
