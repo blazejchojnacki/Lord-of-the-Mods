@@ -48,7 +48,6 @@ groups:
     - include/core/encoding.hpp
     - include/core/endian.hpp
     - include/core/exceptions.hpp
-    - include/core/hash.hpp
     - include/core/mmap_file.hpp
     - include/core/path_utils.hpp
     - include/core/sage_limits.hpp
@@ -58,13 +57,11 @@ groups:
     - pyproject.toml
     - src/bindings/CMakeLists.txt
     - src/bindings/bind_core.cpp
-    - src/bindings/bind_hash.cpp
     - src/bindings/lua_warnings.hpp
     - src/bindings/main.cpp
     - src/bindings/py_utils.hpp
     - src/core/CMakeLists.txt
     - src/core/encoding.cpp
-    - src/core/hash.cpp
     - src/core/mmap_file.cpp
     - src/lotm/__main__.py
     - src/lotm/_io.py
@@ -73,16 +70,21 @@ groups:
     - tests/CMakeLists.txt
     - tests/cpp/core/test_core_io.cpp
     - tests/cpp/core/test_endian.cpp
-    - tests/cpp/core/test_hash.cpp
     - tests/cpp/core/test_path_utils.cpp
     - tests/cpp/main.cpp
-    - tests/python/hash/test_hash_api.py
     - tests/python/test_contract_guardrails.py
     - tests/python/test_encoding_to_bytes.py
     - tests/python/test_ini_strings_ergonomics.py
     - tests/python/test_roundtrip_and_parity.py
     - tests/python/test_umbrella_cli.py
     - tests/python/test_version_sync.py
+
+  hash:
+    - include/core/hash.hpp
+    - src/bindings/bind_hash.cpp
+    - src/core/hash.cpp
+    - tests/cpp/core/test_hash.cpp
+    - tests/python/hash/test_hash_api.py
 
   misc:
     # pipeline
