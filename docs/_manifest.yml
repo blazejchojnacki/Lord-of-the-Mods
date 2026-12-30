@@ -13,6 +13,7 @@ groups:
     - docs/api/ini.md
     - docs/api/lua.md
     - docs/api/map.md
+    - docs/api/modstack.md
     - docs/api/pipeline.md
     - docs/api/strings.md
     - docs/api/workspace.md
@@ -32,6 +33,7 @@ groups:
     - src/lotm/ini/__init__.py
     - src/lotm/lua/__init__.py
     - src/lotm/map/__init__.py
+    - src/lotm/modstack/__init__.py
     - src/lotm/pipeline/__init__.py
     - src/lotm/strings/__init__.py
     - src/lotm/workspace/__init__.py
@@ -85,6 +87,16 @@ groups:
     - src/core/hash.cpp
     - tests/cpp/core/test_hash.cpp
     - tests/python/hash/test_hash_api.py
+
+  modstack:
+    - src/lotm/modstack/database.py
+    - src/lotm/modstack/exceptions.py
+    - src/lotm/modstack/filesystem.py
+    - src/lotm/modstack/models.py
+    - src/lotm/modstack/paths.py
+    - tests/python/modstack/test_database.py
+    - tests/python/modstack/test_filesystem_and_lock.py
+    - tests/python/modstack/test_models_and_paths.py
 
   misc:
     # pipeline
