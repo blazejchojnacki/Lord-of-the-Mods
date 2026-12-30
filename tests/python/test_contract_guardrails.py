@@ -21,6 +21,7 @@ import pytest
 
 import lotm
 from lotm import _core, big, game_ui, ini, lua, pipeline, strings, workspace
+from lotm import hash as lotm_hash
 from lotm import map as lotm_map
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -159,6 +160,7 @@ def test_exception_hierarchy_contract() -> None:
     assert issubclass(big.BigArchiveError, RuntimeError)
     assert issubclass(big.BigEntryNotFoundError, (big.BigArchiveError, KeyError))
     assert issubclass(game_ui.GameUiError, RuntimeError)
+    assert issubclass(lotm_hash.HashCancelledError, RuntimeError)
     assert issubclass(ini.IniError, ValueError)
     assert issubclass(lua.LuaError, ValueError)
     assert issubclass(lotm_map.MapError, ValueError)
@@ -219,7 +221,7 @@ def test_subpackages_do_not_reexport_submodules_in_all() -> None:
 
 
 def test_max_bytes_rejects_bool_across_domains() -> None:
-    """Ensure max_bytes=True/False raises TypeError across native and Python entrypoints."""
+    """Ensure max_bytes and hash chunk_size reject bool with TypeError across native and Python entrypoints."""
     for bad_bool in (True, False):
         with pytest.raises(TypeError):
             ini.parse_ini("a.ini", file_content=b"", max_bytes=bad_bool)
@@ -235,6 +237,46 @@ def test_max_bytes_rejects_bool_across_domains() -> None:
             game_ui.extract_apt_strings(b"", max_bytes=bad_bool)
         with pytest.raises(TypeError):
             pipeline.open_map_from_big("missing.big", "maps/a.map", max_bytes=bad_bool)
+        with pytest.raises(TypeError):
+            lotm_hash.xxh3_64_file("missing.bin", chunk_size=bad_bool)
+
+
+def test_hash_acyclic_isolation() -> None:
+    """Ensure src/lotm/hash/** imports only stdlib, __future__, and lotm._core."""
+    hash_dir = REPO_ROOT / "src" / "lotm" / "hash"
+    assert hash_dir.is_dir()
+    offenders: list[str] = []
+    for py_file in sorted(hash_dir.rglob("*.py")):
+        if "__pycache__" in py_file.parts:
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "lotm" or (
+                        alias.name.startswith("lotm.")
+                        and not alias.name.startswith("lotm._core")
+                    ):
+                        offenders.append(f"{rel}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 1:
+                    offenders.append(
+                        f"{rel}: relative import level {node.level} ({node.module})"
+                    )
+                elif (
+                    node.level == 0
+                    and node.module is not None
+                    and (
+                        node.module == "lotm"
+                        or (
+                            node.module.startswith("lotm.")
+                            and not node.module.startswith("lotm._core")
+                        )
+                    )
+                ):
+                    offenders.append(f"{rel}: from {node.module} import ...")
+    assert not offenders, f"Disallowed imports in lotm.hash: {offenders}"
 
 
 def test_coverage_xml_excluded_from_git_and_sdist() -> None:
