@@ -82,18 +82,18 @@ TOTAL                                    11228      0   100%
 ```
 
 ```text
-Cpp coverage at 96%.
+Cpp coverage at 95%.
 Name                                  Total lines    Coverage    Missing
 -------------------------------------------------------------------------
+build\tests\lotm_core_tests.exe              1125         92%
 build\tests\lotm_map_tests.exe               4032         93%
 build\tests\lotm_big_tests.exe               2159         95%
-build\tests\lotm_core_tests.exe              1086         96%
 build\tests\lotm_lua_tests.exe               2974         96%
 build\tests\lotm_ini_tests.exe               5525         97%
 build\tests\lotm_strings_tests.exe           1778         97%
 src\ini\parser_utils.hpp                       44         61%    75-84, 117-119, 122-125
+src\core\hash.cpp                             191         70%    65, 105-106, 119, 122, 127-129, 131-132, 134-135, 137, 139, 148-151, 158-164, 166-171, 173-174, 177-178, 180, 182-184, 186-187, 189-190, 192-198, 207, 214, 274, 285-286, 325-326
 src\big\big_staging.cpp                       347         88%    90, 102, 107, 136, 165, 216, 226, 314, 363, 389, 404, 428, 440-445, 470-472, 478-480, 530-531, 534, 541, 550-551, 563-565, 569, 581-582, 597-598, 617-619, 621-622
-src\core\hash.cpp                             152         88%    63, 103-104, 117, 120, 132, 139, 198, 207-210, 212, 214, 225-226, 265-266
 src\core\mmap_file.cpp                         52         88%    43-44, 62-63, 75-76
 src\map\references.cpp                        497         89%    46, 77, 111, 116, 167, 183, 207, 210, 215, 220, 269, 276, 281, 285, 298, 303, 309, 314, 317, 329, 336, 339, 352, 358, 387, 393, 397, 409, 412, 446, 487, 498, 508, 526, 532, 539, 544, 554, 577, 594, 600, 612, 616, 630, 635, 640, 678, 744, 820, 823-826
 include\lua\options.hpp                        10         90%    85
@@ -156,9 +156,9 @@ src\ini\serializer.cpp                        348        100%    232
 src\ini\validation_rules.hpp                   49        100%
 src\strings\str_serializer.cpp                 78        100%
 -------------------------------------------------------------------------
-TOTAL                                       12226         96%
+TOTAL                                       12265         95%
 
-Remaining 4% C++ consists of unmockable OS/hardware I/O faults (e.g., sudden disk space exhaustion during `out_file.write()`, physical read truncations) which are exempt from unit testing.
+Remaining 5% C++ consists of unmockable OS/hardware I/O faults (e.g., sudden disk space exhaustion during `out_file.write()`, physical read truncations) which are exempt from unit testing.
 ```
 
 
