@@ -2,6 +2,166 @@
 # coverage-log
 
 
+## 0.12.0 - 2026-12-31
+
+```text
+=============================== tests coverage ================================
+______________ coverage: platform win32, python 3.12.10-final-0 _______________
+
+Name                                     Stmts   Miss  Cover   Missing
+----------------------------------------------------------------------
+src\lotm\__init__.py                         9      0   100%
+src\lotm\__main__.py                         2      0   100%
+src\lotm\_io.py                             72      0   100%
+src\lotm\big\__init__.py                    25      0   100%
+src\lotm\big\__main__.py                     2      0   100%
+src\lotm\big\_paths.py                      21      0   100%
+src\lotm\big\cli.py                        111      0   100%
+src\lotm\big\differ.py                      55      0   100%
+src\lotm\big\overlay.py                     24      0   100%
+src\lotm\big\packer.py                      38      0   100%
+src\lotm\big\unpacker.py                    51      0   100%
+src\lotm\cli.py                             38      0   100%
+src\lotm\game_ui\__init__.py                15      0   100%
+src\lotm\game_ui\apt.py                    166      0   100%
+src\lotm\hash\__init__.py                   15      0   100%
+src\lotm\ini\__init__.py                    43      0   100%
+src\lotm\ini\cli.py                        223      0   100%
+src\lotm\ini\diagnostics.py                 90      0   100%
+src\lotm\ini\formatter.py                   49      0   100%
+src\lotm\ini\parser.py                      28      0   100%
+src\lotm\lua\__init__.py                    47      0   100%
+src\lotm\lua\cli.py                        208      0   100%
+src\lotm\lua\diagnostics.py                 60      0   100%
+src\lotm\lua\formatter.py                   48      0   100%
+src\lotm\lua\parser.py                      34      0   100%
+src\lotm\lua\refactor.py                     9      0   100%
+src\lotm\map\__init__.py                    61      0   100%
+src\lotm\map\builder.py                     18      0   100%
+src\lotm\map\cli.py                        238      0   100%
+src\lotm\map\diagnostics.py                144      0   100%
+src\lotm\map\exporter.py                   157      0   100%
+src\lotm\map\parser.py                      68      0   100%
+src\lotm\modstack\__init__.py                6      0   100%
+src\lotm\modstack\authoring.py             414      0   100%
+src\lotm\modstack\cli.py                   638      0   100%
+src\lotm\modstack\database.py              117      0   100%
+src\lotm\modstack\devmode.py               287      0   100%
+src\lotm\modstack\engine.py                186      0   100%
+src\lotm\modstack\exceptions.py             78      0   100%
+src\lotm\modstack\filesystem.py            485      0   100%
+src\lotm\modstack\models.py                314      0   100%
+src\lotm\modstack\paths.py                 175      0   100%
+src\lotm\modstack\planning.py              272      0   100%
+src\lotm\modstack\recovery.py              528      0   100%
+src\lotm\modstack\reload.py                487      0   100%
+src\lotm\modstack\revisions.py             190      0   100%
+src\lotm\modstack\snapshots.py             244      0   100%
+src\lotm\modstack\store_ops.py             242      0   100%
+src\lotm\modstack\transactions.py          393      0   100%
+src\lotm\pipeline\__init__.py                5      0   100%
+src\lotm\pipeline\editor.py                629      0   100%
+src\lotm\pipeline\openers.py                44      0   100%
+src\lotm\pipeline\stages.py                159      0   100%
+src\lotm\strings\__init__.py                31      0   100%
+src\lotm\strings\cli.py                    181      0   100%
+src\lotm\strings\diagnostics.py             48      0   100%
+src\lotm\strings\formatter.py               34      0   100%
+src\lotm\strings\parser.py                  24      0   100%
+src\lotm\workspace\__init__.py               9      0   100%
+src\lotm\workspace\diagnostic_types.py     158      0   100%
+src\lotm\workspace\diagnostics.py          470      0   100%
+src\lotm\workspace\duplicates.py            98      0   100%
+src\lotm\workspace\index.py                559      0   100%
+src\lotm\workspace\load_order.py           150      0   100%
+src\lotm\workspace\preprocessor.py         467      0   100%
+src\lotm\workspace\sources.py              447      0   100%
+src\lotm\workspace\tracer.py               333      0   100%
+----------------------------------------------------------------------
+TOTAL                                    11071      0   100%
+```
+
+```text
+Cpp coverage at 96%.
+Name                                  Total lines    Coverage    Missing
+-------------------------------------------------------------------------
+build\tests\lotm_map_tests.exe               4032         93%
+build\tests\lotm_big_tests.exe               2159         95%
+build\tests\lotm_core_tests.exe              1086         96%
+build\tests\lotm_lua_tests.exe               2974         96%
+build\tests\lotm_ini_tests.exe               5525         97%
+build\tests\lotm_strings_tests.exe           1778         97%
+src\ini\parser_utils.hpp                       44         61%    75-84, 117-119, 122-125
+src\big\big_staging.cpp                       347         88%    90, 102, 107, 136, 165, 216, 226, 314, 363, 389, 404, 428, 440-445, 470-472, 478-480, 530-531, 534, 541, 550-551, 563-565, 569, 581-582, 597-598, 617-619, 621-622
+src\core\hash.cpp                             152         88%    63, 103-104, 117, 120, 132, 139, 198, 207-210, 212, 214, 225-226, 265-266
+src\core\mmap_file.cpp                         52         88%    43-44, 62-63, 75-76
+src\map\references.cpp                        497         89%    46, 77, 111, 116, 167, 183, 207, 210, 215, 220, 269, 276, 281, 285, 298, 303, 309, 314, 317, 329, 336, 339, 352, 358, 387, 393, 397, 409, 412, 446, 487, 498, 508, 526, 532, 539, 544, 554, 577, 594, 600, 612, 616, 630, 635, 640, 678, 744, 820, 823-826
+include\lua\options.hpp                        10         90%    85
+src\map\chunk.cpp                             284         90%    39, 54, 101, 109, 112, 115, 146, 149, 158, 162, 191, 194-197, 233, 253, 263, 386, 401, 414-417, 436, 450, 473
+include\ini\diagnostics.hpp                    12         92%    46
+src\map\scripts.cpp                           626         92%    42, 57, 73, 116, 129, 151, 171, 177, 185, 232, 253, 265, 287, 299, 332, 337, 344, 353, 366, 405, 423, 440, 482, 503, 585, 656, 674, 734, 818, 827-829, 831-835, 968-969, 973, 975-978, 991, 993-994, 1014-1019
+src\map\world.cpp                             969         92%    58, 116, 176, 192-194, 196-200, 225, 232, 420, 450-455, 484, 500, 506, 542, 579, 598, 638, 654, 659, 693, 707, 711, 715, 724, 734, 845, 880, 925-930, 958, 988, 1088-1091, 1154-1157, 1159-1162, 1184-1187, 1194-1197, 1219-1220, 1243, 1275, 1286-1287, 1320-1321, 1340-1341
+include\lua\dialect.hpp                        42         95%    143, 151
+src\ini\diagnostics.cpp                       226         95%    425, 467, 484-486, 494, 511, 513, 526, 529-530
+src\ini\include_resolver.cpp                   38         95%    66, 92
+src\lua\parser.cpp                            658         95%    95-96, 104-105, 134, 136, 138, 142, 144, 226, 510, 597, 626, 666, 681, 735, 763, 779, 855, 866, 888, 929, 1123-1124, 1236, 1280, 1344, 1347, 1361, 1398
+src\map\dict.cpp                              264         95%    198, 211, 218, 221, 321, 339, 366-367, 370, 383, 387-388, 417
+include\core\string_utils.hpp                  80         96%    102, 138-139
+src\big\big_diff.cpp                          436         96%    71-72, 121-123, 143, 316, 457, 471, 482, 498, 514, 707-708, 710-711
+src\ini\file_io.cpp                            24         96%    56
+src\lua\formatter.cpp                         381         96%    47, 68, 109, 155, 164, 223, 336-337, 424, 467, 476, 500, 514, 525, 527, 547, 580
+src\lua\linter.cpp                            378         96%    100, 107, 125, 160, 172-173, 228, 320, 355, 369, 528-529, 539-541, 616-617
+include\core\encoding.hpp                      58         97%    80-81
+src\big\big_archive.cpp                       354         97%    79, 109, 131, 151, 330, 335, 402, 411, 418, 439, 454
+src\big\big_packer.cpp                        300         97%    106, 194, 235-236, 253, 264, 404, 459
+src\big\big_writer.cpp                        159         97%    241, 290, 297, 303
+src\core\encoding.cpp                         427         97%    104, 114, 128, 275, 285, 289, 298, 306, 316, 326, 709-710
+src\lua\lexer.cpp                             463         97%    258-260, 524-528, 541-542, 875, 891, 955
+src\strings\str_parser.cpp                    216         97%    113, 266, 401, 404, 418, 443
+include\core\text_utils.hpp                   176         98%    172, 232, 243
+include\ini\delimiter_group.hpp               359         98%    462, 466, 586, 611, 677, 682
+include\ini\schema_rules.hpp                  361         98%    62-63, 87-88, 132, 429, 495, 538, 709
+include\strings\str_ast.hpp                    54         98%    53
+src\lua\refactor.cpp                          110         98%    76, 135
+src\map\refpack.cpp                           252         98%    90, 267, 288, 417, 433
+src\map\terrain.cpp                           432         98%    45, 113, 155, 208, 315, 594, 598, 637
+include\core\path_utils.hpp                    94         99%    158
+include\ini\ast.hpp                           219         99%    104, 177-178
+src\big\big_overlay.cpp                       312         99%    363, 404, 407-408
+src\ini\ast.cpp                               534         99%    70, 90, 178, 199
+src\ini\ini_parser.cpp                        430         99%    52, 96, 128, 757
+src\strings\str_ast.cpp                       341         99%    37-38
+include\big\big_archive.hpp                    17        100%
+include\big\big_diff.hpp                        9        100%
+include\big\big_overlay.hpp                     8        100%
+include\big\big_packer.hpp                     17        100%
+include\core\endian.hpp                        21        100%
+include\core\exceptions.hpp                     4        100%
+include\core\mmap_file.hpp                      9        100%
+include\core\sage_limits.hpp                   12        100%
+include\core\stable_vector.hpp                177        100%
+include\ini\lexer.hpp                          94        100%
+include\ini\parser.hpp                         64        100%
+include\ini\schema.hpp                          7        100%
+include\lua\ast.hpp                            10        100%
+include\lua\lexer.hpp                          12        100%
+include\lua\sage_api.hpp                       10        100%
+include\map\chunk.hpp                          11        100%
+include\map\limits.hpp                          7        100%
+include\map\scripts.hpp                         3        100%
+include\map\world.hpp                          22        100%
+src\big\big_staging.hpp                         5        100%
+src\ini\repair.cpp                             61        100%
+src\ini\serializer.cpp                        348        100%    232
+src\ini\validation_rules.hpp                   49        100%
+src\strings\str_serializer.cpp                 78        100%
+-------------------------------------------------------------------------
+TOTAL                                       12226         96%
+
+Remaining 4% C++ consists of unmockable OS/hardware I/O faults (e.g., sudden disk space exhaustion during `out_file.write()`, physical read truncations) which are exempt from unit testing.
+```
+
+
 ## 0.11.0 - 2026-12-25
 
 ```text
