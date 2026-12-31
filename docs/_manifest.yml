@@ -29,6 +29,7 @@ groups:
     - src/lotm/_core/strings.pyi
     - src/lotm/__init__.py
     - src/lotm/big/__init__.py
+    - src/lotm/game_ui/__init__.py
     - src/lotm/hash/__init__.py
     - src/lotm/ini/__init__.py
     - src/lotm/lua/__init__.py
@@ -130,7 +131,6 @@ groups:
     - tests/python/pipeline/test_session_and_encoding.py
     - tests/python/pipeline/test_stages.py
     # game-ui
-    - src/lotm/game_ui/__init__.py
     - src/lotm/game_ui/apt.py
     - tests/python/game_ui/test_apt_scanner.py
 

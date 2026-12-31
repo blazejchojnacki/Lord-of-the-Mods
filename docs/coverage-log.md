@@ -51,7 +51,7 @@ src\lotm\modstack\engine.py                186      0   100%
 src\lotm\modstack\exceptions.py             78      0   100%
 src\lotm\modstack\filesystem.py            485      0   100%
 src\lotm\modstack\models.py                314      0   100%
-src\lotm\modstack\paths.py                 175      0   100%
+src\lotm\modstack\paths.py                 177      0   100%
 src\lotm\modstack\planning.py              272      0   100%
 src\lotm\modstack\recovery.py              528      0   100%
 src\lotm\modstack\reload.py                487      0   100%
@@ -78,7 +78,7 @@ src\lotm\workspace\preprocessor.py         467      0   100%
 src\lotm\workspace\sources.py              447      0   100%
 src\lotm\workspace\tracer.py               333      0   100%
 ----------------------------------------------------------------------
-TOTAL                                    11071      0   100%
+TOTAL                                    11073      0   100%
 ```
 
 ```text

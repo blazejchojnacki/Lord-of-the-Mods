@@ -51,8 +51,8 @@ print(lotm.__all__)  # ['EncodeResult', 'EncodingError', '__version__', 'big', '
 * Core archive and overlay objects are intentionally lock-free; callers are responsible for keeping handles open until worker operations finish.
 
 ### Deterministic Resource Lifecycles
-* `BigArchive`, `BigOverlay`, `ArchiveEditor`, and `WorkspaceSource` implement the Python context manager protocol (`with ... as handle:`) as well as `.close()` and `.closed`.
-* Accessing a closed handle raises `lotm.big.BigArchiveError`.
+* `BigArchive`, `BigOverlay`, `ArchiveEditor`, `WorkspaceSource`, and `ModStack` implement the Python context manager protocol (`with ... as handle:`) as well as `.close()` and `.closed`.
+* Accessing a closed `BigArchive`, `BigOverlay`, `ArchiveEditor`, or `WorkspaceSource` handle raises `lotm.big.BigArchiveError`; accessing a closed `ModStack` handle raises `lotm.modstack.ModStackError`.
 
 ### Exception Hierarchy
 * **`lotm.EncodingError`** (`ValueError` subclass, also exported on `lotm.ini`, `lotm.strings`, and `lotm.lua`): Unknown/unsupported codec or unencodable characters raised by `to_bytes()` when `strict_encoding=True`.
