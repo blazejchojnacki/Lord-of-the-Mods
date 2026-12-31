@@ -1,11 +1,9 @@
 # Lord-of-the-Mods
 # `lotm.modstack` — Transactional Mod Deployment API
 
-[← Back to Python API Reference](../python-api.md)
+[← Back to Python API Reference](../python-api.md) | [CLI Reference (`lotm modstack`)](../cli.md#18-transactional-mod-deployment-lotm-modstack)
 
-The `lotm.modstack` package provides a transactional, SQLite WAL-backed mod deployment engine, workflow toolkit, and Template-1 manifest authoring and diffing suite for Windows NTFS, depending strictly on the Python standard library, `lotm._core` (top-level NTFS path guards and `lotm._core.hash`), `lotm._io`, and `lotm.hash`.
-
-*(Note: This reference covers the shipped P2–P5 programmatic API. The `lotm modstack` CLI arrives in P6.)*
+The `lotm.modstack` package provides a transactional, SQLite WAL-backed mod deployment engine, workflow toolkit, CLI (`lotm modstack`), and Template-1 manifest authoring and diffing suite for Windows NTFS, depending strictly on the Python standard library, `lotm._core` (top-level NTFS path guards and `lotm._core.hash`), `lotm._io`, and `lotm.hash`.
 
 ## Constants
 
@@ -32,11 +30,11 @@ Manifests are UTF-8 JSON files without BOM; duplicate JSON keys and unknown top-
 
 ## `ModStack` Context-Manager API
 
-`ModStack` is single-threaded and lock-free (matching `BigArchive` / `BigOverlay`). Read-only operations (`open`, `roots`, `list_mods`, `list_unregistered_library_mods`, `get_manifest`, `get_locks`, `get_disable_order`, `projected_files`, `list_revisions`, `scan_library(register=False)`, `verify`, `plan_enable`, `plan_disable`, `plan_reload`) never acquire `.modstack.lock`. Mutating operations acquire `.modstack.lock` exclusively for the duration of the call.
+`ModStack` is single-threaded and lock-free (matching `BigArchive` / `BigOverlay`). Read-only operations (`open(..., auto_recover=False)`, `roots`, `list_mods`, `list_unregistered_library_mods`, `get_manifest`, `get_locks`, `get_disable_order`, `projected_files`, `list_revisions`, `scan_library(register=False)`, `verify`, `plan_enable`, `plan_disable`, `plan_reload`) never acquire `.modstack.lock`. Mutating operations acquire `.modstack.lock` exclusively for the duration of the call.
 
-### Store Initialisation, Opening & Recovery
-* **`ModStack.init(store_directory, roots, *, cross_volume_policy=CrossVolumePolicy.ERROR, check_running_game=True) -> ModStack`**: Creates `modstack.db` (WAL, `user_version = 1`), `library/`, `archive/`, and `revisions/`. Canonicalises roots via `GetFinalPathNameByHandleW` and rejects duplicate, junction-aliased, or overlapping roots; allows `store_directory` inside a target root (excluded automatically from scans) while forbidding roots equal to or inside `store_directory`.
-* **`ModStack.open(store_directory, *, auto_recover=True, check_running_game=True) -> ModStack`**: Opens an existing store without acquiring `.modstack.lock` when clean; runs `recover()` automatically if an interrupted `transaction_intent` or in-flight mod status exists and `auto_recover=True`.
+### Store Initialization, Opening & Recovery
+* **`ModStack.init(store_directory, roots, *, cross_volume_policy=CrossVolumePolicy.ERROR, check_running_game=True) -> ModStack`**: Creates `modstack.db` (WAL, `user_version = 1`), `library/`, `archive/`, and `revisions/`. Canonicalizes roots via `GetFinalPathNameByHandleW` and rejects duplicate, junction-aliased, or overlapping roots; allows `store_directory` inside a target root (excluded automatically from scans) while forbidding roots equal to or inside `store_directory`.
+* **`ModStack.open(store_directory, *, auto_recover=True, check_running_game=True) -> ModStack`**: Opens an existing store without acquiring `.modstack.lock` when clean; runs `recover()` automatically if an interrupted `transaction_intent` or in-flight mod status exists and `auto_recover=True`. Pass `auto_recover=False` for strictly read-only inspection against potentially crashed or locked stores.
 * **`.store_directory -> Path`**, **`.closed -> bool`**, **`.close() -> None`**, context manager (`with ModStack.open(...) as ms:`).
 * **`roots() -> dict[str, Path]`** / **`set_root(root_id, filesystem_path) -> None`**: Reads or updates root mappings (`set_root` raises `DependencyLockError` while active `stack_entries` reference `root_id` and invalidates `file_status_cache` on update).
 * **`recover() -> RecoveryReport`**: Runs Stage 1 (`transaction_intent` + orphan `.lotm_tmp` sweep with Option (a) store-bounded pruning) and Stage 2 (`mods.status`: `'enabling'` rollback, `'disabling'` roll-forward, `'disabling_rollback'` rollback completion, `'reloading'` unlink-before-move journaled rollback).
@@ -56,7 +54,7 @@ Manifests are UTF-8 JSON files without BOM; duplicate JSON keys and unknown top-
 * **`enable(mod_id, *, transfer=None, on_progress=None, is_cancelled=None) -> ModRecord`**: Two-wave activation (Wave 1 evacuates displaced files to `archive/<mod_id>/`; Wave 2 places `DEPLOY` payloads via `hardlink`/`copy`/`move`, verifies post-transfer TOCTOU digests, commits `REMOVE`s, and inserts `REQUIRE`s). Rolls back to `disabled` on mid-transaction error or cancellation.
 * **`disable(mod_id, *, drift_resolutions=None, on_progress=None, is_cancelled=None) -> ModRecord`**: Pre-flight drift resolution (`SAVE` / `QUARANTINE` / `DISCARD` / `ABORT`) committed durably while `enabled` (preserving shared-inode `HARDLINK` and single-copy `MOVE` semantics in developer mode), followed by Wave 1 (`clear`, including intruder files on `REMOVE` paths) and Wave 2 (`restore` verified backups from `archive/<mod_id>/`). Rolls back via `'disabling_rollback'` to `'enabled'` on failure while preserving pre-flight `SAVE`/`QUARANTINE` writes.
 * **`set_development_mode(mod_id, enabled) -> ModRecord`**: Toggles the single global `development_mode` flag (`idx_single_development_mod`). Enabling is permitted on any `disabled` or unlocked `enabled` mod with `has_payload == 1` and clears `FILE_ATTRIBUTE_READONLY` on deployed targets and `library/` payloads (sticky across `enable()`/`disable()`). Disabling requires zero target-vs-DB drift (if enabled) and zero `library/`-vs-`manifest.json` drift, then restores `FILE_ATTRIBUTE_READONLY` on immutable files.
-* **`sync(mod_id, *, direction=SyncDirection.AUTO, on_progress=None, is_cancelled=None) -> SyncSummary`**: Synchronises `DEPLOY` edits for a developer-mode mod. When `enabled` (and unlocked), syncs target root(s), `library/<mod_id>/`, `stack_entries`, `file_status_cache`, and `manifest.json` (archiving overwritten library files as `reason='sync'` and raising `DriftError` on two-way conflicts under `SyncDirection.AUTO` or `RequirementError` on active `REQUIRE` violations). When `disabled`, rehashes `library/<mod_id>/` and updates `manifest.json`.
+* **`sync(mod_id, *, direction=SyncDirection.AUTO, on_progress=None, is_cancelled=None) -> SyncSummary`**: Synchronizes `DEPLOY` edits for a developer-mode mod. When `enabled` (and unlocked), syncs target root(s), `library/<mod_id>/`, `stack_entries`, `file_status_cache`, and `manifest.json` (archiving overwritten library files as `reason='sync'` and raising `DriftError` on two-way conflicts under `SyncDirection.AUTO` or `RequirementError` on active `REQUIRE` violations). When `disabled`, rehashes `library/<mod_id>/` and updates `manifest.json`.
 * **`reload(mod_id, *, source_directory=None, drift_resolutions=None, on_progress=None, is_cancelled=None) -> ReloadSummary`**: In-place transactional reload for an unlocked `enabled` mod with `development_mode == 1`. When `source_directory is None`, scans `library/<mod_id>/` against `stack_entries` (rejecting `move`-deployed entries with `TransferPolicyError`); when `source_directory` is given, diffs it against `stack_entries`, archiving overwritten/removed library files as `reason='reload_overwrite'`. Preserves `REMOVE`/`REQUIRE` entries, handles case-only renames via `normalize_path_key()`, and rolls back via `reload_backup` + `transaction_intent` on failure or cancellation.
 
 ### Lifecycle, Discovery & Revisions
@@ -124,4 +122,4 @@ All exceptions derive from `ModStackError(RuntimeError)`:
 ## Internal Modules
 
 Internal submodules (not re-exported in `lotm.modstack.__all__`):
-* `lotm.modstack.paths`, `lotm.modstack.filesystem`, `lotm.modstack.database`, `lotm.modstack.recovery`, `lotm.modstack.store_ops`, `lotm.modstack.planning`, `lotm.modstack.transactions`, `lotm.modstack.snapshots`, `lotm.modstack.devmode`, `lotm.modstack.revisions`, `lotm.modstack.reload`, `lotm.modstack.authoring`, `lotm.modstack.engine`.
+* `lotm.modstack.paths`, `lotm.modstack.filesystem`, `lotm.modstack.database`, `lotm.modstack.recovery`, `lotm.modstack.store_ops`, `lotm.modstack.planning`, `lotm.modstack.transactions`, `lotm.modstack.snapshots`, `lotm.modstack.devmode`, `lotm.modstack.revisions`, `lotm.modstack.reload`, `lotm.modstack.authoring`, `lotm.modstack.engine`, `lotm.modstack.cli`.
