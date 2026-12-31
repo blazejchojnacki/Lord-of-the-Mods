@@ -20,6 +20,7 @@ import pytest
 from lotm.big import BigArchive, pack_to_memory
 from lotm.hash import MAX_HASH_CHUNK_SIZE, xxh3_64_bytes
 from lotm.modstack import (
+    DriftError,
     FileLockError,
     ModStackCancelledError,
     ModStackError,
@@ -50,6 +51,7 @@ from lotm.modstack.filesystem import (
     set_readonly,
     stream_copy_with_hash,
     unlink_file,
+    volume_supports_hardlinks,
 )
 from lotm.modstack.paths import canonicalize_directory, to_extended_path
 
@@ -783,3 +785,65 @@ def test_detect_running_processes_in_roots(
         matches_err, _ = detect_running_processes_in_roots({"game": tmp_path})
         assert matches_err == ()
         assert q_calls >= 1
+
+
+def test_expected_hash_precommit_and_volume_hardlink_support(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify F1 pre-commit expected_hash guards and F7 volume_supports_hardlinks branches."""
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"original content")
+    dst = tmp_path / "dst.bin"
+    dst.write_bytes(b"existing dest")
+    tmp_file = tmp_path / ".precommit.lotm_tmp"
+
+    # stream_copy_with_hash mismatch leaves dest untouched and removes temp file
+    with pytest.raises(DriftError, match="changed during copy"):
+        stream_copy_with_hash(
+            src,
+            dst,
+            temp_path=tmp_file,
+            expected_hash="0000000000000000",
+        )
+    assert dst.read_bytes() == b"existing dest"
+    assert not tmp_file.exists()
+
+    # Cross-volume move_file_with_hash mismatch leaves source intact, dest untouched, and temp removed
+    set_readonly(dst, True)
+    with monkeypatch.context() as mp:
+        mp.setattr(modstack_fs._KERNEL32, "MoveFileExW", lambda _s, _d, _f: 0)
+        mp.setattr(ctypes, "get_last_error", lambda: ERROR_NOT_SAME_DEVICE)
+        with pytest.raises(DriftError, match="changed during copy"):
+            move_file_with_hash(
+                src,
+                dst,
+                temp_path=tmp_file,
+                expected_hash="0000000000000000",
+            )
+    assert src.read_bytes() == b"original content"
+    assert dst.read_bytes() == b"existing dest"
+    assert is_readonly(dst) is True
+    assert not tmp_file.exists()
+
+    # volume_supports_hardlinks returns True on NTFS and False on Win32 failures or non-hardlink flags
+    assert volume_supports_hardlinks(tmp_path) is True
+    with monkeypatch.context() as mp:
+        mp.setattr(modstack_fs._KERNEL32, "GetVolumePathNameW", lambda _p, _b, _c: 0)
+        assert volume_supports_hardlinks(tmp_path) is False
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            modstack_fs._KERNEL32,
+            "GetVolumeInformationW",
+            lambda *_args: 0,
+        )
+        assert volume_supports_hardlinks(tmp_path) is False
+    with monkeypatch.context() as mp:
+
+        def _no_hl_flags(
+            _r: Any, _n: Any, _ns: Any, _s: Any, _m: Any, flags: Any, _f: Any, _fs: Any
+        ) -> int:
+            flags._obj.value = 0
+            return 1
+
+        mp.setattr(modstack_fs._KERNEL32, "GetVolumeInformationW", _no_hl_flags)
+        assert volume_supports_hardlinks(tmp_path) is False

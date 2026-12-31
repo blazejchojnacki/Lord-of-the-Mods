@@ -122,4 +122,4 @@ All exceptions derive from `ModStackError(RuntimeError)`:
 ## Internal Modules
 
 Internal submodules (not re-exported in `lotm.modstack.__all__`):
-* `lotm.modstack.paths`, `lotm.modstack.filesystem`, `lotm.modstack.database`, `lotm.modstack.recovery`, `lotm.modstack.store_ops`, `lotm.modstack.planning`, `lotm.modstack.transactions`, `lotm.modstack.snapshots`, `lotm.modstack.devmode`, `lotm.modstack.revisions`, `lotm.modstack.reload`, `lotm.modstack.authoring`, `lotm.modstack.engine`, `lotm.modstack.cli`.
+* `lotm.modstack.exceptions`, `lotm.modstack.models`, `lotm.modstack.paths`, `lotm.modstack.filesystem`, `lotm.modstack.database`, `lotm.modstack.recovery`, `lotm.modstack.store_ops`, `lotm.modstack.planning`, `lotm.modstack.transactions`, `lotm.modstack.snapshots`, `lotm.modstack.devmode`, `lotm.modstack.revisions`, `lotm.modstack.reload`, `lotm.modstack.authoring`, `lotm.modstack.engine`, `lotm.modstack.cli`.

@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import uuid
 from pathlib import Path
@@ -24,12 +25,18 @@ from .exceptions import (
 from .filesystem import (
     StoreLock,
     assert_no_reparse_points,
+    create_hardlink,
     ensure_parent_dirs_safe,
+    get_file_attributes,
     get_file_identity,
     hash_file_checked,
     is_readonly,
+    make_sibling_temp_path,
+    replace_file_atomic,
     set_readonly,
     stream_copy_with_hash,
+    unlink_file,
+    volume_supports_hardlinks,
 )
 from .models import (
     CancelCallback,
@@ -44,6 +51,7 @@ from .models import (
     SyncSummary,
     TransferMode,
 )
+from .paths import to_extended_path
 from .recovery import probe_file_state
 from .store_ops import (
     active_require_map,
@@ -313,6 +321,40 @@ def _flush_manifest_updates(
     save_manifest_clearing_ro(store_dir, canonical_id, updated_manifest)
 
 
+def _atomic_relink_hardlink(
+    lib_file: Path,
+    target: Path,
+    *,
+    canonical_id: str,
+    root_id: str,
+    rel_path: str,
+    expected_hash: str,
+    is_cancelled: CancelCallback | None,
+) -> str:
+    """Verify ``lib_file`` matches ``expected_hash`` and atomically replace ``target`` with a hardlink."""
+    live_lib_hash = hash_file_checked(lib_file, is_cancelled=is_cancelled)
+    if live_lib_hash != expected_hash:
+        raise DriftError(
+            f"Library payload changed during sync for {root_id}/{rel_path!r}: "
+            f"expected {expected_hash}, got {live_lib_hash}.",
+            root_id=root_id,
+            relative_path=rel_path,
+            expected_hash=expected_hash,
+            actual_hash=live_lib_hash,
+            owner_mod_id=canonical_id,
+        )
+    tmp_link = make_sibling_temp_path(target)
+    committed = False
+    try:
+        create_hardlink(lib_file, tmp_link, set_dest_readonly=False)
+        replace_file_atomic(tmp_link, target, set_dest_readonly=False)
+        committed = True
+    finally:
+        if not committed and get_file_attributes(tmp_link) is not None:
+            unlink_file(tmp_link)
+    return live_lib_hash
+
+
 def sync_mod(
     db: ModStackDB,
     store_dir: Path,
@@ -433,7 +475,7 @@ def sync_mod(
         active_reqs = active_require_map(db, exclude_mod_id=canonical_id)
 
         plan_items: list[
-            tuple[sqlite3.Row, Path, Path, str, str | None, str | None, bool]
+            tuple[sqlite3.Row, Path, Path, str, str | None, str | None, bool, str]
         ] = []
         for row in rows:
             if is_cancelled is not None and is_cancelled():
@@ -566,7 +608,18 @@ def sync_mod(
                         blocking_mod_id=req_owner,
                     )
 
-            plan_items.append((row, target, lib_file, exp, t_hash, l_hash, same_inode))
+            plan_items.append(
+                (
+                    row,
+                    target,
+                    lib_file,
+                    exp,
+                    t_hash,
+                    l_hash,
+                    same_inode,
+                    prospective_hash,
+                )
+            )
 
         updated_hashes: list[str] = []
         copied_to_library: list[str] = []
@@ -585,6 +638,7 @@ def sync_mod(
                 t_hash,
                 l_hash,
                 same_inode,
+                prospective_hash,
             ) in enumerate(plan_items, start=1):
                 if is_cancelled is not None and is_cancelled():
                     raise ModStackCancelledError("Sync cancelled.")
@@ -595,6 +649,13 @@ def sync_mod(
                 t_used = row["transfer_used"]
                 new_hash = exp
                 target_rewritten = False
+                relink_hardlink = (
+                    t_used == TransferMode.HARDLINK.value
+                    and not same_inode
+                    and os.lstat(to_extended_path(lib_dir)).st_dev
+                    == os.lstat(to_extended_path(all_roots[rid])).st_dev
+                    and volume_supports_hardlinks(all_roots[rid])
+                )
 
                 if t_used == TransferMode.MOVE.value or same_inode:
                     assert t_hash is not None
@@ -605,9 +666,33 @@ def sync_mod(
                         updated_hashes.append(path_key)
                         manifest_updates[nk] = new_hash
                 elif t_hash == exp and l_hash == exp:
-                    unchanged_count += 1
+                    if relink_hardlink:
+                        _atomic_relink_hardlink(
+                            lib_file,
+                            target,
+                            canonical_id=canonical_id,
+                            root_id=rid,
+                            rel_path=rel,
+                            expected_hash=prospective_hash,
+                            is_cancelled=is_cancelled,
+                        )
+                        target_rewritten = True
+                    else:
+                        unchanged_count += 1
                 elif t_hash is not None and t_hash == l_hash:
-                    new_hash = t_hash
+                    if relink_hardlink:
+                        new_hash = _atomic_relink_hardlink(
+                            lib_file,
+                            target,
+                            canonical_id=canonical_id,
+                            root_id=rid,
+                            rel_path=rel,
+                            expected_hash=prospective_hash,
+                            is_cancelled=is_cancelled,
+                        )
+                        target_rewritten = True
+                    else:
+                        new_hash = t_hash
                     updated_hashes.append(path_key)
                     manifest_updates[nk] = new_hash
                 else:
@@ -641,8 +726,20 @@ def sync_mod(
                             target,
                             lib_file,
                             set_dest_readonly=False,
+                            expected_hash=prospective_hash,
                             is_cancelled=is_cancelled,
                         )
+                        if relink_hardlink:
+                            _atomic_relink_hardlink(
+                                lib_file,
+                                target,
+                                canonical_id=canonical_id,
+                                root_id=rid,
+                                rel_path=rel,
+                                expected_hash=prospective_hash,
+                                is_cancelled=is_cancelled,
+                            )
+                            target_rewritten = True
                         copied_to_library.append(path_key)
                         if new_hash != exp:
                             updated_hashes.append(path_key)
@@ -650,12 +747,24 @@ def sync_mod(
                     else:
                         assert l_hash is not None
                         ensure_parent_dirs_safe(all_roots[rid], target)
-                        new_hash = stream_copy_with_hash(
-                            lib_file,
-                            target,
-                            set_dest_readonly=False,
-                            is_cancelled=is_cancelled,
-                        )
+                        if relink_hardlink:
+                            new_hash = _atomic_relink_hardlink(
+                                lib_file,
+                                target,
+                                canonical_id=canonical_id,
+                                root_id=rid,
+                                rel_path=rel,
+                                expected_hash=prospective_hash,
+                                is_cancelled=is_cancelled,
+                            )
+                        else:
+                            new_hash = stream_copy_with_hash(
+                                lib_file,
+                                target,
+                                set_dest_readonly=False,
+                                expected_hash=prospective_hash,
+                                is_cancelled=is_cancelled,
+                            )
                         target_rewritten = True
                         if new_hash != exp:
                             updated_hashes.append(path_key)

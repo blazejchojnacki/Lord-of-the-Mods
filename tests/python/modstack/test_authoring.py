@@ -33,7 +33,7 @@ from lotm.modstack import (
     diff_snapshots,
 )
 from lotm.modstack import authoring as modstack_authoring
-from lotm.modstack.filesystem import is_readonly, move_file_with_hash
+from lotm.modstack.filesystem import is_readonly, move_file_with_hash, set_readonly
 
 _H1 = xxh3_64_bytes(b"v1")
 _H2 = xxh3_64_bytes(b"v2")
@@ -382,19 +382,44 @@ def test_capture_installed_mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         sub_rb.mkdir()
         (sub_rb / "a.ini").write_bytes(b"a_nested")
         (sub_rb / "b.ini").write_bytes(b"b_nested")
+        cancel_next_iter = False
+
+        def _flip_on_first_move(evt: ProgressEvent) -> None:
+            nonlocal cancel_next_iter
+            if evt.completed_files == 1:
+                cancel_next_iter = True
+
         with pytest.raises(ModStackCancelledError):
             ms.capture_installed_mod(
                 "CapCancelMove",
                 allow_active_mods=True,
                 selected_paths=["game/sub_rb/a.ini", "game/sub_rb/b.ini"],
                 ingest_mode="move",
-                is_cancelled=lambda: not (sub_rb / "a.ini").exists(),
+                on_progress=_flip_on_first_move,
+                is_cancelled=lambda: cancel_next_iter,
             )
         assert (sub_rb / "a.ini").read_bytes() == b"a_nested"
         assert (sub_rb / "b.ini").read_bytes() == b"b_nested"
         assert not (store_dir / "library" / "CapCancelMove").exists()
 
-        # Successful move capture (with nested directory pruning and cross-volume branch)
+        # Duplicate absent selected_paths deduplicated upfront before ingest
+        dup_bl = ModManifest(
+            1,
+            "DupBl",
+            TransferMode.COPY,
+            (),
+            (ManifestEntry("game", "absent_dup.ini", None, _H1),),
+        )
+        dup_cap = ms.capture_installed_mod(
+            "CapDupAbsent",
+            allow_active_mods=True,
+            baseline=dup_bl,
+            selected_paths=["game/absent_dup.ini", "game/ABSENT_DUP.INI"],
+        )
+        assert len(dup_cap.entries) == 1
+        assert dup_cap.entries[0].operation_type == FileOperationType.REMOVE
+
+        # Successful move capture (with nested directory pruning, cross-volume branch, and same-volume re-hash)
         nested = game_dir / "sub" / "extra.ini"
         nested.parent.mkdir()
         nested.write_bytes(b"v1")
@@ -416,6 +441,28 @@ def test_capture_installed_mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             )
         assert mv_cap.entries[0].expected == _H1
         assert not nested.parent.exists()
+
+        # Same-volume move re-hashes destination file
+        sv_file = game_dir / "sv_rehash.ini"
+        sv_file.write_bytes(b"original")
+
+        def _tampered_sv_move(
+            src: Any, dst: Any, **kwargs: Any
+        ) -> tuple[bool, str | None]:
+            res = real_move(src, dst, **kwargs)
+            set_readonly(dst, False)
+            Path(dst).write_bytes(b"tampered after move")
+            return res
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_authoring, "move_file_with_hash", _tampered_sv_move)
+            sv_cap = ms.capture_installed_mod(
+                "CapSvMove",
+                allow_active_mods=True,
+                selected_paths=["game/sv_rehash.ini"],
+                ingest_mode="move",
+            )
+        assert sv_cap.entries[0].expected == xxh3_64_bytes(b"tampered after move")
 
     # Option (a): selected_paths targeting protected store_directory is rejected
     inroot_game = tmp_path / "inroot_game"
@@ -671,6 +718,18 @@ def test_diff_snapshots_and_diff_mod_manifests_full_matrix() -> None:
         (
             ManifestEntry("game", "x.ini", _H1, None),
             ManifestEntry("game", "x.ini", _H2, "="),
+        ),
+        (
+            ManifestEntry("game", "x.ini", "*", "="),
+            ManifestEntry("game", "x.ini", None, _H1),
+        ),
+        (
+            ManifestEntry("game", "x.ini", _H1, "="),
+            ManifestEntry("game", "x.ini", None, _H1),
+        ),
+        (
+            ManifestEntry("game", "x.ini", _H1, "="),
+            ManifestEntry("game", "x.ini", _H2, _H1),
         ),
     ]
     for b_e, t_e in contradictions:

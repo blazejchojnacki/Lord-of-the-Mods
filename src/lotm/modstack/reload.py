@@ -42,7 +42,6 @@ from .filesystem import (
     move_file_with_hash,
     prune_empty_dirs,
     stream_copy_with_hash,
-    unlink_file,
 )
 from .models import (
     CancelCallback,
@@ -695,27 +694,27 @@ def _journaled_copy_with_verify(
                 is_mutable,
             ),
         )
-    copied_hash = stream_copy_with_hash(
-        src_path,
-        dst_path,
-        temp_path=tmp,
-        set_dest_readonly=False,
-        is_cancelled=is_cancelled,
-    )
-    if copied_hash != expected_hash:
-        if probe_file_state(dst_path) == "regular":
-            unlink_file(dst_path)
+    try:
+        stream_copy_with_hash(
+            src_path,
+            dst_path,
+            temp_path=tmp,
+            set_dest_readonly=False,
+            expected_hash=expected_hash,
+            is_cancelled=is_cancelled,
+        )
+    except DriftError as exc:
         with db.transaction() as conn:
             conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
         raise DriftError(
             f"Reload payload changed during copy for {root_id}/{rel_path!r}: "
-            f"expected {expected_hash}, got {copied_hash}.",
+            f"expected {expected_hash}, got {exc.actual_hash}.",
             root_id=root_id,
             relative_path=rel_path,
             expected_hash=expected_hash,
-            actual_hash=copied_hash,
+            actual_hash=exc.actual_hash,
             owner_mod_id=mod_id,
-        )
+        ) from exc
     with db.transaction() as conn:
         if mark_add_lib:
             conn.execute(
@@ -772,45 +771,49 @@ def _journaled_place_deploy(
     if mode == TransferMode.HARDLINK:
         create_hardlink(lib_file, target, set_dest_readonly=False)
     elif mode == TransferMode.COPY:
-        copied = stream_copy_with_hash(
-            lib_file,
-            target,
-            temp_path=place_tmp,
-            set_dest_readonly=False,
-            is_cancelled=is_cancelled,
-        )
-        if copied != expected_hash:
-            if probe_file_state(target) == "regular":
-                unlink_file(target)
+        try:
+            stream_copy_with_hash(
+                lib_file,
+                target,
+                temp_path=place_tmp,
+                set_dest_readonly=False,
+                expected_hash=expected_hash,
+                is_cancelled=is_cancelled,
+            )
+        except DriftError as exc:
             with db.transaction() as conn:
                 conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
             raise DriftError(
                 f"Library payload changed during reload copy for {root_id}/{rel_path!r}: "
-                f"expected {expected_hash}, got {copied}.",
+                f"expected {expected_hash}, got {exc.actual_hash}.",
                 root_id=root_id,
                 relative_path=rel_path,
                 expected_hash=expected_hash,
-                actual_hash=copied,
+                actual_hash=exc.actual_hash,
                 owner_mod_id=mod_id,
-            )
+            ) from exc
     else:
-        was_xvol, moved_h = move_file_with_hash(
-            lib_file,
-            target,
-            temp_path=place_tmp,
-            set_dest_readonly=False,
-            is_cancelled=is_cancelled,
-        )
-        if was_xvol and moved_h != expected_hash:
+        try:
+            move_file_with_hash(
+                lib_file,
+                target,
+                temp_path=place_tmp,
+                set_dest_readonly=False,
+                expected_hash=expected_hash,
+                is_cancelled=is_cancelled,
+            )
+        except DriftError as exc:
+            with db.transaction() as conn:
+                conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
             raise DriftError(
                 f"Library payload changed during reload move for {root_id}/{rel_path!r}: "
-                f"expected {expected_hash}, got {moved_h}.",
+                f"expected {expected_hash}, got {exc.actual_hash}.",
                 root_id=root_id,
                 relative_path=rel_path,
                 expected_hash=expected_hash,
-                actual_hash=moved_h,
+                actual_hash=exc.actual_hash,
                 owner_mod_id=mod_id,
-            )
+            ) from exc
 
     with db.transaction() as conn:
         if mark_add_target:
@@ -883,6 +886,7 @@ def reload_mod(
             dev_mode=True,
             drift_resolutions=drift_resolutions,
             action_label="Reload",
+            allow_library_discard=external_source,
         )
 
         # Refresh old_deploy_by_key and old_manifest after any pre-flight SAVE writes
@@ -1361,6 +1365,17 @@ def reload_mod(
                 archived_hash_val: str | None = None
                 req_val: str | None = None
                 if obs_hash is not None:
+                    live_hash = hash_file_checked(target, is_cancelled=is_cancelled)
+                    if live_hash != obs_hash:
+                        raise DriftError(
+                            f"Target file changed before reload evacuation for {rid}/{rel!r}: "
+                            f"expected {obs_hash}, got {live_hash}.",
+                            root_id=rid,
+                            relative_path=rel,
+                            expected_hash=obs_hash,
+                            actual_hash=live_hash,
+                            owner_mod_id=canonical_id,
+                        )
                     req_val = "?"
                     ensure_dir_exists(arc_dir)
                     ensure_parent_dirs_safe(arc_dir, arc_file)
@@ -1371,7 +1386,7 @@ def reload_mod(
                             "(id, mod_id, transaction_action, wave, normalized_key, depth, root_id, "
                             "relative_path, operation_type, primitive, source_path, destination_path, "
                             "surviving_link_path, temp_path, file_hash, is_mutable, set_readonly, restore_readonly) "
-                            "VALUES (1, ?, 'reload', 'evacuate', ?, ?, ?, ?, 'deploy', 'move', ?, ?, NULL, ?, ?, 0, 0, ?);",
+                            "VALUES (1, ?, 'reload', 'evacuate', ?, ?, ?, ?, 'deploy', 'move', ?, ?, NULL, ?, ?, 0, ?, ?);",
                             (
                                 canonical_id,
                                 nk,
@@ -1381,17 +1396,32 @@ def reload_mod(
                                 str(target),
                                 str(arc_file),
                                 str(evac_tmp),
-                                obs_hash,
+                                live_hash,
+                                restore_ro_flag,
                                 restore_ro_flag,
                             ),
                         )
-                    move_file_with_hash(
-                        target,
-                        arc_file,
-                        temp_path=evac_tmp,
-                        set_dest_readonly=False,
-                        is_cancelled=is_cancelled,
-                    )
+                    try:
+                        move_file_with_hash(
+                            target,
+                            arc_file,
+                            temp_path=evac_tmp,
+                            set_dest_readonly=bool(restore_ro_flag),
+                            expected_hash=live_hash,
+                            is_cancelled=is_cancelled,
+                        )
+                    except DriftError as exc:
+                        with db.transaction() as conn:
+                            conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
+                        raise DriftError(
+                            f"Target file changed during reload evacuation for {rid}/{rel!r}: "
+                            f"expected {live_hash}, got {exc.actual_hash}.",
+                            root_id=rid,
+                            relative_path=rel,
+                            expected_hash=live_hash,
+                            actual_hash=exc.actual_hash,
+                            owner_mod_id=canonical_id,
+                        ) from exc
                     with db.transaction() as conn:
                         conn.execute(
                             "UPDATE reload_backup SET staged_old_archive = 1 WHERE normalized_key = ?;",
@@ -1399,7 +1429,7 @@ def reload_mod(
                         )
                         conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
                     archived_flag = 1
-                    archived_hash_val = obs_hash
+                    archived_hash_val = live_hash
 
                 new_added_required[nk] = req_val
 

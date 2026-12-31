@@ -39,12 +39,16 @@ from lotm.modstack import (
     TransferMode,
     TransferPolicyError,
 )
+from lotm.modstack import devmode as modstack_devmode
 from lotm.modstack import reload as modstack_reload
+from lotm.modstack import revisions as modstack_revisions
 from lotm.modstack import snapshots as modstack_snapshots
 from lotm.modstack import store_ops as modstack_store_ops
 from lotm.modstack.filesystem import (
     StoreLock,
+    create_hardlink,
     get_file_identity,
+    hash_file_checked,
     is_readonly,
     move_file_with_hash,
     set_readonly,
@@ -250,11 +254,19 @@ def test_initiate_game_materialize_shadowed_and_library_discovery(
         assert not (store_dir / "library" / "Vanilla" / "game" / "asset.big").exists()
 
         with monkeypatch.context() as mp:
-            mp.setattr(
-                modstack_snapshots,
-                "stream_copy_with_hash",
-                lambda *_a, **_kw: "ffffffffffffffff",
-            )
+
+            def _bad_mat_copy(*_a: Any, **kw: Any) -> str:
+                assert kw.get("expected_hash") in {
+                    xxh3_64_bytes(b"vanilla ini"),
+                    xxh3_64_bytes(b"vanilla asset"),
+                }
+                raise DriftError(
+                    "simulated materialize TOCTOU mismatch",
+                    expected_hash=kw.get("expected_hash"),
+                    actual_hash="ffffffffffffffff",
+                )
+
+            mp.setattr(modstack_snapshots, "stream_copy_with_hash", _bad_mat_copy)
             with pytest.raises(DriftError, match="changed while materializing"):
                 ms.materialize_payloads("Vanilla")
 
@@ -1096,9 +1108,13 @@ def test_reload_hardlink_move_locks_and_require_guards(
         # Cross-volume TOCTOU mismatch on MOVE and COPY inside reload (with real bytes written)
         real_copy = stream_copy_with_hash
 
-        def _write_bad_reload_copy(src: Any, dst: Any, **_kw: Any) -> str:
-            Path(dst).write_bytes(b"corrupt reload toctou")
-            return "ffffffffffffffff"
+        def _write_bad_reload_copy(src: Any, dst: Any, **kw: Any) -> str:
+            assert kw.get("expected_hash") == xxh3_64_bytes(b"m2")
+            raise DriftError(
+                "simulated reload copy TOCTOU mismatch",
+                expected_hash=kw.get("expected_hash"),
+                actual_hash="ffffffffffffffff",
+            )
 
         with monkeypatch.context() as mp:
             mp.setattr(
@@ -1118,16 +1134,21 @@ def test_reload_hardlink_move_locks_and_require_guards(
         ) -> tuple[bool, str | None]:
             nonlocal mv_calls
             mv_calls += 1
-            res = real_move(src, dst, **kwargs)
             if mv_calls == 2:
-                return (True, "ffffffffffffffff")
-            return res
+                assert kwargs.get("expected_hash") == xxh3_64_bytes(b"m2")
+                raise DriftError(
+                    "simulated reload xvol mismatch",
+                    expected_hash=kwargs.get("expected_hash"),
+                    actual_hash="ffffffffffffffff",
+                )
+            return real_move(src, dst, **kwargs)
 
         with monkeypatch.context() as mp:
             mp.setattr(modstack_reload, "move_file_with_hash", _bad_xvol_reload)
             with pytest.raises(DriftError, match="changed during reload move"):
                 ms.reload("MvMod", source_directory=mv_ext)
         assert (game_dir / "m.ini").read_bytes() == b"m1"
+        assert ms._db.get_pending_intent() is None
         assert callable(real_copy)
 
         # Clean external reload on MOVE-deployed mod
@@ -1315,15 +1336,19 @@ def test_reload_hardlink_move_locks_and_require_guards(
                 )
             (cp_ext / "game" / "t.ini").write_bytes(b"t1")
 
-        # _journaled_place_deploy COPY TOCTOU mismatch with real mismatched bytes written -> DriftError
+        # _journaled_place_deploy COPY TOCTOU mismatch (pre-commit DriftError)
         copy_n = 0
 
         def _bad_second_copy(src: Any, dst: Any, **kwargs: Any) -> str:
             nonlocal copy_n
             copy_n += 1
             if copy_n == 2:
-                Path(dst).write_bytes(b"corrupt place copy")
-                return "ffffffffffffffff"
+                assert kwargs.get("expected_hash") == xxh3_64_bytes(b"s_v3")
+                raise DriftError(
+                    "simulated place copy TOCTOU mismatch",
+                    expected_hash=kwargs.get("expected_hash"),
+                    actual_hash="ffffffffffffffff",
+                )
             return real_copy(src, dst, **kwargs)
 
         with monkeypatch.context() as mp:
@@ -1331,3 +1356,391 @@ def test_reload_hardlink_move_locks_and_require_guards(
             with pytest.raises(DriftError, match="changed during reload copy"):
                 ms.reload("CpSave", source_directory=cp_ext)
         assert (game_dir / "s.ini").read_bytes() == b"s_target_edit"
+
+
+def test_audit_workflow_fixes_f3_f4_f6(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify F3/F4.1 reload evacuation guards, F4.2 sync hardlink re-linking & TOCTOU, and F6 restore_library_revision rollback."""
+    game_dir = tmp_path / "game"
+    store_dir = tmp_path / "store"
+    staging = tmp_path / "staging"
+    game_dir.mkdir()
+
+    # Create pre-existing RO file to verify reload add-entry evacuation RO preservation & TOCTOU
+    (game_dir / "evac_add.ini").write_bytes(b"evac orig")
+    set_readonly(game_dir / "evac_add.ini", True)
+
+    hl_mod_dir = _make_staging_mod(
+        staging / "hl_sync",
+        "HlSync",
+        files={"game/h.ini": (None, b"h1", False)},
+        transfer=TransferMode.HARDLINK,
+    )
+    cp_mod_dir = _make_staging_mod(
+        staging / "cp_rev",
+        "CpRev",
+        files={"game/c.ini": (None, b"c1", False)},
+        transfer=TransferMode.COPY,
+    )
+    mv_mod_dir = _make_staging_mod(
+        staging / "mv_rev",
+        "MvRev",
+        files={"game/m.ini": (None, b"m1", False)},
+        transfer=TransferMode.MOVE,
+    )
+    low_dir = _make_staging_mod(
+        staging / "low_ro",
+        "LowRo",
+        files={"game/evac_add.ini": (None, b"evac orig", False)},
+        transfer=TransferMode.HARDLINK,
+    )
+
+    with ModStack.init(store_dir, {"game": game_dir}, check_running_game=False) as ms:
+        ms.import_mod(hl_mod_dir)
+        ms.import_mod(cp_mod_dir)
+        ms.import_mod(mv_mod_dir)
+        ms.import_mod(low_dir)
+
+        # F4.2: sync_mod re-establishes broken hardlinks across equal-hash, FROM_TARGET, FROM_LIBRARY, and checks TOCTOU
+        ms.enable("HlSync")
+        ms.set_development_mode("HlSync", True)
+        h_target = game_dir / "h.ini"
+        h_lib = store_dir / "library" / "HlSync" / "game" / "h.ini"
+
+        # Break hardlink with equal content -> sync re-links
+        h_target.unlink()
+        h_target.write_bytes(b"h1")
+        assert get_file_identity(h_target)[3:5] != get_file_identity(h_lib)[3:5]
+        ms.sync("HlSync")
+        assert get_file_identity(h_target)[3:5] == get_file_identity(h_lib)[3:5]
+
+        # Break hardlink with same modified content in both -> sync updates hash and re-links
+        h_target.unlink()
+        h_target.write_bytes(b"h2")
+        h_lib.write_bytes(b"h2")
+        ms.sync("HlSync")
+        assert get_file_identity(h_target)[3:5] == get_file_identity(h_lib)[3:5]
+
+        # Break hardlink with target edit (FROM_TARGET) -> copies to lib and re-links
+        h_target.unlink()
+        h_target.write_bytes(b"h3_target")
+        ms.sync("HlSync", direction=SyncDirection.FROM_TARGET)
+        assert get_file_identity(h_target)[3:5] == get_file_identity(h_lib)[3:5]
+        assert h_lib.read_bytes() == b"h3_target"
+
+        # Break hardlink with library edit (FROM_LIBRARY) -> detects TOCTOU, then re-links cleanly
+        h_target.unlink()
+        h_target.write_bytes(b"h4_old")
+        h_lib.write_bytes(b"h4_lib")
+        real_hash = hash_file_checked
+        seen_lib = 0
+
+        def _lib_toctou(path: Any, **kwargs: Any) -> str:
+            nonlocal seen_lib
+            if Path(path) == h_lib:
+                seen_lib += 1
+                if seen_lib == 2:
+                    return "0000000000000000"
+            return real_hash(path, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_devmode, "hash_file_checked", _lib_toctou)
+            with pytest.raises(DriftError, match="changed during sync"):
+                ms.sync("HlSync", direction=SyncDirection.FROM_LIBRARY)
+
+        # Atomic relink failure in sync_mod leaves target intact and cleans up temp link
+        h_target.unlink()
+        h_target.write_bytes(b"h4_keep_intact")
+        h_lib.write_bytes(b"h4_keep_intact")
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_devmode,
+                "create_hardlink",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("relink failed")),
+            )
+            with pytest.raises(RuntimeError, match="relink failed"):
+                ms.sync("HlSync")
+        assert h_target.read_bytes() == b"h4_keep_intact"
+        assert not list(game_dir.glob("*.lotm_tmp"))
+
+        # Atomic relink cleanup removes temp hardlink when replace_file_atomic fails
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_devmode,
+                "replace_file_atomic",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    RuntimeError("replace failed")
+                ),
+            )
+            with pytest.raises(RuntimeError, match="replace failed"):
+                ms.sync("HlSync")
+        assert h_target.read_bytes() == b"h4_keep_intact"
+        assert not list(game_dir.glob("*.lotm_tmp"))
+
+        # Restore h4_lib for remaining tests
+        h_target.unlink()
+        h_target.write_bytes(b"h4_old")
+        h_lib.write_bytes(b"h4_lib")
+        ms.sync("HlSync", direction=SyncDirection.FROM_LIBRARY)
+        assert get_file_identity(h_target)[3:5] == get_file_identity(h_lib)[3:5]
+        assert h_target.read_bytes() == b"h4_lib"
+
+        # F6: restore_library_revision rolls back lib_dest & target (and skips manifest rewrite) on failure
+        hl_rev = ms.list_revisions("HlSync")[0]
+        old_manifest_bytes = (
+            store_dir / "library" / "HlSync" / "manifest.json"
+        ).read_bytes()
+        hl_fail_count = 0
+
+        def _fail_first_hl(src: Any, dst: Any, **kw: Any) -> None:
+            nonlocal hl_fail_count
+            hl_fail_count += 1
+            if hl_fail_count == 1:
+                raise RuntimeError("hl boom")
+            create_hardlink(src, dst, **kw)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_revisions, "create_hardlink", _fail_first_hl)
+            with pytest.raises(RuntimeError, match="hl boom"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert h_lib.read_bytes() == b"h4_lib"
+        assert h_target.read_bytes() == b"h4_lib"
+        assert get_file_identity(h_target)[3:5] == get_file_identity(h_lib)[3:5]
+        assert (
+            store_dir / "library" / "HlSync" / "manifest.json"
+        ).read_bytes() == old_manifest_bytes
+
+        # Broken-inode hardlink restore rollback (target_backup_tmp path) + missing target rollback
+        h_target.unlink()
+        h_target.write_bytes(b"h4_broken")
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_revisions,
+                "create_hardlink",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("hl broken")),
+            )
+            with pytest.raises(RuntimeError, match="hl broken"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert h_target.read_bytes() == b"h4_broken"
+        assert h_lib.read_bytes() == b"h4_lib"
+
+        h_target.unlink()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_revisions,
+                "create_hardlink",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("hl absent")),
+            )
+            with pytest.raises(RuntimeError, match="hl absent"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert not h_target.exists()
+        assert h_lib.read_bytes() == b"h4_lib"
+
+        # F3/F4.1: reload added-entry evacuation guards (stale live hash, mid-evac TOCTOU, RO preservation)
+        ms.sync("HlSync", direction=SyncDirection.FROM_LIBRARY)
+        h_ext = tmp_path / "hl_evac_ext"
+        (h_ext / "game").mkdir(parents=True)
+        (h_ext / "game" / "h.ini").write_bytes(b"h4_lib")
+        (h_ext / "game" / "evac_add.ini").write_bytes(b"new evac")
+        evac_real_hash = hash_file_checked
+
+        def _stale_add_hash(path: Any, **kwargs: Any) -> str:
+            if Path(path) == game_dir / "evac_add.ini":
+                return "0000000000000000"
+            return evac_real_hash(path, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_reload, "hash_file_checked", _stale_add_hash)
+            with pytest.raises(DriftError, match="changed before reload evacuation"):
+                ms.reload("HlSync", source_directory=h_ext)
+
+        def _bad_add_move(src: Any, dst: Any, **kwargs: Any) -> tuple[bool, str | None]:
+            assert kwargs.get("expected_hash") == xxh3_64_bytes(b"evac orig")
+            raise DriftError(
+                "add evac mismatch",
+                expected_hash=kwargs.get("expected_hash"),
+                actual_hash="2222222222222222",
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_reload, "move_file_with_hash", _bad_add_move)
+            with pytest.raises(DriftError, match="changed during reload evacuation"):
+                ms.reload("HlSync", source_directory=h_ext)
+        assert ms._db.get_pending_intent() is None
+        assert is_readonly(game_dir / "evac_add.ini") is True
+        ms.set_development_mode("HlSync", False)
+
+        # F6: COPY and MOVE restore_library_revision rollback on DB failure
+        ms.enable("CpRev")
+        ms.set_development_mode("CpRev", True)
+        c_target = game_dir / "c.ini"
+        c_lib = store_dir / "library" / "CpRev" / "game" / "c.ini"
+        c_target.write_bytes(b"c2")
+        ms.sync("CpRev")
+        cp_rev = ms.list_revisions("CpRev")[0]
+        cp_manifest_before = (
+            store_dir / "library" / "CpRev" / "manifest.json"
+        ).read_bytes()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                ms._db,
+                "upsert_cached_hash",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("db boom")),
+            )
+            with pytest.raises(RuntimeError, match="db boom"):
+                ms.restore_library_revision(cp_rev.revision_id, "game/c.ini")
+        assert c_lib.read_bytes() == b"c2"
+        assert c_target.read_bytes() == b"c2"
+        assert (
+            store_dir / "library" / "CpRev" / "manifest.json"
+        ).read_bytes() == cp_manifest_before
+
+        # COPY restore rollback when target didn't exist before
+        c_target.unlink()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                ms._db,
+                "upsert_cached_hash",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("db boom2")),
+            )
+            with pytest.raises(RuntimeError, match="db boom2"):
+                ms.restore_library_revision(cp_rev.revision_id, "game/c.ini")
+        assert not c_target.exists()
+        assert c_lib.read_bytes() == b"c2"
+        ms.sync("CpRev", direction=SyncDirection.FROM_LIBRARY)
+        ms.set_development_mode("CpRev", False)
+
+        ms.enable("MvRev")
+        ms.set_development_mode("MvRev", True)
+        m_target = game_dir / "m.ini"
+        mv_rev_path = store_dir / "revisions" / "MvRev" / "mv_r1" / "game" / "m.ini"
+        mv_rev_path.parent.mkdir(parents=True)
+        mv_rev_path.write_bytes(b"m0")
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO revisions "
+                "(revision_id, mod_id, normalized_key, root_id, relative_path, reason, "
+                "hash_value, created_at_utc, archive_relpath) "
+                "VALUES ('mv_r1', 'MvRev', 'GAME/M.INI', 'game', 'm.ini', 'sync', "
+                "?, '2026-01-01T00:00:00+00:00', 'mv_r1/game/m.ini');",
+                (xxh3_64_bytes(b"m0"),),
+            )
+        mv_manifest_before = (
+            store_dir / "library" / "MvRev" / "manifest.json"
+        ).read_bytes()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                ms._db,
+                "upsert_cached_hash",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("mv db boom")),
+            )
+            with pytest.raises(RuntimeError, match="mv db boom"):
+                ms.restore_library_revision("mv_r1", "game/m.ini")
+        assert m_target.read_bytes() == b"m1"
+        assert (
+            store_dir / "library" / "MvRev" / "manifest.json"
+        ).read_bytes() == mv_manifest_before
+
+        # MOVE restore rollback when target did not exist before
+        m_target.unlink()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                ms._db,
+                "upsert_cached_hash",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("mv db boom2")),
+            )
+            with pytest.raises(RuntimeError, match="mv db boom2"):
+                ms.restore_library_revision("mv_r1", "game/m.ini")
+        assert not m_target.exists()
+        m_target.write_bytes(b"m1")
+
+        # HARDLINK rollback with target_same_inode DB failure (target exists), missing target DB failure, and lib_backup_rev=None
+        ms.set_development_mode("MvRev", False)
+        ms.set_development_mode("HlSync", True)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                ms._db,
+                "upsert_cached_hash",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("hl db boom")),
+            )
+            with pytest.raises(RuntimeError, match="hl db boom"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert h_lib.read_bytes() == b"h4_lib"
+        assert h_target.read_bytes() == b"h4_lib"
+        assert get_file_identity(h_target)[3:5] == get_file_identity(h_lib)[3:5]
+
+        h_target.unlink()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                ms._db,
+                "upsert_cached_hash",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("hl db absent")),
+            )
+            with pytest.raises(RuntimeError, match="hl db absent"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert not h_target.exists()
+        assert h_lib.read_bytes() == b"h4_lib"
+
+        h_lib.unlink()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_revisions,
+                "create_hardlink",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("no lib rb")),
+            )
+            with pytest.raises(RuntimeError, match="no lib rb"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert not h_lib.exists()
+
+        # F6: save_manifest_clearing_ro failure rolls back DB + files (active_dev AND disabled)
+        h_lib.write_bytes(b"h4_lib")
+        ms.sync("HlSync", direction=SyncDirection.FROM_LIBRARY)
+        pre_db_hash = ms._db.connection.execute(
+            "SELECT expected_hash FROM stack_entries "
+            "WHERE mod_id = 'HlSync' AND normalized_key = 'GAME/H.INI';"
+        ).fetchone()["expected_hash"]
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_revisions,
+                "save_manifest_clearing_ro",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("manifest write failed")
+                ),
+            )
+            with pytest.raises(OSError, match="manifest write failed"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        post_db_hash = ms._db.connection.execute(
+            "SELECT expected_hash FROM stack_entries "
+            "WHERE mod_id = 'HlSync' AND normalized_key = 'GAME/H.INI';"
+        ).fetchone()["expected_hash"]
+        assert post_db_hash == pre_db_hash
+        assert h_lib.read_bytes() == b"h4_lib"
+
+        ms.set_development_mode("HlSync", False)
+        ms.disable("HlSync")
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_revisions,
+                "save_manifest_clearing_ro",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("disabled manifest fail")
+                ),
+            )
+            with pytest.raises(OSError, match="disabled manifest fail"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert h_lib.read_bytes() == b"h4_lib"
+
+        set_readonly(h_lib, False)
+        h_lib.unlink()
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_revisions,
+                "save_manifest_clearing_ro",
+                lambda *_a, **_kw: (_ for _ in ()).throw(
+                    OSError("disabled no-backup manifest fail")
+                ),
+            )
+            with pytest.raises(OSError, match="disabled no-backup manifest fail"):
+                ms.restore_library_revision(hl_rev.revision_id, "game/h.ini")
+        assert not h_lib.exists()

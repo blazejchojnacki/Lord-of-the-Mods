@@ -29,6 +29,7 @@ keywords = [
     "lua",
     "map",
     "str",
+    "mod",
     "modding"
 ]
 classifiers = [

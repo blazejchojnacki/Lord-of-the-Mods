@@ -29,6 +29,7 @@ from lotm.hash import (
 )
 
 from .exceptions import (
+    DriftError,
     FileLockError,
     ModStackCancelledError,
     ModStackError,
@@ -55,6 +56,7 @@ _FILE_ATTRIBUTE_DIRECTORY = 0x00000010
 _FILE_ATTRIBUTE_NORMAL = 0x00000080
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
 _FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000
+_FILE_SUPPORTS_HARD_LINKS = 0x00400000
 _INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _MOVEFILE_REPLACE_EXISTING = 0x00000001
@@ -158,6 +160,25 @@ _KERNEL32.FlushFileBuffers.restype = wintypes.BOOL
 
 _KERNEL32.GetFileSizeEx.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64)]
 _KERNEL32.GetFileSizeEx.restype = wintypes.BOOL
+
+_KERNEL32.GetVolumePathNameW.argtypes = [
+    ctypes.c_wchar_p,
+    ctypes.c_wchar_p,
+    wintypes.DWORD,
+]
+_KERNEL32.GetVolumePathNameW.restype = wintypes.BOOL
+
+_KERNEL32.GetVolumeInformationW.argtypes = [
+    ctypes.c_wchar_p,
+    ctypes.c_wchar_p,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.c_wchar_p,
+    wintypes.DWORD,
+]
+_KERNEL32.GetVolumeInformationW.restype = wintypes.BOOL
 
 _KERNEL32.CloseHandle.argtypes = [ctypes.c_void_p]
 _KERNEL32.CloseHandle.restype = wintypes.BOOL
@@ -444,6 +465,28 @@ def make_sibling_temp_path(dest: Path | str) -> Path:
     return dest_path.parent / f".{dest_path.name}.{uuid.uuid4().hex[:12]}.lotm_tmp"
 
 
+def volume_supports_hardlinks(path: Path | str) -> bool:
+    """Return True if the Win32 volume hosting ``path`` advertises ``FILE_SUPPORTS_HARD_LINKS``."""
+    ext_path = to_extended_path(path)
+    capacity = max(260, len(ext_path) + 2)
+    vol_buf = ctypes.create_unicode_buffer(capacity)
+    if not _KERNEL32.GetVolumePathNameW(ext_path, vol_buf, capacity):
+        return False
+    fs_flags = wintypes.DWORD(0)
+    if not _KERNEL32.GetVolumeInformationW(
+        vol_buf.value,
+        None,
+        0,
+        None,
+        None,
+        ctypes.byref(fs_flags),
+        None,
+        0,
+    ):
+        return False
+    return bool(fs_flags.value & _FILE_SUPPORTS_HARD_LINKS)
+
+
 def stream_copy_with_hash(
     source: Path | str,
     dest: Path | str,
@@ -451,6 +494,7 @@ def stream_copy_with_hash(
     temp_path: Path | str | None = None,
     chunk_size: int = DEFAULT_HASH_CHUNK_SIZE,
     set_dest_readonly: bool = False,
+    expected_hash: str | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> str:
@@ -545,6 +589,15 @@ def stream_copy_with_hash(
         finally:
             _KERNEL32.CloseHandle(src_handle)
 
+        computed_hash = hasher.hexdigest()
+        if expected_hash is not None and computed_hash != expected_hash:
+            raise DriftError(
+                f"Source file changed during copy ({source}): "
+                f"expected {expected_hash}, got {computed_hash}.",
+                expected_hash=expected_hash,
+                actual_hash=computed_hash,
+            )
+
         replace_file_atomic(tmp, dest, set_dest_readonly=set_dest_readonly)
         committed = True
     finally:
@@ -555,7 +608,7 @@ def stream_copy_with_hash(
             except OSError:
                 pass
 
-    return hasher.hexdigest()
+    return computed_hash
 
 
 def move_file_with_hash(
@@ -565,12 +618,16 @@ def move_file_with_hash(
     temp_path: Path | str | None = None,
     chunk_size: int = DEFAULT_HASH_CHUNK_SIZE,
     set_dest_readonly: bool = False,
+    expected_hash: str | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> tuple[bool, str | None]:
     """
     Move ``source`` to ``dest`` atomically, falling back to single-pass hash-on-copy
     plus source unlink on ``ERROR_NOT_SAME_DEVICE``.
+
+    ``expected_hash`` is verified pre-commit only on the cross-volume copy fallback
+    (same-volume ``MoveFileExW`` is an atomic metadata rename).
 
     Returns ``(was_cross_volume, computed_digest_or_none)``.
     """
@@ -617,6 +674,7 @@ def move_file_with_hash(
             temp_path=temp_path,
             chunk_size=chunk_size,
             set_dest_readonly=set_dest_readonly,
+            expected_hash=expected_hash,
             on_progress=on_progress,
             is_cancelled=is_cancelled,
         )
@@ -915,4 +973,5 @@ __all__ = [
     "set_readonly",
     "stream_copy_with_hash",
     "unlink_file",
+    "volume_supports_hardlinks",
 ]

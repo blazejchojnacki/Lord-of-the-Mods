@@ -208,6 +208,8 @@ def test_ntfs_casefold_and_path_helpers(tmp_path: Path) -> None:
 
     assert to_extended_path(r"\\?\C:\game\a.big") == r"\\?\C:\game\a.big"
     assert to_extended_path(r"\\.\PhysicalDrive0") == r"\\.\PhysicalDrive0"
+    assert to_extended_path("//?/C:/Games/BFME2") == r"\\?\C:\Games\BFME2"
+    assert to_extended_path("//./pipe/sample") == r"\\.\pipe\sample"
     assert (
         to_extended_path(r"\\server\share\dir\file.big")
         == r"\\?\UNC\server\share\dir\file.big"

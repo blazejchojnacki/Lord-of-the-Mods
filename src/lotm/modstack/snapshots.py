@@ -392,23 +392,25 @@ def materialize_payloads(
                     raise ModStackCancelledError("materialize_payloads cancelled.")
                 lib_dest = lib_dir / rid / Path(rel)
                 ensure_parent_dirs_safe(lib_dir, lib_dest)
-                copied_hash = stream_copy_with_hash(
-                    src_path,
-                    lib_dest,
-                    set_dest_readonly=True,
-                    is_cancelled=is_cancelled,
-                )
-                created_files.append(lib_dest)
-                if copied_hash != exp:
+                try:
+                    stream_copy_with_hash(
+                        src_path,
+                        lib_dest,
+                        set_dest_readonly=True,
+                        expected_hash=exp,
+                        is_cancelled=is_cancelled,
+                    )
+                except DriftError as exc:
                     raise DriftError(
                         f"Source file changed while materializing {rid}/{rel!r}: "
-                        f"expected {exp}, got {copied_hash}.",
+                        f"expected {exp}, got {exc.actual_hash}.",
                         root_id=rid,
                         relative_path=rel,
                         expected_hash=exp,
-                        actual_hash=copied_hash,
+                        actual_hash=exc.actual_hash,
                         owner_mod_id=canonical_id,
-                    )
+                    ) from exc
+                created_files.append(lib_dest)
                 if on_progress is not None:
                     on_progress(
                         ProgressEvent(
