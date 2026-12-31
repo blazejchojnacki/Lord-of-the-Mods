@@ -20,6 +20,8 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <vector>
 
 // Windows specific. Change for POSIX
@@ -122,6 +124,79 @@ namespace lotm::core {
             return L"\\\\?\\" + full;
         }
 
+        [[nodiscard]] std::wstring strip_extended_prefix(std::wstring_view path) {
+            if (path.starts_with(L"\\\\?\\UNC\\")) {
+                return L"\\\\" + std::wstring(path.substr(8u));
+            }
+            if (path.starts_with(L"\\\\?\\")) {
+                return std::wstring(path.substr(4u));
+            }
+            return std::wstring(path);
+        }
+
+        [[nodiscard]] bool is_reparse_target_directory(const std::wstring& win_path) noexcept {
+            // Windows specific. Change for POSIX
+            HANDLE target_handle = CreateFileW(
+                win_path.c_str(),
+                0u,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                nullptr
+            );
+            if (target_handle != INVALID_HANDLE_VALUE) {
+                const ScopedWin32Handle scoped_target{ target_handle };
+                BY_HANDLE_FILE_INFORMATION info{};
+                return GetFileInformationByHandle(scoped_target.get(), &info) != 0 &&
+                    (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+            }
+
+            // File symlinks targeting directories fail CreateFileW even with FILE_FLAG_BACKUP_SEMANTICS;
+            // resolve symlink hops directly via FSCTL_GET_REPARSE_POINT.
+            try {
+                std::filesystem::path current(win_path);
+                constexpr std::size_t kMaxSymlinkHops = 32u;
+                for (std::size_t hop = 0u; hop < kMaxSymlinkHops; ++hop) {
+                    std::error_code sym_ec;
+                    std::filesystem::path next = std::filesystem::read_symlink(current, sym_ec);
+                    if (sym_ec || next.empty()) {
+                        return false;
+                    }
+                    const std::wstring& next_native = next.native();
+                    if (next_native.starts_with(L"\\??\\UNC\\")) {
+                        next = std::filesystem::path(L"\\\\?\\UNC\\" + next_native.substr(8u));
+                    }
+                    else if (next_native.starts_with(L"\\??\\")) {
+                        next = std::filesystem::path(L"\\\\?\\" + next_native.substr(4u));
+                    }
+                    if (next.is_relative()) {
+                        const std::filesystem::path parent(
+                            strip_extended_prefix(current.parent_path().native())
+                        );
+                        current = std::filesystem::path(normalize_win32_extended_path(parent / next));
+                    }
+                    else {
+                        current = std::filesystem::path(normalize_win32_extended_path(next));
+                    }
+                    const DWORD next_attrs = GetFileAttributesW(current.c_str());
+                    if (next_attrs == INVALID_FILE_ATTRIBUTES) {
+                        return false;
+                    }
+                    if ((next_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+                        return true;
+                    }
+                    if ((next_attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0u) {
+                        return false;
+                    }
+                }
+            }
+            catch (...) {
+                return false;
+            }
+            return false;
+        }
+
     } // namespace
 
     struct Xxh3_64Hasher::Impl {
@@ -194,24 +269,9 @@ namespace lotm::core {
             const DWORD err = GetLastError();
             if (err == ERROR_ACCESS_DENIED &&
                 attrs != INVALID_FILE_ATTRIBUTES &&
-                (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
-                HANDLE target_handle = CreateFileW(
-                    win_path.c_str(),
-                    0u,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    nullptr,
-                    OPEN_EXISTING,
-                    FILE_FLAG_BACKUP_SEMANTICS,
-                    nullptr
-                );
-                if (target_handle != INVALID_HANDLE_VALUE) {
-                    const ScopedWin32Handle scoped_target{ target_handle };
-                    BY_HANDLE_FILE_INFORMATION info{};
-                    if (GetFileInformationByHandle(scoped_target.get(), &info) &&
-                        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
-                        throw IoError("Path is a directory: " + to_utf8(path), 0u, true);
-                    }
-                }
+                (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u &&
+                is_reparse_target_directory(win_path)) {
+                throw IoError("Path is a directory: " + to_utf8(path), 0u, true);
             }
             throw IoError(
                 "Failed to open file for hashing: " + to_utf8(path),
