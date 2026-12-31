@@ -24,9 +24,14 @@ from lotm.modstack import (
     RecoveryRequiredError,
     TransferMode,
 )
-from lotm.modstack.engine import _remove_tree_safe
 from lotm.modstack.filesystem import create_hardlink, is_readonly, set_readonly
-from lotm.modstack.recovery import _remove_empty_tree, recover_stage1_intent
+from lotm.modstack.recovery import (
+    _prune_boundary_for_path,
+    journaled_reload_move,
+    recover_stage1_intent,
+    remove_empty_tree,
+)
+from lotm.modstack.store_ops import remove_tree_safe
 
 
 def _create_junction(link_path: Path, target_dir: Path) -> None:
@@ -46,10 +51,11 @@ def _seed_store_with_mod(
     status: ModStatus = ModStatus.ENABLING,
     order_index: int | None = 1,
     dev_mode: bool = False,
+    store_inside_root: bool = False,
 ) -> tuple[Path, Path, ModStack]:
     """Initialize a fresh store with one seeded ``mods`` row for fault-injection recovery tests."""
     game_dir = tmp_path / "game"
-    store_dir = tmp_path / "store"
+    store_dir = game_dir / ".lotm-modstack" if store_inside_root else tmp_path / "store"
     game_dir.mkdir(parents=True, exist_ok=True)
     ms = ModStack.init(store_dir, {"game": game_dir}, check_running_game=False)
     (store_dir / "library" / mod_id / "game").mkdir(parents=True, exist_ok=True)
@@ -238,6 +244,70 @@ def test_stage1_move_truth_table(tmp_path: Path) -> None:
             "FROM reload_backup WHERE normalized_key = 'GAME/A.INI';"
         ).fetchone()
         assert (bk[0], bk[1], bk[2]) == (1, 1, 1)
+
+        # Reload 'add' intent commits update staged_old_archive / staged_old_target / staged_old_library
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO reload_backup "
+                "(normalized_key, mod_id, reload_change, depth, root_id, relative_path) "
+                "VALUES ('GAME/B.INI', 'ModR', 'add', 1, 'game', 'b.ini');"
+            )
+        b_src = game_dir / "b_missing.ini"
+        b_dst = store_dir / "archive" / "ModR" / "game" / "b.ini"
+        b_dst.write_bytes(payload)
+        _insert_intent(
+            ms,
+            action="reload",
+            wave="evacuate",
+            norm_key="GAME/B.INI",
+            rel_path="b.ini",
+            primitive="move",
+            src=b_src,
+            dst=b_dst,
+            file_hash=h,
+        )
+        assert (
+            recover_stage1_intent(ms._db, store_dir, ms.roots())[1] == "committed_move"
+        )
+
+        b_lib = store_dir / "library" / "ModR" / "game" / "b.ini"
+        b_lib.write_bytes(payload)
+        _insert_intent(
+            ms,
+            action="reload",
+            wave="reload_commit_lib",
+            norm_key="GAME/B.INI",
+            rel_path="b.ini",
+            primitive="copy",
+            src=b_dst,
+            dst=b_lib,
+            file_hash=h,
+        )
+        assert (
+            recover_stage1_intent(ms._db, store_dir, ms.roots())[1] == "committed_copy"
+        )
+
+        b_tgt = game_dir / "b.ini"
+        b_tgt.write_bytes(payload)
+        _insert_intent(
+            ms,
+            action="reload",
+            wave="place",
+            norm_key="GAME/B.INI",
+            rel_path="b.ini",
+            primitive="copy",
+            src=b_lib,
+            dst=b_tgt,
+            file_hash=h,
+        )
+        assert (
+            recover_stage1_intent(ms._db, store_dir, ms.roots())[1] == "committed_copy"
+        )
+        bk_b = ms._db.connection.execute(
+            "SELECT staged_old_target, staged_old_library, staged_old_archive "
+            "FROM reload_backup WHERE normalized_key = 'GAME/B.INI';"
+        ).fetchone()
+        assert (bk_b[0], bk_b[1], bk_b[2]) == (1, 1, 1)
     finally:
         ms.close()
 
@@ -263,7 +333,7 @@ def test_stage1_move_truth_table(tmp_path: Path) -> None:
         assert not src.exists()
         assert dst.exists() and is_readonly(dst) is True
 
-        # Both S and D exist with corrupt D (or missing both) -> RecoveryRequiredError
+        # Both S and D exist with corrupt D -> RecoveryRequiredError
         src.write_bytes(payload)
         set_readonly(dst, False)
         dst.write_bytes(b"corrupt d")
@@ -523,7 +593,6 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
         )
     ms.close()
 
-    # auto_recover=False blocks mutations with RecoveryRequiredError
     with (
         ModStack.open(
             store_dir, auto_recover=False, check_running_game=False
@@ -532,7 +601,6 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
     ):
         blocked.set_root("extra", tmp_path)
 
-    # auto_recover=True rolls back cleanly
     with ModStack.open(
         store_dir, auto_recover=True, check_running_game=False
     ) as recovered:
@@ -543,16 +611,16 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
         assert is_readonly(lib_linked) is True
         assert (game_dir / "evac.ini").read_bytes() == p_arc
         assert is_readonly(game_dir / "evac.ini") is True
-        # Clean recover() is a no-op
         noop = recovered.recover()
         assert noop.had_pending_transaction is False
         assert noop.action_taken == "none"
 
-    # 'disabling' -> rolls forward to 'disabled' (including non-deploy row)
+    # 'disabling' -> rolls forward to 'disabled' (including REMOVE with intruder file + REQUIRE row)
     game_dir, store_dir, ms = _seed_store_with_mod(
         tmp_path / "s_dis", status=ModStatus.DISABLING
     )
     try:
+        (game_dir / "evac.ini").write_bytes(b"intruder on remove")
         (store_dir / "archive" / "ModR" / "game" / "evac.ini").write_bytes(p_arc)
         with ms._db.transaction() as conn:
             conn.execute(
@@ -561,6 +629,12 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
                 "stage, required_hash, expected_hash, archived, archived_hash, restore_readonly) "
                 "VALUES ('GAME/EVAC.INI', 1, 'game', 'evac.ini', 'ModR', 'remove', 'committed', '*', NULL, 1, ?, 0);",
                 (h_arc,),
+            )
+            conn.execute(
+                "INSERT INTO stack_entries "
+                "(normalized_key, depth, root_id, relative_path, mod_id, operation_type, "
+                "stage, required_hash, expected_hash, archived, archived_hash, restore_readonly) "
+                "VALUES ('GAME/REQ.INI', 1, 'game', 'req.ini', 'ModR', 'require', 'committed', NULL, '=', 0, NULL, 0);"
             )
         rep = ms.recover()
         assert rep.action_taken == "completed_disable"
@@ -624,7 +698,8 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
     finally:
         ms.close()
 
-    # 'reloading' -> rolls back via reload_backup + .reload_staging (add, update, remove, manifest)
+    # 'reloading' -> rolls back staged update/add, preserves untouched target/library when staged flags are 0,
+    # and restores read-only manifest.json + mod_dependencies
     game_dir, store_dir, ms = _seed_store_with_mod(
         tmp_path / "s_rel", status=ModStatus.RELOADING, dev_mode=True
     )
@@ -634,23 +709,36 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
         (staging / "library" / "game").mkdir(parents=True)
         (staging / "archive" / "game").mkdir(parents=True)
 
-        # Updated file staged in target, library, archive
+        # Updated file staged in target, library, archive while v2 sits on disk (tests unlink-before-move)
         (staging / "target" / "game" / "upd.ini").write_bytes(p1)
         (staging / "library" / "game" / "upd.ini").write_bytes(p1)
         (staging / "archive" / "game" / "upd.ini").write_bytes(p_arc)
-        # Added file placed in target/library + displaced old file in archive
+        (game_dir / "upd.ini").write_bytes(b"v2 target")
+        (store_dir / "library" / "ModR" / "game" / "upd.ini").write_bytes(b"v2 lib")
+
+        # Applied add (staged flags == 1): target & lib removed, archived original restored
         (game_dir / "added.ini").write_bytes(p2)
         (store_dir / "library" / "ModR" / "game" / "added.ini").write_bytes(p2)
         (store_dir / "archive" / "ModR" / "game" / "added.ini").write_bytes(p3)
-        # Staged original manifest
+
+        # Untouched add (staged flags == 0): existing vanilla target & user library file MUST remain intact
+        (game_dir / "untouched.ini").write_bytes(b"vanilla untouched")
+        (store_dir / "library" / "ModR" / "game" / "untouched.ini").write_bytes(
+            b"user lib file"
+        )
+
         orig_manifest = ModManifest(
             1,
             "ModR",
             TransferMode.COPY,
-            (),
+            ("BaseDep",),
             (ManifestEntry("game", "upd.ini", "*", h1),),
         )
         orig_manifest.save(staging / "manifest.json")
+        # Pre-existing read-only manifest.json at library/<mod_id>/manifest.json
+        dest_manifest = store_dir / "library" / "ModR" / "manifest.json"
+        dest_manifest.write_text("{}", encoding="utf-8")
+        set_readonly(dest_manifest, True)
 
         with ms._db.transaction() as conn:
             conn.execute(
@@ -666,13 +754,20 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
             conn.execute(
                 "INSERT INTO reload_backup "
                 "(normalized_key, mod_id, reload_change, depth, root_id, relative_path, "
-                "old_restore_readonly) "
-                "VALUES ('GAME/ADDED.INI', 'ModR', 'add', 1, 'game', 'added.ini', 1);"
+                "old_restore_readonly, staged_old_target, staged_old_library, staged_old_archive) "
+                "VALUES ('GAME/ADDED.INI', 'ModR', 'add', 1, 'game', 'added.ini', 1, 1, 1, 1);"
+            )
+            conn.execute(
+                "INSERT INTO reload_backup "
+                "(normalized_key, mod_id, reload_change, depth, root_id, relative_path, "
+                "old_restore_readonly, staged_old_target, staged_old_library, staged_old_archive) "
+                "VALUES ('GAME/UNTOUCHED.INI', 'ModR', 'add', 1, 'game', 'untouched.ini', 0, 0, 0, 0);"
             )
 
         rep = ms.recover()
         assert rep.action_taken == "rolled_back_reload"
         assert ms.list_mods()[0].status == ModStatus.ENABLED
+        assert ms.list_mods()[0].requires_mods == ("BaseDep",)
         assert (game_dir / "upd.ini").read_bytes() == p1
         assert (store_dir / "library" / "ModR" / "game" / "upd.ini").read_bytes() == p1
         assert (
@@ -682,6 +777,10 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
             game_dir / "added.ini"
         )
         assert not (store_dir / "library" / "ModR" / "game" / "added.ini").exists()
+        assert (game_dir / "untouched.ini").read_bytes() == b"vanilla untouched"
+        assert (
+            store_dir / "library" / "ModR" / "game" / "untouched.ini"
+        ).read_bytes() == b"user lib file"
         assert not staging.exists()
         assert ms.get_manifest("ModR") == orig_manifest
     finally:
@@ -704,6 +803,11 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
     with pytest.raises(RecoveryRequiredError, match="archive backup missing"):
         ModStack.open(store_dir, auto_recover=True, check_running_game=False)
 
+    # Corrupted archive hash mismatch
+    (store_dir / "archive" / "ModR" / "game" / "miss.ini").write_bytes(b"wrong bytes")
+    with pytest.raises(RecoveryRequiredError, match="archive backup hash mismatch"):
+        ModStack.open(store_dir, auto_recover=True, check_running_game=False)
+
     # Unregistered root in stack_entries -> RecoveryRequiredError
     with ModStack.open(store_dir, auto_recover=False, check_running_game=False) as ms2:
         ms2._db.connection.execute("PRAGMA foreign_keys = OFF;")
@@ -723,54 +827,19 @@ def test_stage2_all_inflight_statuses_and_auto_recover(tmp_path: Path) -> None:
             ms2.set_root("extra", tmp_path)
 
 
-def test_tree_cleanup_helpers_edge_cases(tmp_path: Path) -> None:
-    """Verify _remove_tree_safe and _remove_empty_tree handle absent, file, non-empty, and junction paths."""
-    outside = tmp_path / "outside"
-    outside.mkdir()
-
-    _remove_tree_safe(tmp_path / "absent")
-    _remove_empty_tree(tmp_path / "absent")
-
-    reg = tmp_path / "single.txt"
-    reg.write_bytes(b"data")
-    _remove_tree_safe(reg)
-    assert not reg.exists()
-
-    # Non-empty dir in _remove_empty_tree leaves non-empty dir intact and skips junction
-    tree = tmp_path / "tree"
-    (tree / "sub").mkdir(parents=True)
-    (tree / "stay.txt").write_bytes(b"stay")
-    junc = tree / "junc"
-    _create_junction(junc, outside)
-    try:
-        _remove_empty_tree(junc)
-        _remove_empty_tree(tree)
-        assert not (tree / "sub").exists()
-        assert (tree / "stay.txt").exists()
-        assert junc.exists()
-
-        with pytest.raises(ModStackError, match="reparse point"):
-            _remove_tree_safe(junc)
-        with pytest.raises(ModStackError, match="reparse point"):
-            _remove_tree_safe(tree)
-    finally:
-        junc.rmdir()
-
-    _remove_empty_tree(tree / "stay.txt")
-    _remove_tree_safe(tree)
-    assert not tree.exists()
-
-
-def test_stage1_non_regular_guards_clear_pruning_and_readonly_manifest_rollback(
+def test_stage1_non_regular_guards_clear_pruning_and_option_a_bounds(
     tmp_path: Path,
 ) -> None:
-    """Verify non-regular path rejection, Stage 1 wave='clear' move pruning, and RO manifest reload rollback."""
+    """Verify non-regular path rejection, wave='clear' pruning, Option (a) library pruning bounds, and journaled_reload_move."""
     payload = b"clear data"
     h = xxh3_64_bytes(payload)
 
-    # Non-regular temp_path / source_path / destination_path rejected in Stage 1
-    game_dir, store_dir, ms = _seed_store_with_mod(tmp_path / "nr")
+    # Option (a): store_dir lives inside game_dir
+    game_dir, store_dir, ms = _seed_store_with_mod(
+        tmp_path / "opt_a", status=ModStatus.DISABLING, store_inside_root=True
+    )
     try:
+        # Non-regular temp_path, source_path, destination_path rejected in Stage 1
         dir_path = game_dir / "a_dir"
         dir_path.mkdir()
         _insert_intent(
@@ -813,118 +882,263 @@ def test_stage1_non_regular_guards_clear_pruning_and_readonly_manifest_rollback(
         with ms._db.transaction() as conn:
             conn.execute("DELETE FROM transaction_intent;")
 
-        # Stage 1 wave='clear' move commit & cross-volume complete prune empty src_path.parent
-        src_nested = game_dir / "empty_sub" / "a.ini"
-        dst_lib = store_dir / "library" / "ModR" / "game" / "empty_sub" / "a.ini"
-        src_nested.parent.mkdir(parents=True)
+        # Stage 1 wave='clear' move commit & cross-volume move prune empty parent dirs in target root
+        nested_sub = game_dir / "deep" / "sub"
+        nested_sub.mkdir(parents=True)
+        dst_lib = store_dir / "library" / "ModR" / "game" / "deep" / "sub" / "m.ini"
         dst_lib.parent.mkdir(parents=True)
         dst_lib.write_bytes(payload)
         _insert_intent(
             ms,
             action="disable",
             wave="clear",
-            norm_key="GAME/EMPTY_SUB/A.INI",
-            rel_path="empty_sub/a.ini",
+            norm_key="GAME/DEEP/SUB/M.INI",
+            rel_path="deep/sub/m.ini",
             primitive="move",
-            src=src_nested,
+            src=nested_sub / "m.ini",
             dst=dst_lib,
             file_hash=h,
         )
         assert (
             recover_stage1_intent(ms._db, store_dir, ms.roots())[1] == "committed_move"
         )
-        assert not src_nested.parent.exists()
+        assert not (game_dir / "deep").exists()
 
-        src_nested.parent.mkdir(parents=True)
-        src_nested.write_bytes(payload)
+        nested_sub2 = game_dir / "deep2" / "sub"
+        nested_sub2.mkdir(parents=True)
+        (nested_sub2 / "m2.ini").write_bytes(payload)
+        dst_lib2 = store_dir / "library" / "ModR" / "game" / "deep2" / "m2.ini"
+        dst_lib2.parent.mkdir(parents=True, exist_ok=True)
+        dst_lib2.write_bytes(payload)
         _insert_intent(
             ms,
             action="disable",
             wave="clear",
-            norm_key="GAME/EMPTY_SUB/A.INI",
-            rel_path="empty_sub/a.ini",
+            norm_key="GAME/DEEP2/SUB/M2.INI",
+            rel_path="deep2/sub/m2.ini",
             primitive="move",
-            src=src_nested,
-            dst=dst_lib,
-            temp_path=dst_lib.parent / ".a.ini.lotm_tmp",
+            src=nested_sub2 / "m2.ini",
+            dst=dst_lib2,
+            temp_path=dst_lib2.parent / ".m2.lotm_tmp",
             file_hash=h,
         )
         assert (
             recover_stage1_intent(ms._db, store_dir, ms.roots())[1]
             == "completed_cross_volume_move"
         )
-        assert not src_nested.parent.exists()
-    finally:
-        ms.close()
+        assert not (game_dir / "deep2").exists()
 
-    # run_disable_waves rejects directory at target path during Wave 1 clear
-    game_dir, store_dir, ms = _seed_store_with_mod(
-        tmp_path / "nr_w1", status=ModStatus.DISABLING
-    )
-    try:
-        (game_dir / "bad_dir").mkdir()
+        # Option (a) Stage 1 unlink inside library/<mod_id>/ prunes subdirs without touching library/<mod_id>/ or library/
+        lib_mod_dir = store_dir / "library" / "ModR"
+        empty_lib_nested = lib_mod_dir / "only_sub"
+        empty_lib_nested.mkdir()
+        _insert_intent(
+            ms,
+            action="reload",
+            wave="reload_commit_lib",
+            norm_key="GAME/ONLY_SUB/X.INI",
+            rel_path="only_sub/x.ini",
+            primitive="unlink",
+            src=empty_lib_nested / "x.ini",
+            file_hash=h,
+        )
+        assert (
+            recover_stage1_intent(ms._db, store_dir, ms.roots())[1]
+            == "committed_unlink"
+        )
+        assert not empty_lib_nested.exists()
+        assert lib_mod_dir.is_dir()
+        assert (store_dir / "library").is_dir()
+
+        # Verify _prune_boundary_for_path covers archive/<mod_id>/ and store_directory fallback
+        assert (
+            _prune_boundary_for_path(
+                store_dir / "archive" / "ModR" / "game" / "x.ini",
+                store_dir,
+                ms.roots(),
+                "ModR",
+                "game",
+            )
+            == store_dir / "archive" / "ModR"
+        )
+        assert (
+            _prune_boundary_for_path(
+                store_dir / "misc" / "x.ini",
+                store_dir,
+                ms.roots(),
+                "ModR",
+                "game",
+            )
+            == store_dir
+        )
+
+        # journaled_reload_move unlinks an existing mismatched destination cleanly before moving
+        src_old = store_dir / "archive" / "ModR" / "game" / "old.ini"
+        dst_v2 = game_dir / "old.ini"
+        src_old.write_bytes(b"old v1")
+        dst_v2.write_bytes(b"new v2")
+        journaled_reload_move(
+            ms._db,
+            mod_id="ModR",
+            norm_key="GAME/OLD.INI",
+            depth=1,
+            root_id="game",
+            rel_path="old.ini",
+            op_type="deploy",
+            src_path=src_old,
+            dst_path=dst_v2,
+            is_mutable=0,
+            set_ro=True,
+        )
+        assert dst_v2.read_bytes() == b"old v1"
+        assert is_readonly(dst_v2) is True
+        assert not src_old.exists()
+
+        # Non-regular target in run_disable_waves (deploy and remove) raises RecoveryRequiredError
         with ms._db.transaction() as conn:
             conn.execute(
                 "INSERT INTO stack_entries "
                 "(normalized_key, depth, root_id, relative_path, mod_id, operation_type, "
                 "stage, expected_hash, is_mutable, transfer_used, archived, restore_readonly) "
-                "VALUES ('GAME/BAD_DIR', 1, 'game', 'bad_dir', 'ModR', 'deploy', "
-                "'committed', ?, 0, 'copy', 0, 0);",
+                "VALUES ('GAME/A_DIR', 1, 'game', 'a_dir', 'ModR', 'deploy', 'committed', ?, 0, 'copy', 0, 0);",
                 (h,),
+            )
+        with pytest.raises(RecoveryRequiredError, match="directory or reparse point"):
+            ms.recover()
+
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "UPDATE stack_entries SET operation_type = 'remove', expected_hash = NULL, transfer_used = NULL "
+                "WHERE mod_id = 'ModR' AND normalized_key = 'GAME/A_DIR';"
             )
         with pytest.raises(RecoveryRequiredError, match="directory or reparse point"):
             ms.recover()
     finally:
         ms.close()
 
-    # run_reload_rollback clears read-only attribute on destination manifest.json
+
+def test_tree_cleanup_helpers_edge_cases(tmp_path: Path) -> None:
+    """Verify remove_tree_safe and remove_empty_tree handle absent, file, RO dir, non-empty, and junction paths."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    remove_tree_safe(tmp_path / "absent")
+    remove_empty_tree(tmp_path / "absent")
+
+    reg = tmp_path / "single.txt"
+    reg.write_bytes(b"data")
+    remove_tree_safe(reg)
+    assert not reg.exists()
+
+    # Non-empty dir in remove_empty_tree removes read-only empty subdirs, leaves non-empty dir intact, skips junction
+    tree = tmp_path / "tree"
+    ro_sub = tree / "ro_sub"
+    ro_sub.mkdir(parents=True)
+    set_readonly(ro_sub, True)
+    (tree / "stay.txt").write_bytes(b"stay")
+    junc = tree / "junc"
+    _create_junction(junc, outside)
+    try:
+        remove_empty_tree(junc)
+        remove_empty_tree(tree)
+        assert not ro_sub.exists()
+        assert (tree / "stay.txt").exists()
+        assert junc.exists()
+
+        with pytest.raises(ModStackError, match="reparse point"):
+            remove_tree_safe(junc)
+        with pytest.raises(ModStackError, match="reparse point"):
+            remove_tree_safe(tree)
+    finally:
+        junc.rmdir()
+
+    remove_empty_tree(tree / "stay.txt")
+    # remove_tree_safe clears FILE_ATTRIBUTE_READONLY on directories before os.rmdir()
+    ro_dir = tree / "ro_dir"
+    ro_dir.mkdir()
+    (ro_dir / "f.txt").write_bytes(b"f")
+    set_readonly(ro_dir, True)
+    remove_tree_safe(tree)
+    assert not tree.exists()
+
+
+def test_reload_rollback_edge_cases(tmp_path: Path) -> None:
+    """Verify reload rollback handles MOVE orphan library cleanup, HARDLINK rename re-link, and removed-archive unlink."""
+    payload = b"reload rollback data"
+    h = xxh3_64_bytes(payload)
+
     game_dir, store_dir, ms = _seed_store_with_mod(
-        tmp_path / "ro_mf", status=ModStatus.RELOADING
+        tmp_path / "rr_edges", status=ModStatus.RELOADING, dev_mode=True
     )
     try:
         staging = store_dir / "archive" / "ModR" / ".reload_staging"
-        staging.mkdir(parents=True)
-        orig_manifest = ModManifest(
-            1,
-            "ModR",
-            TransferMode.COPY,
-            (),
-            (ManifestEntry("game", "a.ini", "*", h),),
-        )
-        orig_manifest.save(staging / "manifest.json")
-        dest_manifest = store_dir / "library" / "ModR" / "manifest.json"
-        orig_manifest.save(dest_manifest)
-        set_readonly(dest_manifest, True)
+        (staging / "archive" / "game").mkdir(parents=True)
+        (staging / "target" / "game").mkdir(parents=True)
+
+        # External MOVE update rollback unlinks orphaned v2 library file
+        mv_lib = store_dir / "library" / "ModR" / "game" / "mv.ini"
+        mv_lib.write_bytes(b"orphan v2")
+        (staging / "target" / "game" / "mv.ini").write_bytes(payload)
+
+        # Internal HARDLINK rename rollback re-links missing target from library
+        hl_lib = store_dir / "library" / "ModR" / "game" / "hl.ini"
+        hl_lib.write_bytes(payload)
+
+        # Removed entry with archived backup where target was absent pre-reload unlinks restored target
+        (staging / "archive" / "game" / "rm.ini").write_bytes(payload)
+        rm_target = game_dir / "rm.ini"
+        rm_target.write_bytes(payload)
+
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO reload_backup "
+                "(normalized_key, mod_id, reload_change, depth, root_id, relative_path, "
+                "old_operation_type, old_expected_hash, old_is_mutable, old_transfer_used, "
+                "old_archived, old_restore_readonly, staged_old_target, staged_old_library, staged_old_archive) "
+                "VALUES ('GAME/MV.INI', 'ModR', 'update', 1, 'game', 'mv.ini', "
+                "'deploy', ?, 0, 'move', 0, 0, 1, 0, 0);",
+                (h,),
+            )
+            conn.execute(
+                "INSERT INTO reload_backup "
+                "(normalized_key, mod_id, reload_change, depth, root_id, relative_path, "
+                "old_operation_type, old_expected_hash, old_is_mutable, old_transfer_used, "
+                "old_archived, old_restore_readonly, staged_old_target, staged_old_library, staged_old_archive) "
+                "VALUES ('GAME/HL.INI', 'ModR', 'update', 1, 'game', 'hl.ini', "
+                "'deploy', ?, 0, 'hardlink', 0, 0, 0, 0, 0);",
+                (h,),
+            )
+            conn.execute(
+                "INSERT INTO reload_backup "
+                "(normalized_key, mod_id, reload_change, depth, root_id, relative_path, "
+                "old_operation_type, old_expected_hash, old_archived_hash, old_is_mutable, "
+                "old_transfer_used, old_archived, old_restore_readonly, "
+                "staged_old_target, staged_old_library, staged_old_archive) "
+                "VALUES ('GAME/RM.INI', 'ModR', 'remove', 1, 'game', 'rm.ini', "
+                "'deploy', ?, ?, 0, 'copy', 1, 0, 0, 0, 1);",
+                (h, h),
+            )
+
         rep = ms.recover()
         assert rep.action_taken == "rolled_back_reload"
-        assert ms.get_manifest("ModR") == orig_manifest
+        assert not mv_lib.exists()
+        assert (game_dir / "mv.ini").read_bytes() == payload
+        assert (game_dir / "hl.ini").read_bytes() == payload
+        assert not rm_target.exists()
+        assert (
+            store_dir / "archive" / "ModR" / "game" / "rm.ini"
+        ).read_bytes() == payload
     finally:
         ms.close()
 
-    # _assert_file_hash rejects mismatched archive hash and run_disable_waves prunes empty archive dir
-    game_dir, store_dir, ms = _seed_store_with_mod(
-        tmp_path / "bad_arc_h", status=ModStatus.DISABLING
+    # run_disable_waves() prunes an empty archive/<mod_id>/ directory when no archived rows remain
+    _gd, sd, ms_empty = _seed_store_with_mod(
+        tmp_path / "empty_arc_dis", status=ModStatus.DISABLING
     )
     try:
-        arc_file = store_dir / "archive" / "ModR" / "game" / "a.ini"
-        arc_file.write_bytes(b"wrong bytes")
-        with ms._db.transaction() as conn:
-            conn.execute(
-                "INSERT INTO stack_entries "
-                "(normalized_key, depth, root_id, relative_path, mod_id, operation_type, "
-                "stage, archived, archived_hash, restore_readonly) "
-                "VALUES ('GAME/A.INI', 1, 'game', 'a.ini', 'ModR', 'remove', "
-                "'cleared', 1, ?, 0);",
-                (h,),
-            )
-        with pytest.raises(RecoveryRequiredError, match="hash mismatch"):
-            ms.recover()
-        arc_file.unlink()
-        (store_dir / "archive" / "ModR" / "game").rmdir()
-        with ms._db.transaction() as conn:
-            conn.execute("DELETE FROM stack_entries WHERE mod_id = 'ModR';")
-        assert (store_dir / "archive" / "ModR").exists()
-        assert ms.recover().action_taken == "completed_disable"
-        assert not (store_dir / "archive" / "ModR").exists()
+        (sd / "archive" / "ModR" / "game").rmdir()
+        assert (sd / "archive" / "ModR").is_dir()
+        assert ms_empty.recover().action_taken == "completed_disable"
+        assert not (sd / "archive" / "ModR").exists()
     finally:
-        ms.close()
+        ms_empty.close()

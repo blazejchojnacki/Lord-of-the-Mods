@@ -1,6 +1,6 @@
 """
 @file tests/python/modstack/test_engine.py
-@brief Integration and edge-case tests for ModStack P3/P4 (roots, DAG/REQUIRE locks, verify, plan, enable/disable, import/remove).
+@brief Integration and edge-case tests for ModStack core transactions, locks, verify, plan, import, and remove.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods (lotm) project.
@@ -40,16 +40,19 @@ from lotm.modstack import (
     TransferMode,
     TransferPolicyError,
 )
-from lotm.modstack import engine as modstack_engine
+from lotm.modstack import store_ops as modstack_store_ops
+from lotm.modstack import transactions as modstack_tx
 from lotm.modstack.filesystem import (
     StoreLock,
     create_hardlink,
+    get_file_identity,
     hash_file_checked,
     is_readonly,
+    move_file_with_hash,
     set_readonly,
     unlink_file,
 )
-from lotm.modstack.paths import canonicalize_directory
+from lotm.modstack.paths import canonicalize_directory, validate_roots_no_overlap
 
 
 def _create_junction(link_path: Path, target_dir: Path) -> None:
@@ -189,7 +192,7 @@ def test_init_open_roots_and_set_root_guards(tmp_path: Path) -> None:
 def test_import_remove_enable_disable_and_transfer_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify import_mod (copy/move), enable/disable across hardlink/copy/move/mutable, and remove_mod."""
+    """Verify import_mod (copy/move/hardening), enable/disable across hardlink/copy/move/mutable, and remove_mod."""
     game_dir = tmp_path / "game"
     store_dir = tmp_path / "store"
     staging = tmp_path / "staging"
@@ -221,13 +224,25 @@ def test_import_remove_enable_disable_and_transfer_modes(
     )
 
     with ModStack.init(store_dir, {"game": game_dir}, check_running_game=False) as ms:
-        # Invalid ingest_mode and missing manifest errors
+        # Invalid ingest_mode, missing/directory manifest.json, and store-overlap errors
         with pytest.raises(ValueError, match="ingest_mode"):
             ms.import_mod(mod_a_dir, ingest_mode="link")  # type: ignore[arg-type]
         empty_dir = tmp_path / "no_manifest"
         empty_dir.mkdir()
-        with pytest.raises(ManifestValidationError, match="missing manifest.json"):
+        with pytest.raises(
+            ManifestValidationError, match="missing regular manifest.json"
+        ):
             ms.import_mod(empty_dir)
+        (empty_dir / "manifest.json").mkdir()
+        with pytest.raises(
+            ManifestValidationError, match="missing regular manifest.json"
+        ):
+            ms.import_mod(empty_dir)
+        nested_in_store = store_dir / "inside_src"
+        nested_in_store.mkdir()
+        with pytest.raises(ModStackError, match="overlap store directory"):
+            ms.import_mod(nested_in_store)
+        nested_in_store.rmdir()
 
         events: list[ProgressEvent] = []
         rec = ms.import_mod(mod_a_dir, ingest_mode="copy", on_progress=events.append)
@@ -237,6 +252,14 @@ def test_import_remove_enable_disable_and_transfer_modes(
         assert rec.has_payload is True
         assert rec.file_count == 4
         assert len(events) == 3
+        # Immutable library payloads are set read-only on import; mutable payloads remain writable
+        assert (
+            is_readonly(store_dir / "library" / "ModA" / "game" / "data" / "base.ini")
+            is True
+        )
+        assert (
+            is_readonly(store_dir / "library" / "ModA" / "game" / "config.ini") is False
+        )
 
         # Case-insensitive duplicate import rejected
         dup_dir = _make_staging_mod(
@@ -275,9 +298,7 @@ def test_import_remove_enable_disable_and_transfer_modes(
         assert vanilla_path.read_bytes() == b"mod_a base"
         assert is_readonly(vanilla_path) is True
         assert (game_dir / "config.ini").read_bytes() == b"mutable cfg"
-        assert (
-            is_readonly(game_dir / "config.ini") is False
-        )  # mutable -> COPY + writable
+        assert is_readonly(game_dir / "config.ini") is False
         assert not opt_removed.exists()
         assert ms.verify() == ()
         assert ms.verify("ModA", full_hash=True) == ()
@@ -291,7 +312,7 @@ def test_import_remove_enable_disable_and_transfer_modes(
         with pytest.raises(ModStackError, match="cannot be enabled"):
             ms.enable("ModA")
 
-        # projected_files reflects active state (including missing deployed file on disk)
+        # projected_files reflects active state
         live_proj = {p.relative_path: p for p in ms.projected_files("game")}
         assert "old.big" not in live_proj
         assert live_proj["data/base.ini"].owner_mod_id == "ModA"
@@ -376,7 +397,7 @@ def test_import_remove_enable_disable_and_transfer_modes(
             assert plan_cv_move.actions[0].transfer_mode == TransferMode.MOVE
         assert os.lstat is real_lstat
 
-        # Import with ingest_mode="move", plus cancel/drift/tamper error paths
+        # Import with ingest_mode="move", plus cancel/drift/TOCTOU error paths
         move_mod_dir = _make_staging_mod(
             staging,
             "ModMove",
@@ -386,6 +407,37 @@ def test_import_remove_enable_disable_and_transfer_modes(
         assert not (move_mod_dir / "game" / "moved.ini").exists()
         ms.remove_mod("ModMove", delete_revisions=True)
         assert not (store_dir / "library" / "ModMove").exists()
+
+        # Import TOCTOU hash mismatch on copy and cross-volume move
+        toctou_dir = _make_staging_mod(
+            staging,
+            "ToctouMod",
+            files={"game/t.ini": (None, b"ttt", False)},
+        )
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_tx,
+                "stream_copy_with_hash",
+                lambda *_a, **_kw: "ffffffffffffffff",
+            )
+            with pytest.raises(DriftError, match="changed during import copy"):
+                ms.import_mod(toctou_dir, ingest_mode="copy")
+        assert not (store_dir / "library" / "ToctouMod").exists()
+
+        real_move = move_file_with_hash
+
+        def _fake_xvol_bad_move(
+            src: Any, dst: Any, **kwargs: Any
+        ) -> tuple[bool, str | None]:
+            real_move(src, dst, **kwargs)
+            return (True, "ffffffffffffffff")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_tx, "move_file_with_hash", _fake_xvol_bad_move)
+            with pytest.raises(DriftError, match="changed during import move"):
+                ms.import_mod(toctou_dir, ingest_mode="move")
+        assert (toctou_dir / "game" / "t.ini").is_file()
+        assert not (store_dir / "library" / "ToctouMod").exists()
 
         # Import error cases: missing payload, tampered payload, cancel during validation & transfer
         bad_missing_dir = _make_staging_mod(
@@ -556,7 +608,7 @@ def test_dag_locks_require_invariants_and_zero_file_meta_mod(tmp_path: Path) -> 
         assert len(drifts_wild) == 1
         assert drifts_wild[0].expected_hash == "*"
 
-        # Re-create core.big with wrong bytes so ReqExact/ConflictDeploy verify catches exact mismatch
+        # Re-create core.big with wrong bytes so ConflictDeploy verify catches exact mismatch
         (game_dir / "core.big").write_bytes(b"wrong")
         assert len(ms.verify("ConflictDeploy", full_hash=True)) == 1
         (game_dir / "core.big").write_bytes(patch_bytes)
@@ -577,7 +629,7 @@ def test_dag_locks_require_invariants_and_zero_file_meta_mod(tmp_path: Path) -> 
 def test_drift_resolutions_and_mid_disable_rollback_preserves_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify SAVE/QUARANTINE/DISCARD/ABORT drift handling and pre-flight persistence on mid-disable rollback."""
+    """Verify SAVE/QUARANTINE/DISCARD/ABORT drift handling, dev-mode hardlink/move SAVE, and mid-disable rollback."""
     game_dir = tmp_path / "game"
     store_dir = tmp_path / "store"
     staging = tmp_path / "staging"
@@ -594,12 +646,24 @@ def test_drift_resolutions_and_mid_disable_rollback_preserves_preflight(
         },
         transfer=TransferMode.COPY,
     )
+    hl_dev_dir = _make_staging_mod(
+        staging,
+        "HlDevMod",
+        files={"game/hl_dev.ini": (None, b"hl v1", False)},
+        transfer=TransferMode.HARDLINK,
+    )
+    mv_dev_dir = _make_staging_mod(
+        staging,
+        "MvDevMod",
+        files={"game/mv_dev.ini": (None, b"mv v1", False)},
+        transfer=TransferMode.MOVE,
+    )
 
     with ModStack.init(store_dir, {"game": game_dir}, check_running_game=False) as ms:
         ms.import_mod(mod_dir)
         ms.enable("DriftMod")
 
-        # Modify immutable file, mutable file, and re-create removed file
+        # Modify immutable file, mutable file, and re-create removed file (intruder on REMOVE path)
         immut_path = game_dir / "immut.ini"
         mut_path = game_dir / "mut.ini"
         gone_path = game_dir / "gone.big"
@@ -664,7 +728,7 @@ def test_drift_resolutions_and_mid_disable_rollback_preserves_preflight(
             real_unlink(path, **kwargs)
 
         with monkeypatch.context() as mp:
-            mp.setattr(modstack_engine, "unlink_file", _fail_on_immut)
+            mp.setattr(modstack_tx, "unlink_file", _fail_on_immut)
             with pytest.raises(FileLockError):
                 ms.disable(
                     "DriftMod",
@@ -675,22 +739,49 @@ def test_drift_resolutions_and_mid_disable_rollback_preserves_preflight(
                     },
                 )
 
-        # Rolled back cleanly to ENABLED, while pre-flight SAVE and QUARANTINE persisted durably!
+        # Rolled back cleanly to ENABLED, while pre-flight SAVE and QUARANTINE persisted durably
         rec_after = next(m for m in ms.list_mods() if m.mod_id == "DriftMod")
         assert rec_after.status == ModStatus.ENABLED
         assert (
             store_dir / "library" / "DriftMod" / "game" / "mut.ini"
-        ).read_bytes() == (b"mut user edited")
+        ).read_bytes() == b"mut user edited"
         revs = ms.list_revisions("DriftMod")
         rev_reasons = {r.reason for r in revs}
         assert rev_reasons == {"mutable_save", "quarantine"}
         assert len(ms.list_revisions()) == len(revs)
 
-        # Now disable cleanly with DISCARD for remaining immut/gone drift
+        # Now disable cleanly with DISCARD: intruder on gone.big is cleared in Wave 1 and archive restored in Wave 2
         ms.disable("DriftMod", drift_resolutions=DriftResolution.DISCARD)
         assert gone_path.read_bytes() == b"to remove"
         assert not immut_path.exists()
         assert not mut_path.exists()
+
+        # Pre-flight SAVE in dev mode preserves HARDLINK shared inode and MOVE single-copy semantics
+        ms.import_mod(hl_dev_dir)
+        ms.enable("HlDevMod")
+        ms.set_development_mode("HlDevMod", True)
+        hl_target = game_dir / "hl_dev.ini"
+        hl_lib = store_dir / "library" / "HlDevMod" / "game" / "hl_dev.ini"
+        orig_ino = get_file_identity(hl_lib)[3:5]
+        hl_target.write_bytes(b"hl v2 edited")
+        ms.disable("HlDevMod", drift_resolutions=DriftResolution.SAVE)
+        assert hl_lib.read_bytes() == b"hl v2 edited"
+        assert get_file_identity(hl_lib)[3:5] == orig_ino
+        ms.set_development_mode("HlDevMod", False)
+
+        ms.import_mod(mv_dev_dir)
+        ms.enable("MvDevMod")
+        ms.set_development_mode("MvDevMod", True)
+        mv_target = game_dir / "mv_dev.ini"
+        mv_lib = store_dir / "library" / "MvDevMod" / "game" / "mv_dev.ini"
+        assert not mv_lib.exists()
+        mv_target.write_bytes(b"mv v2 edited")
+        ms.disable("MvDevMod", drift_resolutions=DriftResolution.SAVE)
+        assert not mv_target.exists()
+        assert mv_lib.read_bytes() == b"mv v2 edited"
+        assert ms.get_manifest("MvDevMod").entries[0].expected == xxh3_64_bytes(
+            b"mv v2 edited"
+        )
 
 
 def test_enable_disable_error_paths_and_running_game_guard(
@@ -702,19 +793,16 @@ def test_enable_disable_error_paths_and_running_game_guard(
     staging = tmp_path / "staging"
     game_dir.mkdir()
 
-    # Mod targeting store directory itself is rejected
     bad_store_mod = _make_staging_mod(
         staging,
         "BadStore",
         files={"game/.lotm-modstack/evil.txt": (None, b"evil", False)},
     )
-    # Mod targeting an unregistered root is rejected
     bad_root_mod = _make_staging_mod(
         staging,
         "BadRoot",
         files={"other/a.ini": (None, b"a", False)},
     )
-    # Mod with various precondition checks
     req_absent_fail = _make_staging_mod(
         staging,
         "ReqAbsentFail",
@@ -798,6 +886,7 @@ def test_enable_disable_error_paths_and_running_game_guard(
 
         # Tampered or missing library payload raises DriftError on plan_enable
         lib_a = store_dir / "library" / "GoodMod" / "game" / "a.ini"
+        set_readonly(lib_a, False)
         lib_a.write_bytes(b"tampered")
         with pytest.raises(DriftError, match="Library payload hash mismatch"):
             ms.plan_enable("GoodMod")
@@ -805,6 +894,7 @@ def test_enable_disable_error_paths_and_running_game_guard(
         with pytest.raises(DriftError, match="Library payload missing"):
             ms.plan_enable("GoodMod")
         lib_a.write_bytes(b"aaa")
+        set_readonly(lib_a, True)
 
         # Cancellation before start, in Wave 1, and in Wave 2 rolls back cleanly to disabled
         with pytest.raises(ModStackCancelledError):
@@ -836,15 +926,38 @@ def test_enable_disable_error_paths_and_running_game_guard(
             ms.enable("OverlapMod", is_cancelled=_cancel_wave1)
         assert (game_dir / "a.ini").read_bytes() == b"aaa"
 
-        # Mid-copy library drift during enable rolls back cleanly
+        # Mid-copy (with real mismatched bytes written) and cross-volume-move library drift roll back cleanly
+        def _write_corrupt_copy(src: Any, dst: Any, **_kw: Any) -> str:
+            Path(dst).write_bytes(b"corrupt toctou bytes")
+            return "ffffffffffffffff"
+
         with monkeypatch.context() as mp:
             mp.setattr(
-                modstack_engine,
+                modstack_tx,
                 "stream_copy_with_hash",
-                lambda *_a, **_kw: "ffffffffffffffff",
+                _write_corrupt_copy,
             )
             with pytest.raises(DriftError, match="changed during copy"):
                 ms.enable("OverlapMod", transfer=TransferMode.COPY)
+        assert (game_dir / "a.ini").read_bytes() == b"aaa"
+
+        real_move = move_file_with_hash
+        move_calls = 0
+
+        def _bad_xvol_place(
+            src: Any, dst: Any, **kwargs: Any
+        ) -> tuple[bool, str | None]:
+            nonlocal move_calls
+            move_calls += 1
+            res = real_move(src, dst, **kwargs)
+            if move_calls == 2:
+                return (True, "ffffffffffffffff")
+            return res
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_tx, "move_file_with_hash", _bad_xvol_place)
+            with pytest.raises(DriftError, match="changed during cross-volume move"):
+                ms.enable("OverlapMod", transfer=TransferMode.MOVE)
         assert (game_dir / "a.ini").read_bytes() == b"aaa"
 
         # Wave 2 cancellation during enable rolls back cleanly
@@ -888,7 +1001,6 @@ def test_enable_disable_error_paths_and_running_game_guard(
             ms.disable("OverlapMod", is_cancelled=_cancel_d1)
         assert (game_dir / "a.ini").read_bytes() == b"ccc"
 
-        # State-based predicate fires deterministically at the top of Wave 2 after Wave 1 unlinks a.ini
         with pytest.raises(ModStackCancelledError, match="Wave 2"):
             ms.disable(
                 "OverlapMod",
@@ -906,13 +1018,12 @@ def test_enable_disable_error_paths_and_running_game_guard(
 
         with monkeypatch.context() as mp:
             mp.setattr(
-                modstack_engine,
+                modstack_tx,
                 "run_disable_rollback_waves",
                 lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("rb boom")),
             )
             with pytest.raises(RecoveryRequiredError, match="Inline rollback"):
                 ms.disable("OverlapMod", is_cancelled=_cancel_d_rb)
-        # Cleanly recover afterwards
         report = ms.recover()
         assert report.had_pending_transaction is True
         assert report.action_taken == "rolled_back_disable"
@@ -931,7 +1042,7 @@ def test_enable_disable_error_paths_and_running_game_guard(
 
         with monkeypatch.context() as mp:
             mp.setattr(
-                modstack_engine,
+                modstack_tx,
                 "run_disable_waves",
                 lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("en rb boom")),
             )
@@ -973,7 +1084,6 @@ def test_enable_disable_error_paths_and_running_game_guard(
             with pytest.raises(FileLockError, match="Running process"):
                 rg_ms.enable("RgMod")
 
-            # Seed enabled row to check plan_disable warning + disable FileLockError without writing to py_dir
             with rg_ms._db.transaction() as conn:
                 conn.execute(
                     "UPDATE mods SET status = 'enabled', order_index = 1 WHERE mod_id = 'RgMod';"
@@ -1062,7 +1172,6 @@ def test_store_lock_concurrency_and_review_regressions(
         ms.import_mod(mod_top)
         ms.enable("BaseLayer")
         ms.enable("MidRemove")
-        # Place an untracked file on chain.ini after MidRemove so TopOverride archives it
         (game_dir / "chain.ini").write_bytes(b"untracked after remove")
         ms.enable("TopOverride")
 
@@ -1121,7 +1230,6 @@ def test_store_lock_concurrency_and_review_regressions(
         with pytest.raises(ModStackCancelledError):
             ms.verify(is_cancelled=lambda: True)
 
-        # Cache hit avoids re-hashing unchanged file when full_hash=False (shared.ini was re-created so it misses once)
         real_hash = hash_file_checked
         hash_calls = 0
 
@@ -1131,7 +1239,7 @@ def test_store_lock_concurrency_and_review_regressions(
             return real_hash(path, **kwargs)
 
         with monkeypatch.context() as mp:
-            mp.setattr(modstack_engine, "hash_file_checked", _counting_hash)
+            mp.setattr(modstack_store_ops, "hash_file_checked", _counting_hash)
             assert ms.verify("TopOverride", full_hash=False) == ()
             assert hash_calls == 1
             hash_calls = 0
@@ -1213,8 +1321,8 @@ def test_store_lock_concurrency_and_review_regressions(
         # remove_mod keeps DB row intact when removing library/<mod_id>/ fails
         with monkeypatch.context() as mp:
             mp.setattr(
-                modstack_engine,
-                "_remove_tree_safe",
+                modstack_tx,
+                "remove_tree_safe",
                 lambda _p: (_ for _ in ()).throw(PermissionError("locked")),
             )
             with pytest.raises(PermissionError, match="locked"):
@@ -1238,18 +1346,17 @@ def test_store_lock_concurrency_and_review_regressions(
             == 0
         )
 
-        # Exercise remaining guardrails: _ensure_dir_exists on file/junction, _scan_root_files junction/subdir,
-        # verify() on directory target & require cancellation
+        # Exercise store_ops guardrails: ensure_dir_exists on file/junction, _scan_root_files junction/subdir
         plain_file = tmp_path / "plain_file.txt"
         plain_file.write_bytes(b"x")
         with pytest.raises(NotADirectoryError):
-            modstack_engine._ensure_dir_exists(plain_file)
+            modstack_store_ops.ensure_dir_exists(plain_file)
 
         junc_dir = game_dir / "ignored_junc"
         _create_junction(junc_dir, extra_dir)
         try:
             with pytest.raises(ModStackError, match="Reparse point"):
-                modstack_engine._ensure_dir_exists(junc_dir)
+                modstack_store_ops.ensure_dir_exists(junc_dir)
             (game_dir / "nested").mkdir(exist_ok=True)
             (game_dir / "nested" / "sub.txt").write_bytes(b"sub")
             proj_rels = {p.relative_path for p in ms.projected_files("game")}
@@ -1294,3 +1401,25 @@ def test_store_lock_concurrency_and_review_regressions(
         with ms._db.transaction() as conn:
             conn.execute("DELETE FROM stack_entries WHERE depth = 98;")
         rm_dir_target.rmdir()
+
+        # ModStack.init() cleans up newly created store directory if post-canonicalization validation fails
+        init_cleanup_store = tmp_path / "init_fail_store"
+        with monkeypatch.context() as mp:
+            calls_val = 0
+            real_validate = modstack_store_ops.get_locks
+            assert callable(real_validate)
+            from lotm.modstack import engine as _eng
+
+            orig_val = validate_roots_no_overlap
+
+            def _fail_second_validate(*args: Any, **kwargs: Any) -> dict[str, Path]:
+                nonlocal calls_val
+                calls_val += 1
+                if calls_val == 2:
+                    raise ValueError("post-canon fail")
+                return orig_val(*args, **kwargs)
+
+            mp.setattr(_eng, "validate_roots_no_overlap", _fail_second_validate)
+            with pytest.raises(ValueError, match="post-canon fail"):
+                ModStack.init(init_cleanup_store, {"game": game_dir})
+        assert not init_cleanup_store.exists()
