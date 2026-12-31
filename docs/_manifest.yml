@@ -90,6 +90,7 @@ groups:
 
   modstack-src:
     - src/lotm/modstack/authoring.py
+    - src/lotm/modstack/cli.py
     - src/lotm/modstack/database.py
     - src/lotm/modstack/devmode.py
     - src/lotm/modstack/exceptions.py
@@ -109,6 +110,7 @@ groups:
 
   modstack-tests:
     - tests/python/modstack/test_authoring.py
+    - tests/python/modstack/test_cli.py
     - tests/python/modstack/test_database.py
     - tests/python/modstack/test_engine.py
     - tests/python/modstack/test_filesystem_and_lock.py
