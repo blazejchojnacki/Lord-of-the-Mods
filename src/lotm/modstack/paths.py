@@ -202,6 +202,8 @@ def to_extended_path(path: str | os.PathLike[str]) -> str:
             break
         capacity = needed + 1
 
+    if full.startswith(("\\\\?\\", "\\\\.\\")):
+        return full
     if full.startswith("\\\\"):
         return "\\\\?\\UNC\\" + full[2:]
     return "\\\\?\\" + full
