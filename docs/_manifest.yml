@@ -88,19 +88,31 @@ groups:
     - tests/cpp/core/test_hash.cpp
     - tests/python/hash/test_hash_api.py
 
-  modstack:
+  modstack-src:
+    - src/lotm/modstack/authoring.py
     - src/lotm/modstack/database.py
+    - src/lotm/modstack/devmode.py
     - src/lotm/modstack/engine.py
     - src/lotm/modstack/exceptions.py
     - src/lotm/modstack/filesystem.py
     - src/lotm/modstack/models.py
     - src/lotm/modstack/paths.py
+    - src/lotm/modstack/planning.py
     - src/lotm/modstack/recovery.py
+    - src/lotm/modstack/reload.py
+    - src/lotm/modstack/revisions.py
+    - src/lotm/modstack/snapshots.py
+    - src/lotm/modstack/store_ops.py
+    - src/lotm/modstack/transactions.py
+
+  modstack-tests:
+    - tests/python/modstack/test_authoring.py
     - tests/python/modstack/test_database.py
     - tests/python/modstack/test_engine.py
     - tests/python/modstack/test_filesystem_and_lock.py
     - tests/python/modstack/test_models_and_paths.py
     - tests/python/modstack/test_recovery.py
+    - tests/python/modstack/test_workflows.py
 
   misc:
     # pipeline
