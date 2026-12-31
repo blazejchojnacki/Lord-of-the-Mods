@@ -44,21 +44,21 @@ src\lotm\map\exporter.py                   157      0   100%
 src\lotm\map\parser.py                      68      0   100%
 src\lotm\modstack\__init__.py                6      0   100%
 src\lotm\modstack\authoring.py             414      0   100%
-src\lotm\modstack\cli.py                   638      0   100%
+src\lotm\modstack\cli.py                   645      0   100%
 src\lotm\modstack\database.py              117      0   100%
-src\lotm\modstack\devmode.py               287      0   100%
+src\lotm\modstack\devmode.py               314      0   100%
 src\lotm\modstack\engine.py                186      0   100%
 src\lotm\modstack\exceptions.py             78      0   100%
-src\lotm\modstack\filesystem.py            485      0   100%
+src\lotm\modstack\filesystem.py            503      0   100%
 src\lotm\modstack\models.py                314      0   100%
 src\lotm\modstack\paths.py                 177      0   100%
 src\lotm\modstack\planning.py              272      0   100%
 src\lotm\modstack\recovery.py              528      0   100%
-src\lotm\modstack\reload.py                487      0   100%
-src\lotm\modstack\revisions.py             190      0   100%
-src\lotm\modstack\snapshots.py             244      0   100%
-src\lotm\modstack\store_ops.py             242      0   100%
-src\lotm\modstack\transactions.py          393      0   100%
+src\lotm\modstack\reload.py                496      0   100%
+src\lotm\modstack\revisions.py             254      0   100%
+src\lotm\modstack\snapshots.py             245      0   100%
+src\lotm\modstack\store_ops.py             243      0   100%
+src\lotm\modstack\transactions.py          421      0   100%
 src\lotm\pipeline\__init__.py                5      0   100%
 src\lotm\pipeline\editor.py                629      0   100%
 src\lotm\pipeline\openers.py                44      0   100%
@@ -78,7 +78,7 @@ src\lotm\workspace\preprocessor.py         467      0   100%
 src\lotm\workspace\sources.py              447      0   100%
 src\lotm\workspace\tracer.py               333      0   100%
 ----------------------------------------------------------------------
-TOTAL                                    11073      0   100%
+TOTAL                                    11228      0   100%
 ```
 
 ```text
