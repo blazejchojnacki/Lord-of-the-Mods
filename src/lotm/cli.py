@@ -19,6 +19,7 @@ from lotm.big import cli as big_cli
 from lotm.ini import cli as ini_cli
 from lotm.lua import cli as lua_cli
 from lotm.map import cli as map_cli
+from lotm.modstack import cli as modstack_cli
 from lotm.strings import cli as strings_cli
 
 EXIT_SUCCESS = 0
@@ -32,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     Returns
     -------
     argparse.ArgumentParser
-        Configured root parser with registered `big`, `ini`, `lua`, `map`, and `strings` domain subparsers.
+        Configured root parser with registered `big`, `ini`, `lua`, `map`, `modstack`, and `strings` domain subparsers.
 
     Examples
     --------
@@ -56,6 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     ini_cli.register_subparser(subparsers)
     lua_cli.register_subparser(subparsers)
     map_cli.register_subparser(subparsers)
+    modstack_cli.register_subparser(subparsers)
     strings_cli.register_subparser(subparsers)
 
     return parser

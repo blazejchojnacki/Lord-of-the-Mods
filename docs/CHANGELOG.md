@@ -6,6 +6,26 @@ All notable changes to the Lord of the Mods (`lotm`) project will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-31
+
+### Added
+- **Native `XXH3-64` Hashing (`lotm_core`, `lotm.hash`)**:
+  - Vendored `xxHash` v0.8.3 (`third_party/xxhash/xxhash.h` and BSD-2-Clause `third_party/xxhash/LICENSE`, registered in `pyproject.toml` `license-files`) with `XXH_INLINE_ALL` isolated inside `src/core/hash.cpp`.
+  - Added `lotm::core::xxh3_64`, `xxh3_64_file` (Win32 `FILE_FLAG_SEQUENTIAL_SCAN`, dynamic `GetFullPathNameW` + `\\?\` / `\\?\UNC\` extended-length path normalisation, RAII handle/state guards, cooperative progress/cancellation via `HashCancelledError`), `format_xxh3_64`, and incremental `Xxh3_64Hasher` (`include/core/hash.hpp`, `src/core/hash.cpp`), plus optional `win32_error` and `is_directory` metadata on `lotm::core::IoError`.
+  - Added `lotm._core.hash` nanobind `STABLE_ABI` bindings (`src/bindings/bind_hash.cpp`, `src/lotm/_core/hash.pyi`, `abi3`-safe `OSError.winerror` and `IsADirectoryError` translation, `bool` `chunk_size` rejection, GIL release during I/O), exposed private NTFS path helpers (`is_unsafe_ntfs_component`, `has_win32_namespace_prefix`, `is_drive_relative_path`) on `lotm._core`, exported `lotm.hash` (`xxh3_64_bytes`, `xxh3_64_file`, `Xxh3_64Hasher`, `HashCancelledError`, `DEFAULT_HASH_CHUNK_SIZE`, `MAX_HASH_CHUNK_SIZE`), and split core Catch2 suites into `lotm_core_tests` (`tests/cpp/core/test_hash.cpp`, `tests/python/hash/test_hash_api.py`).
+- **Transactional Mod Deployment Engine & CLI (`lotm.modstack`)**:
+  - Added acyclic, lock-free SQLite WAL-backed `ModStack` (`src/lotm/modstack/`) layered strictly over `lotm._core`, `lotm._io`, and `lotm.hash`, modularised behind a thin facade (`engine.py`) with `exceptions.py`, `models.py`, `paths.py`, `filesystem.py`, `database.py`, `recovery.py`, `store_ops.py`, `planning.py`, `transactions.py`, `snapshots.py`, `devmode.py`, `revisions.py`, `reload.py`, `authoring.py`, and `cli.py`.
+  - Implemented Template-1 `ModManifest` (`DEPLOY`, `REMOVE`, `REQUIRE`, `mutable`, `transfer`, `requires_mods` DAG, `get_locks()`, `get_disable_order()`), two-wave transactional `enable()` / `disable()` with pre-flight drift resolution (`SAVE`, `QUARANTINE`, `DISCARD`, `ABORT`), inline rollback, two-stage crash recovery (`recover()` over `transaction_intent` and `mods.status`), `verify()` with `file_status_cache`, and `projected_files()` with Option (a) store-in-root exclusion.
+  - Implemented snapshot-only vanilla baselines (`initiate_game()`, `materialize_payloads()`), explicit library discovery (`list_unregistered_library_mods()`, `scan_library()`), single global developer mode (`set_development_mode()`), bidirectional `sync()`, transactional in-place `reload()` (`plan_reload()`, staging backups, journaled rollback), revision management (`list_revisions()`, `restore_library_revision()`, `delete_revision()`, `prune_revisions()`), and manifest authoring/diffing (`register_mod_from_directory()`, `capture_installed_mod()`, `diff_snapshots()`, `diff_mod_manifests()`).
+  - Registered the 19-subcommand `lotm modstack` CLI (`init`, `initiate`, `root set`, `list`, `scan`, `import`, `remove`, `backup`, `plan`, `enable`, `disable`, `dev`, `sync`, `reload`, `verify`, `recover`, `revisions`, `capture`, `diff`) with `--store` (`LOTM_MODSTACK_STORE` / `./.lotm-modstack`) and structured `--json` output in `src/lotm/cli.py`.
+- **CI, Documentation & Release Parity**:
+  - Added `docs/api/hash.md` and `docs/api/modstack.md`, updated `docs/python-api.md`, `docs/cli.md`, `docs/ROADMAP.md`, `docs/SECURITY.md`, `docs/CONTRIBUTING.md`, `docs/coverage-log.md` (`100%` Python statement coverage across 11,228 statements; `95%` combined C++ line coverage across 12,265 lines), `docs/_manifest.yml`, and `README.md`.
+  - Added `third_party/xxhash/*`, `docs/api/hash.md`, and `docs/api/modstack.md` sdist assertions and `lotm modstack` smoke tests to `.github/workflows/ci.yml` and `.github/workflows/release.yml`, plus AST acyclic import-isolation guardrails in `tests/python/test_contract_guardrails.py`.
+
+### Security
+- Enforced strict Win32/NTFS safety across `lotm.hash` and `lotm.modstack`: dynamic `GetFullPathNameW` / `GetFinalPathNameByHandleW` extended-length path canonicalisation, 1:1 BMP NTFS case folding via `LCMapStringEx`, intermediate and leaf `FILE_ATTRIBUTE_REPARSE_POINT` rejection, symlink-to-directory and directory guards in `xxh3_64_file()`, overlapping/aliased/store-inside-root boundary checks, read-only attribute masking with `BigArchive` hardlink unlock parity, per-mutation exclusive `.modstack.lock` write locks with shared-read holder metadata, running-game process detection, strict UTF-8 BOM/duplicate-key/unknown-key/reserved-NTFS-name manifest validation, atomic `.lotm_tmp` writes with recursive orphan cleanup, and TOCTOU-hardened Stage 1/Stage 2 crash recovery.
+
+
 ## [0.11.0] - 2026-12-25
 
 ### Added

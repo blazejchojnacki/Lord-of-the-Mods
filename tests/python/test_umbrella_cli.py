@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 from pathlib import Path
 
@@ -166,3 +167,50 @@ def test_umbrella_cli_map_execution(
     assert cli.main(["map", "fix"]) == cli.EXIT_SUCCESS
     stdout_fix, _ = capsys.readouterr()
     assert "usage: lotm map fix" in stdout_fix
+
+
+def test_umbrella_cli_modstack_execution(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify that lotm routes 'modstack' subcommands and --json errors cleanly."""
+    game_dir = tmp_path / "game"
+    store_dir = tmp_path / "store"
+    game_dir.mkdir()
+
+    assert (
+        cli.main(
+            [
+                "modstack",
+                "init",
+                "--store",
+                str(store_dir),
+                "--root",
+                f"game={game_dir}",
+                "--json",
+            ]
+        )
+        == cli.EXIT_SUCCESS
+    )
+    init_payload = json.loads(capsys.readouterr().out)
+    assert init_payload["ok"] is True
+
+    assert (
+        cli.main(["modstack", "list", "--store", str(store_dir), "--json"])
+        == cli.EXIT_SUCCESS
+    )
+    list_payload = json.loads(capsys.readouterr().out)
+    assert list_payload["ok"] is True
+    assert list_payload["mods"] == []
+
+    # Structured JSON error on missing store never leaks plain stderr text
+    assert (
+        cli.main(
+            ["modstack", "list", "--store", str(tmp_path / "missing_store"), "--json"]
+        )
+        == cli.EXIT_ERROR
+    )
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    err_payload = json.loads(captured.out)
+    assert err_payload["ok"] is False
+    assert "type" in err_payload["error"]

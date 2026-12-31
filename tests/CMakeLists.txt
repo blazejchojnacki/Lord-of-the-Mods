@@ -17,12 +17,30 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(Catch2)
 
-# BIG & Core
-add_executable(lotm_big_tests
+# Core
+add_executable(lotm_core_tests
     cpp/main.cpp
     cpp/core/test_endian.cpp
     cpp/core/test_path_utils.cpp
     cpp/core/test_core_io.cpp
+    cpp/core/test_hash.cpp
+)
+
+target_link_libraries(lotm_core_tests PRIVATE
+    lotm_core
+    Catch2::Catch2
+)
+
+target_compile_features(lotm_core_tests PRIVATE cxx_std_20)
+
+target_compile_options(lotm_core_tests PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive->
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>
+)
+
+# BIG
+add_executable(lotm_big_tests
+    cpp/main.cpp
     cpp/big/test_big_archive.cpp
     cpp/big/test_big_safe_mode.cpp
     cpp/big/test_big_packer.cpp
@@ -139,6 +157,7 @@ target_compile_options(lotm_map_tests PRIVATE
 
 include(CTest)
 include(Catch)
+catch_discover_tests(lotm_core_tests)
 catch_discover_tests(lotm_big_tests)
 catch_discover_tests(lotm_ini_tests)
 catch_discover_tests(lotm_strings_tests)
