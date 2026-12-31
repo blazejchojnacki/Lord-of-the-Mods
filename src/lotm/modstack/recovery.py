@@ -35,10 +35,10 @@ from .filesystem import (
     unlink_file,
 )
 from .models import ModManifest, ModStatus, RecoveryReport
-from .paths import to_extended_path
+from .paths import is_path_within, to_extended_path
 
 
-def _probe_file_state(path: Path) -> Literal["absent", "regular", "non_regular"]:
+def probe_file_state(path: Path) -> Literal["absent", "regular", "non_regular"]:
     """Classify ``path`` as ``'absent'``, ``'regular'``, or ``'non_regular'`` (directory/reparse point)."""
     attrs = get_file_attributes(path)
     if attrs is None:
@@ -50,7 +50,26 @@ def _probe_file_state(path: Path) -> Literal["absent", "regular", "non_regular"]
 
 def _file_exists_regular(path: Path) -> bool:
     """Return True if ``path`` exists on disk as a non-directory, non-reparse regular file."""
-    return _probe_file_state(path) == "regular"
+    return probe_file_state(path) == "regular"
+
+
+def _prune_boundary_for_path(
+    src_path: Path,
+    store_directory: Path,
+    roots: Mapping[str, Path],
+    mod_id: str,
+    root_id: str,
+) -> Path | None:
+    """Return the safe empty-directory pruning boundary for ``src_path`` under Option (a) store-in-root."""
+    if is_path_within(src_path, store_directory):
+        lib_mod = store_directory / "library" / mod_id
+        if is_path_within(src_path, lib_mod):
+            return lib_mod
+        arc_mod = store_directory / "archive" / mod_id
+        if is_path_within(src_path, arc_mod):
+            return arc_mod
+        return store_directory
+    return roots.get(root_id)
 
 
 def _assert_file_hash(
@@ -122,6 +141,12 @@ def _commit_intent_db_state(db: ModStackDB, intent: sqlite3.Row) -> None:
                         restore_ro,
                     ),
                 )
+                if action == "reload":
+                    conn.execute(
+                        "UPDATE reload_backup SET staged_old_archive = 1 "
+                        "WHERE normalized_key = ? AND reload_change = 'add';",
+                        (norm_key,),
+                    )
         elif wave == "place":
             transfer_used = primitive if op_type == "deploy" else None
             conn.execute(
@@ -130,8 +155,8 @@ def _commit_intent_db_state(db: ModStackDB, intent: sqlite3.Row) -> None:
                 "stage, expected_hash, is_mutable, transfer_used, archived, restore_readonly) "
                 "VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?, 0, 0) "
                 "ON CONFLICT(mod_id, normalized_key) DO UPDATE SET "
-                "stage = 'committed', expected_hash = excluded.expected_hash, "
-                "transfer_used = excluded.transfer_used;",
+                "relative_path = excluded.relative_path, stage = 'committed', "
+                "expected_hash = excluded.expected_hash, transfer_used = excluded.transfer_used;",
                 (
                     norm_key,
                     depth,
@@ -144,6 +169,12 @@ def _commit_intent_db_state(db: ModStackDB, intent: sqlite3.Row) -> None:
                     transfer_used,
                 ),
             )
+            if action == "reload":
+                conn.execute(
+                    "UPDATE reload_backup SET staged_old_target = 1 "
+                    "WHERE normalized_key = ? AND reload_change = 'add';",
+                    (norm_key,),
+                )
         elif wave == "clear":
             conn.execute(
                 "UPDATE stack_entries SET stage = 'cleared' "
@@ -174,6 +205,12 @@ def _commit_intent_db_state(db: ModStackDB, intent: sqlite3.Row) -> None:
                 "WHERE normalized_key = ?;",
                 (norm_key,),
             )
+        elif wave == "reload_commit_lib" and primitive == "copy":
+            conn.execute(
+                "UPDATE reload_backup SET staged_old_library = 1 "
+                "WHERE normalized_key = ? AND reload_change = 'add';",
+                (norm_key,),
+            )
 
         db.invalidate_cache_keys((norm_key,))
         conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
@@ -181,6 +218,109 @@ def _commit_intent_db_state(db: ModStackDB, intent: sqlite3.Row) -> None:
 
 def _delete_intent_only(db: ModStackDB, norm_key: str) -> None:
     """Delete the active ``transaction_intent`` row and invalidate its cache entry."""
+    with db.transaction() as conn:
+        db.invalidate_cache_keys((norm_key,))
+        conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
+
+
+def journaled_reload_unlink(
+    db: ModStackDB,
+    *,
+    mod_id: str,
+    norm_key: str,
+    depth: int,
+    root_id: str,
+    rel_path: str,
+    op_type: str,
+    src_path: Path,
+    is_mutable: int,
+) -> None:
+    """Unlink ``src_path`` during reload or rollback guarded by ``transaction_intent``."""
+    obs_hash = hash_file_checked(src_path)
+    src_ro = is_readonly(src_path)
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO transaction_intent "
+            "(id, mod_id, transaction_action, wave, normalized_key, depth, root_id, "
+            "relative_path, operation_type, primitive, source_path, destination_path, "
+            "surviving_link_path, temp_path, file_hash, is_mutable, set_readonly, restore_readonly) "
+            "VALUES (1, ?, 'reload', 'reload_commit_lib', ?, ?, ?, ?, ?, 'unlink', ?, NULL, NULL, NULL, ?, ?, 0, ?);",
+            (
+                mod_id,
+                norm_key,
+                depth,
+                root_id,
+                rel_path,
+                op_type,
+                str(src_path),
+                obs_hash,
+                is_mutable,
+                int(src_ro),
+            ),
+        )
+    unlink_file(src_path)
+    with db.transaction() as conn:
+        db.invalidate_cache_keys((norm_key,))
+        conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
+
+
+def journaled_reload_move(
+    db: ModStackDB,
+    *,
+    mod_id: str,
+    norm_key: str,
+    depth: int,
+    root_id: str,
+    rel_path: str,
+    op_type: str,
+    src_path: Path,
+    dst_path: Path,
+    is_mutable: int,
+    set_ro: bool,
+) -> None:
+    """
+    Move ``src_path`` to ``dst_path`` during reload rollback guarded by ``transaction_intent``.
+
+    Unlinks any existing regular file at ``dst_path`` under its own intent first so Stage 1
+    recovery never sees mismatched dual files at ``src_path`` and ``dst_path``.
+    """
+    if probe_file_state(dst_path) == "regular":
+        journaled_reload_unlink(
+            db,
+            mod_id=mod_id,
+            norm_key=norm_key,
+            depth=depth,
+            root_id=root_id,
+            rel_path=rel_path,
+            op_type=op_type,
+            src_path=dst_path,
+            is_mutable=is_mutable,
+        )
+    obs_hash = hash_file_checked(src_path)
+    tmp = make_sibling_temp_path(dst_path)
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO transaction_intent "
+            "(id, mod_id, transaction_action, wave, normalized_key, depth, root_id, "
+            "relative_path, operation_type, primitive, source_path, destination_path, "
+            "surviving_link_path, temp_path, file_hash, is_mutable, set_readonly, restore_readonly) "
+            "VALUES (1, ?, 'reload', 'reload_commit_lib', ?, ?, ?, ?, ?, 'move', ?, ?, NULL, ?, ?, ?, ?, 0);",
+            (
+                mod_id,
+                norm_key,
+                depth,
+                root_id,
+                rel_path,
+                op_type,
+                str(src_path),
+                str(dst_path),
+                str(tmp),
+                obs_hash,
+                is_mutable,
+                int(set_ro),
+            ),
+        )
+    move_file_with_hash(src_path, dst_path, temp_path=tmp, set_dest_readonly=set_ro)
     with db.transaction() as conn:
         db.invalidate_cache_keys((norm_key,))
         conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
@@ -220,7 +360,7 @@ def recover_stage1_intent(
     # Remove explicit temp_path if it lives outside store_directory (e.g., in target root)
     if temp_raw is not None:
         tmp_path = Path(str(temp_raw))
-        tmp_state = _probe_file_state(tmp_path)
+        tmp_state = probe_file_state(tmp_path)
         if tmp_state == "non_regular":
             raise RecoveryRequiredError(
                 f"Stage 1 recovery: temp_path is a directory or reparse point at {tmp_path}.",
@@ -232,8 +372,8 @@ def recover_stage1_intent(
 
     src_path = Path(str(src_raw)) if src_raw is not None else None
     dst_path = Path(str(dst_raw)) if dst_raw is not None else None
-    src_state = _probe_file_state(src_path) if src_path is not None else "absent"
-    dst_state = _probe_file_state(dst_path) if dst_path is not None else "absent"
+    src_state = probe_file_state(src_path) if src_path is not None else "absent"
+    dst_state = probe_file_state(dst_path) if dst_path is not None else "absent"
     if src_state == "non_regular":
         raise RecoveryRequiredError(
             f"Stage 1 recovery: source_path is a directory or reparse point at {src_path}.",
@@ -271,9 +411,11 @@ def recover_stage1_intent(
                 )
             set_readonly(dst_path, set_ro)
             if wave == "clear" and src_path is not None:
-                root_dir = roots.get(root_id)
-                if root_dir is not None:
-                    prune_empty_dirs(src_path.parent, root_dir)
+                boundary = _prune_boundary_for_path(
+                    src_path, store_directory, roots, mod_id, root_id
+                )
+                if boundary is not None:
+                    prune_empty_dirs(src_path.parent, boundary)
             _commit_intent_db_state(db, intent)
             return (True, "committed_move", mod_id, path_key)
 
@@ -290,9 +432,11 @@ def recover_stage1_intent(
                 unlink_file(src_path)
                 set_readonly(dst_path, set_ro)
                 if wave == "clear":
-                    root_dir = roots.get(root_id)
-                    if root_dir is not None:
-                        prune_empty_dirs(src_path.parent, root_dir)
+                    boundary = _prune_boundary_for_path(
+                        src_path, store_directory, roots, mod_id, root_id
+                    )
+                    if boundary is not None:
+                        prune_empty_dirs(src_path.parent, boundary)
                 _commit_intent_db_state(db, intent)
                 return (True, "completed_cross_volume_move", mod_id, path_key)
 
@@ -372,9 +516,11 @@ def recover_stage1_intent(
         return (True, "reverted_unlink", mod_id, path_key)
 
     if src_path is not None and not src_exists:
-        root_dir = roots.get(root_id)
-        if root_dir is not None:
-            prune_empty_dirs(src_path.parent, root_dir)
+        boundary = _prune_boundary_for_path(
+            src_path, store_directory, roots, mod_id, root_id
+        )
+        if boundary is not None:
+            prune_empty_dirs(src_path.parent, boundary)
         if surviving_raw is not None:
             surviving_path = Path(str(surviving_raw))
             if not _file_exists_regular(surviving_path):
@@ -450,7 +596,7 @@ def run_disable_waves(
         (mod_id,),
     ).fetchall()
 
-    # Wave 1: clear any committed deployed entries
+    # Wave 1: clear any committed deployed entries (or intruder files on REMOVE rows)
     for row in rows:
         stage = str(row["stage"])
         op_type = str(row["operation_type"])
@@ -469,7 +615,7 @@ def run_disable_waves(
                 )
                 assert_no_reparse_points(roots[root_id], target)
                 assert_no_reparse_points(library_mod_dir, lib_file)
-                target_state = _probe_file_state(target)
+                target_state = probe_file_state(target)
                 if target_state == "non_regular":
                     raise RecoveryRequiredError(
                         f"Recovery failed: target path is a directory or reparse point at {target}.",
@@ -549,6 +695,48 @@ def run_disable_waves(
                             ),
                         )
                         prune_empty_dirs(target.parent, roots[root_id])
+                with db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE stack_entries SET stage = 'cleared' "
+                        "WHERE mod_id = ? AND normalized_key = ?;",
+                        (mod_id, norm_key),
+                    )
+                    db.invalidate_cache_keys((norm_key,))
+                    conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
+            elif op_type == "remove":
+                target = _target_file_path(roots, root_id, rel_path)
+                assert_no_reparse_points(roots[root_id], target)
+                target_state = probe_file_state(target)
+                if target_state == "non_regular":
+                    raise RecoveryRequiredError(
+                        f"Recovery failed: target path is a directory or reparse point at {target}.",
+                        mod_id=mod_id,
+                        path_key=f"{root_id}/{rel_path}",
+                    )
+                if target_state == "regular":
+                    obs_hash = hash_file_checked(target)
+                    target_ro = is_readonly(target)
+                    with db.transaction() as conn:
+                        conn.execute(
+                            "INSERT INTO transaction_intent "
+                            "(id, mod_id, transaction_action, wave, normalized_key, depth, root_id, "
+                            "relative_path, operation_type, primitive, source_path, destination_path, "
+                            "surviving_link_path, temp_path, file_hash, is_mutable, set_readonly, restore_readonly) "
+                            "VALUES (1, ?, ?, 'clear', ?, ?, ?, ?, 'remove', 'unlink', ?, NULL, NULL, NULL, ?, 0, 0, ?);",
+                            (
+                                mod_id,
+                                transaction_action,
+                                norm_key,
+                                depth,
+                                root_id,
+                                rel_path,
+                                str(target),
+                                obs_hash,
+                                int(target_ro),
+                            ),
+                        )
+                    unlink_file(target)
+                    prune_empty_dirs(target.parent, roots[root_id])
                 with db.transaction() as conn:
                     conn.execute(
                         "UPDATE stack_entries SET stage = 'cleared' "
@@ -827,7 +1015,8 @@ def run_reload_rollback(
 ) -> None:
     """
     Roll back an interrupted ``reload`` (``status = 'reloading'``) using ``reload_backup``
-    and ``archive/<mod_id>/.reload_staging/``, returning ``mods.status = 'enabled'``.
+    and ``archive/<mod_id>/.reload_staging/``, journaling filesystem moves and unlinks
+    in ``transaction_intent`` before returning ``mods.status = 'enabled'``.
     """
     staging_root = store_directory / "archive" / mod_id / ".reload_staging"
     library_mod_dir = store_directory / "library" / mod_id
@@ -857,27 +1046,146 @@ def run_reload_rollback(
         staged_target = bool(int(bk["staged_old_target"]))
         staged_lib = bool(int(bk["staged_old_library"]))
         staged_arc = bool(int(bk["staged_old_archive"]))
+        intent_op = str(old_op) if old_op is not None else "deploy"
 
         target = _target_file_path(roots, root_id, rel_path)
         lib_file = _library_file_path(store_directory, mod_id, root_id, rel_path)
         arc_file = _archive_file_path(store_directory, mod_id, root_id, rel_path)
+        assert_no_reparse_points(roots[root_id], target)
+        assert_no_reparse_points(library_mod_dir, lib_file)
+        assert_no_reparse_points(archive_mod_dir, arc_file)
 
-        # Restore staged library file (or remove newly added library file)
-        staged_lib_path = staging_root / "library" / root_id / Path(rel_path)
-        if staged_lib and _file_exists_regular(staged_lib_path):
-            ensure_parent_dirs_safe(library_mod_dir, lib_file)
-            move_file_with_hash(staged_lib_path, lib_file, set_dest_readonly=False)
-        elif change == "add" and _file_exists_regular(lib_file):
-            unlink_file(lib_file)
-            prune_empty_dirs(lib_file.parent, library_mod_dir)
+        if change == "add":
+            # Only remove target if this reload actually placed it (staged_old_target == 1)
+            if staged_target and _file_exists_regular(target):
+                journaled_reload_unlink(
+                    db,
+                    mod_id=mod_id,
+                    norm_key=norm_key,
+                    depth=depth,
+                    root_id=root_id,
+                    rel_path=rel_path,
+                    op_type=intent_op,
+                    src_path=target,
+                    is_mutable=old_mut,
+                )
+                prune_empty_dirs(target.parent, roots[root_id])
 
-        # Restore staged archive file
+            # Restore displaced original target if evacuated into archive/<mod_id>/
+            if staged_arc and _file_exists_regular(arc_file):
+                ensure_parent_dirs_safe(roots[root_id], target)
+                journaled_reload_move(
+                    db,
+                    mod_id=mod_id,
+                    norm_key=norm_key,
+                    depth=depth,
+                    root_id=root_id,
+                    rel_path=rel_path,
+                    op_type=intent_op,
+                    src_path=arc_file,
+                    dst_path=target,
+                    is_mutable=old_mut,
+                    set_ro=bool(old_restore_ro),
+                )
+                prune_empty_dirs(arc_file.parent, store_directory / "archive")
+
+            # Remove library file only when external reload created it (staged_old_library == 1)
+            if staged_lib and _file_exists_regular(lib_file):
+                journaled_reload_unlink(
+                    db,
+                    mod_id=mod_id,
+                    norm_key=norm_key,
+                    depth=depth,
+                    root_id=root_id,
+                    rel_path=rel_path,
+                    op_type=intent_op,
+                    src_path=lib_file,
+                    is_mutable=old_mut,
+                )
+                prune_empty_dirs(lib_file.parent, library_mod_dir)
+
+            with db.transaction() as conn:
+                conn.execute(
+                    "DELETE FROM stack_entries WHERE mod_id = ? AND normalized_key = ?;",
+                    (mod_id, norm_key),
+                )
+            continue
+
+        # Restore staged archive file (for update or remove)
         staged_arc_path = staging_root / "archive" / root_id / Path(rel_path)
         if staged_arc and _file_exists_regular(staged_arc_path):
             ensure_parent_dirs_safe(archive_mod_dir, arc_file)
-            move_file_with_hash(staged_arc_path, arc_file, set_dest_readonly=False)
+            journaled_reload_move(
+                db,
+                mod_id=mod_id,
+                norm_key=norm_key,
+                depth=depth,
+                root_id=root_id,
+                rel_path=rel_path,
+                op_type=intent_op,
+                src_path=staged_arc_path,
+                dst_path=arc_file,
+                is_mutable=old_mut,
+                set_ro=False,
+            )
 
-        # Restore target root state
+        # For removed entries with archived backup where target was absent pre-reload, unlink restored target
+        if (
+            change == "remove"
+            and staged_arc
+            and not staged_target
+            and _file_exists_regular(target)
+        ):
+            journaled_reload_unlink(
+                db,
+                mod_id=mod_id,
+                norm_key=norm_key,
+                depth=depth,
+                root_id=root_id,
+                rel_path=rel_path,
+                op_type=intent_op,
+                src_path=target,
+                is_mutable=old_mut,
+            )
+            prune_empty_dirs(target.parent, roots[root_id])
+
+        # Restore staged library file (or remove orphan v2 library file on MOVE update rollback)
+        staged_lib_path = staging_root / "library" / root_id / Path(rel_path)
+        if staged_lib and _file_exists_regular(staged_lib_path):
+            ensure_parent_dirs_safe(library_mod_dir, lib_file)
+            journaled_reload_move(
+                db,
+                mod_id=mod_id,
+                norm_key=norm_key,
+                depth=depth,
+                root_id=root_id,
+                rel_path=rel_path,
+                op_type=intent_op,
+                src_path=staged_lib_path,
+                dst_path=lib_file,
+                is_mutable=old_mut,
+                set_ro=False,
+            )
+        elif (
+            change == "update"
+            and old_transfer == "move"
+            and not staged_lib
+            and _file_exists_regular(lib_file)
+        ):
+            journaled_reload_unlink(
+                db,
+                mod_id=mod_id,
+                norm_key=norm_key,
+                depth=depth,
+                root_id=root_id,
+                rel_path=rel_path,
+                op_type=intent_op,
+                src_path=lib_file,
+                is_mutable=old_mut,
+            )
+            prune_empty_dirs(lib_file.parent, library_mod_dir)
+
+        # Restore staged target file (or re-link internal HARDLINK target dropped during case-only rename)
         staged_target_path = staging_root / "target" / root_id / Path(rel_path)
         if staged_target and _file_exists_regular(staged_target_path):
             ensure_parent_dirs_safe(roots[root_id], target)
@@ -887,56 +1195,85 @@ def run_reload_rollback(
                 and not dev_mode
                 and old_transfer != "move"
             )
-            move_file_with_hash(staged_target_path, target, set_dest_readonly=set_ro)
-        elif change == "add":
-            if _file_exists_regular(target):
-                unlink_file(target)
-                prune_empty_dirs(target.parent, roots[root_id])
-            if _file_exists_regular(arc_file):
-                ensure_parent_dirs_safe(roots[root_id], target)
-                move_file_with_hash(
-                    arc_file, target, set_dest_readonly=bool(old_restore_ro)
-                )
-                prune_empty_dirs(arc_file.parent, store_directory / "archive")
-
-        # Restore original stack_entries row
-        with db.transaction() as conn:
-            if change == "add":
+            journaled_reload_move(
+                db,
+                mod_id=mod_id,
+                norm_key=norm_key,
+                depth=depth,
+                root_id=root_id,
+                rel_path=rel_path,
+                op_type=intent_op,
+                src_path=staged_target_path,
+                dst_path=target,
+                is_mutable=old_mut,
+                set_ro=set_ro,
+            )
+        elif (
+            change == "update"
+            and old_op == "deploy"
+            and old_transfer == "hardlink"
+            and not staged_target
+            and not _file_exists_regular(target)
+            and _file_exists_regular(lib_file)
+        ):
+            ensure_parent_dirs_safe(roots[root_id], target)
+            lib_hash = hash_file_checked(lib_file)
+            set_ro = not bool(old_mut) and not dev_mode
+            with db.transaction() as conn:
                 conn.execute(
-                    "DELETE FROM stack_entries WHERE mod_id = ? AND normalized_key = ?;",
-                    (mod_id, norm_key),
-                )
-            else:
-                conn.execute(
-                    "INSERT INTO stack_entries "
-                    "(normalized_key, depth, root_id, relative_path, mod_id, operation_type, "
-                    "stage, required_hash, expected_hash, archived_hash, is_mutable, "
-                    "transfer_used, archived, restore_readonly) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(mod_id, normalized_key) DO UPDATE SET "
-                    "operation_type = excluded.operation_type, stage = 'committed', "
-                    "required_hash = excluded.required_hash, expected_hash = excluded.expected_hash, "
-                    "archived_hash = excluded.archived_hash, is_mutable = excluded.is_mutable, "
-                    "transfer_used = excluded.transfer_used, archived = excluded.archived, "
-                    "restore_readonly = excluded.restore_readonly;",
+                    "INSERT INTO transaction_intent "
+                    "(id, mod_id, transaction_action, wave, normalized_key, depth, root_id, "
+                    "relative_path, operation_type, primitive, source_path, destination_path, "
+                    "surviving_link_path, temp_path, file_hash, is_mutable, set_readonly, restore_readonly) "
+                    "VALUES (1, ?, 'reload', 'reload_commit_lib', ?, ?, ?, ?, 'deploy', 'hardlink', ?, ?, NULL, NULL, ?, ?, ?, 0);",
                     (
+                        mod_id,
                         norm_key,
                         depth,
                         root_id,
                         rel_path,
-                        mod_id,
-                        old_op,
-                        old_req,
-                        old_exp,
-                        old_arc_hash,
+                        str(lib_file),
+                        str(target),
+                        lib_hash,
                         old_mut,
-                        old_transfer,
-                        old_archived,
-                        old_restore_ro,
+                        int(set_ro),
                     ),
                 )
+            create_hardlink(lib_file, target, set_dest_readonly=set_ro)
+            with db.transaction() as conn:
+                conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
 
-    # Restore original manifest.json if staged
+        with db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO stack_entries "
+                "(normalized_key, depth, root_id, relative_path, mod_id, operation_type, "
+                "stage, required_hash, expected_hash, archived_hash, is_mutable, "
+                "transfer_used, archived, restore_readonly) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(mod_id, normalized_key) DO UPDATE SET "
+                "relative_path = excluded.relative_path, operation_type = excluded.operation_type, "
+                "stage = 'committed', required_hash = excluded.required_hash, "
+                "expected_hash = excluded.expected_hash, archived_hash = excluded.archived_hash, "
+                "is_mutable = excluded.is_mutable, transfer_used = excluded.transfer_used, "
+                "archived = excluded.archived, restore_readonly = excluded.restore_readonly;",
+                (
+                    norm_key,
+                    depth,
+                    root_id,
+                    rel_path,
+                    mod_id,
+                    old_op,
+                    old_req,
+                    old_exp,
+                    old_arc_hash,
+                    old_mut,
+                    old_transfer,
+                    old_archived,
+                    old_restore_ro,
+                ),
+            )
+
+    # Restore original manifest.json and mod_dependencies if staged
     staged_manifest = staging_root / "manifest.json"
     if _file_exists_regular(staged_manifest):
         loaded = ModManifest.load(staged_manifest)
@@ -944,11 +1281,18 @@ def run_reload_rollback(
         if is_readonly(manifest_dest):
             set_readonly(manifest_dest, False)
         loaded.save(manifest_dest)
+        with db.transaction() as conn:
+            conn.execute("DELETE FROM mod_dependencies WHERE mod_id = ?;", (mod_id,))
+            for req in loaded.requires_mods:
+                conn.execute(
+                    "INSERT INTO mod_dependencies (mod_id, required_mod_id) VALUES (?, ?);",
+                    (mod_id, req),
+                )
         unlink_file(staged_manifest)
 
     # Remove remaining empty staging dirs
     if get_file_attributes(staging_root) is not None:
-        _remove_empty_tree(staging_root)
+        remove_empty_tree(staging_root)
 
     with db.transaction() as conn:
         conn.execute("DELETE FROM reload_backup WHERE mod_id = ?;", (mod_id,))
@@ -959,7 +1303,7 @@ def run_reload_rollback(
         db.invalidate_cache_keys(touched_keys)
 
 
-def _remove_empty_tree(root_dir: Path) -> None:
+def remove_empty_tree(root_dir: Path) -> None:
     """Remove empty subdirectories bottom-up including ``root_dir`` without following reparse points."""
     if get_file_attributes(root_dir) is None:
         return
@@ -984,6 +1328,8 @@ def _remove_empty_tree(root_dir: Path) -> None:
                 stack.append(c_path)
     for directory in reversed(dirs):
         try:
+            if is_readonly(directory):
+                set_readonly(directory, False)
             Path(to_extended_path(directory)).rmdir()
         except OSError:
             pass
@@ -1080,8 +1426,12 @@ def recover_store(
 
 
 __all__ = [
+    "journaled_reload_move",
+    "journaled_reload_unlink",
+    "probe_file_state",
     "recover_stage1_intent",
     "recover_store",
+    "remove_empty_tree",
     "run_disable_rollback_waves",
     "run_disable_waves",
     "run_reload_rollback",
