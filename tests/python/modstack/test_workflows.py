@@ -1230,6 +1230,21 @@ def test_reload_hardlink_move_locks_and_require_guards(
         assert hl_edit_sum.updated == ("game/a.ini",)
         assert ms.verify("HlMod", full_hash=True) == ()
 
+        # Add-only internal reload (updated == () and removed == ()) persists add_mode ('hardlink')
+        add_only_lib = store_dir / "library" / "HlMod" / "game" / "add_only.ini"
+        add_only_lib.write_bytes(b"add only payload")
+        add_only_sum = ms.reload("HlMod")
+        assert add_only_sum.updated == ()
+        assert add_only_sum.removed == ()
+        assert add_only_sum.added == ("game/add_only.ini",)
+        assert (game_dir / "add_only.ini").read_bytes() == b"add only payload"
+        add_only_row = ms._db.connection.execute(
+            "SELECT transfer_used FROM stack_entries "
+            "WHERE mod_id = 'HlMod' AND normalized_key = 'GAME/ADD_ONLY.INI';"
+        ).fetchone()
+        assert add_only_row is not None
+        assert add_only_row["transfer_used"] == "hardlink"
+
         # Internal reload + pre-flight SAVE on COPY-deployed drifted updated entry
         # plus reload guardrails: absent REQUIRE on remove, directory target on update, and
         # _journaled_place_deploy COPY TOCTOU mismatch with real bytes written

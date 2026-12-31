@@ -1466,7 +1466,7 @@ def reload_mod(
                             req_val,
                             new_hash,
                             archived_hash_val,
-                            eff_mode.value,
+                            add_mode.value,
                             archived_flag,
                             restore_ro_flag,
                         ),
