@@ -1387,9 +1387,122 @@ def test_cli_review_regressions_readonly_locks_errors_and_prompts(
     assert "non-empty path" in capsys.readouterr().err
 
     with monkeypatch.context() as mp:
+        mp.chdir(tmp_path)
         mp.setenv("LOTM_MODSTACK_STORE", "   ")
         assert modstack_cli.main(["list"]) == modstack_cli.EXIT_ERROR
-        assert "not found" in capsys.readouterr().err or capsys.readouterr()
+        env_err = capsys.readouterr().err
+        assert "LOTM_MODSTACK_STORE" in env_err
+        assert "non-empty path" in env_err
+
+    # --on-drift ask + --json fails BEFORE ModStack.open (never triggers auto_recover on crashed store)
+    crashed_store = tmp_path / "crashed_cli_store"
+    assert (
+        modstack_cli.main(
+            ["init", "--store", str(crashed_store), "--root", f"game={game_dir}"]
+        )
+        == modstack_cli.EXIT_SUCCESS
+    )
+    capsys.readouterr()
+    with (
+        ModStack.open(
+            crashed_store, auto_recover=False, check_running_game=False
+        ) as ms,
+        ms._db.transaction() as conn,
+    ):
+        conn.execute(
+            "INSERT INTO mods (mod_id, status, order_index, origin, has_payload, development_mode) "
+            "VALUES ('ModX', 'enabling', 1, 'managed', 1, 0);"
+        )
+        conn.execute(
+            "INSERT INTO transaction_intent "
+            "(id, mod_id, transaction_action, wave, normalized_key, depth, root_id, "
+            "relative_path, operation_type, primitive, source_path, destination_path, "
+            "surviving_link_path, temp_path, file_hash, is_mutable, set_readonly, restore_readonly) "
+            "VALUES (1, 'ModX', 'enable', 'place', 'GAME/X.INI', 1, 'game', 'x.ini', "
+            "'deploy', 'copy', ?, ?, NULL, NULL, ?, 0, 0, 0);",
+            (
+                str(crashed_store / "library" / "ModX" / "game" / "x.ini"),
+                str(game_dir / "missing_x.ini"),
+                xxh3_64_bytes(b"x"),
+            ),
+        )
+    for bad_argv in (
+        [
+            "disable",
+            "ModX",
+            "--store",
+            str(crashed_store),
+            "--on-drift",
+            "ask",
+            "--json",
+        ],
+        [
+            "reload",
+            "ModX",
+            "--store",
+            str(crashed_store),
+            "--update",
+            "--on-drift",
+            "ask",
+            "--json",
+        ],
+    ):
+        assert modstack_cli.main(bad_argv) == modstack_cli.EXIT_ERROR
+        assert (
+            "Cannot use --on-drift ask together with --json"
+            in json.loads(capsys.readouterr().out)["error"]["message"]
+        )
+    with ModStack.open(
+        crashed_store, auto_recover=False, check_running_game=False
+    ) as ms:
+        assert ms._db.get_pending_intent() is not None
+
+    # capture mutually exclusive flags fail BEFORE loading missing --baseline
+    missing_baseline = tmp_path / "does_not_exist_baseline.json"
+    assert (
+        modstack_cli.main(
+            [
+                "capture",
+                "BadCap",
+                "--store",
+                str(crashed_store),
+                "--from-dir",
+                str(game_dir),
+                "--select",
+                "game/vanilla.txt",
+                "--baseline",
+                str(missing_baseline),
+            ]
+        )
+        == modstack_cli.EXIT_ERROR
+    )
+    assert "--select cannot be used with --from-dir" in capsys.readouterr().err
+    assert (
+        modstack_cli.main(
+            [
+                "capture",
+                "BadCap",
+                "--store",
+                str(crashed_store),
+                "--default-required",
+                "null",
+                "--baseline",
+                str(missing_baseline),
+            ]
+        )
+        == modstack_cli.EXIT_ERROR
+    )
+    assert "--default-required is only valid with --from-dir" in capsys.readouterr().err
+
+    # Direct _resolve_cli_drift guard check keeps helper coverage complete
+    with pytest.raises(
+        ValueError, match="Cannot use --on-drift ask together with --json"
+    ):
+        modstack_cli._resolve_cli_drift(
+            "ask",
+            use_json=True,
+            plan_fn=lambda: (_ for _ in ()).throw(AssertionError("should not plan")),
+        )
 
     # initiate rejects invalid --mod-id without leaving an orphaned store directory
     orphan_store = tmp_path / "orphan_store"

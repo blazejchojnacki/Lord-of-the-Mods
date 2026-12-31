@@ -415,22 +415,29 @@ def test_import_remove_enable_disable_and_transfer_modes(
             files={"game/t.ini": (None, b"ttt", False)},
         )
         with monkeypatch.context() as mp:
-            mp.setattr(
-                modstack_tx,
-                "stream_copy_with_hash",
-                lambda *_a, **_kw: "ffffffffffffffff",
-            )
+
+            def _bad_import_copy(*_a: Any, **kw: Any) -> str:
+                assert kw.get("expected_hash") == xxh3_64_bytes(b"ttt")
+                raise DriftError(
+                    "simulated copy TOCTOU mismatch",
+                    expected_hash=kw.get("expected_hash"),
+                    actual_hash="ffffffffffffffff",
+                )
+
+            mp.setattr(modstack_tx, "stream_copy_with_hash", _bad_import_copy)
             with pytest.raises(DriftError, match="changed during import copy"):
                 ms.import_mod(toctou_dir, ingest_mode="copy")
         assert not (store_dir / "library" / "ToctouMod").exists()
 
-        real_move = move_file_with_hash
-
         def _fake_xvol_bad_move(
             src: Any, dst: Any, **kwargs: Any
         ) -> tuple[bool, str | None]:
-            real_move(src, dst, **kwargs)
-            return (True, "ffffffffffffffff")
+            assert kwargs.get("expected_hash") == xxh3_64_bytes(b"ttt")
+            raise DriftError(
+                "simulated move TOCTOU mismatch",
+                expected_hash=kwargs.get("expected_hash"),
+                actual_hash="ffffffffffffffff",
+            )
 
         with monkeypatch.context() as mp:
             mp.setattr(modstack_tx, "move_file_with_hash", _fake_xvol_bad_move)
@@ -926,10 +933,14 @@ def test_enable_disable_error_paths_and_running_game_guard(
             ms.enable("OverlapMod", is_cancelled=_cancel_wave1)
         assert (game_dir / "a.ini").read_bytes() == b"aaa"
 
-        # Mid-copy (with real mismatched bytes written) and cross-volume-move library drift roll back cleanly
-        def _write_corrupt_copy(src: Any, dst: Any, **_kw: Any) -> str:
-            Path(dst).write_bytes(b"corrupt toctou bytes")
-            return "ffffffffffffffff"
+        # Mid-copy (pre-commit TOCTOU mismatch) and cross-volume-move library drift roll back cleanly
+        def _write_corrupt_copy(src: Any, dst: Any, **kw: Any) -> str:
+            assert kw.get("expected_hash") == xxh3_64_bytes(b"ccc")
+            raise DriftError(
+                "simulated copy TOCTOU mismatch",
+                expected_hash=kw.get("expected_hash"),
+                actual_hash="ffffffffffffffff",
+            )
 
         with monkeypatch.context() as mp:
             mp.setattr(
@@ -949,16 +960,27 @@ def test_enable_disable_error_paths_and_running_game_guard(
         ) -> tuple[bool, str | None]:
             nonlocal move_calls
             move_calls += 1
-            res = real_move(src, dst, **kwargs)
             if move_calls == 2:
-                return (True, "ffffffffffffffff")
-            return res
+                assert kwargs.get("expected_hash") == xxh3_64_bytes(b"ccc")
+                # Simulate real cross-volume pre-commit mismatch: source stays intact, dest untouched
+                with monkeypatch.context() as xmp:
+                    xmp.setattr(modstack_tx, "move_file_with_hash", real_move)
+                    raise DriftError(
+                        "simulated cross-volume TOCTOU mismatch",
+                        expected_hash=kwargs.get("expected_hash"),
+                        actual_hash="ffffffffffffffff",
+                    )
+            return real_move(src, dst, **kwargs)
 
         with monkeypatch.context() as mp:
             mp.setattr(modstack_tx, "move_file_with_hash", _bad_xvol_place)
             with pytest.raises(DriftError, match="changed during cross-volume move"):
                 ms.enable("OverlapMod", transfer=TransferMode.MOVE)
         assert (game_dir / "a.ini").read_bytes() == b"aaa"
+        assert ms._db.get_pending_intent() is None
+        assert (
+            store_dir / "library" / "OverlapMod" / "game" / "a.ini"
+        ).read_bytes() == b"ccc"
 
         # Wave 2 cancellation during enable rolls back cleanly
         w2_calls = 0
@@ -979,6 +1001,7 @@ def test_enable_disable_error_paths_and_running_game_guard(
 
         # Corrupt archive triggers DriftError and rolls back OverlapMod to enabled
         arc_a = store_dir / "archive" / "OverlapMod" / "game" / "a.ini"
+        set_readonly(arc_a, False)
         arc_a.write_bytes(b"corrupted arc")
         with pytest.raises(DriftError, match="Archive backup hash mismatch"):
             ms.disable("OverlapMod")
@@ -988,6 +1011,7 @@ def test_enable_disable_error_paths_and_running_game_guard(
         with pytest.raises(DriftError, match="Archive backup missing"):
             ms.disable("OverlapMod")
         arc_a.write_bytes(b"aaa")
+        set_readonly(arc_a, True)
 
         # Disable Wave 1 and Wave 2 cancellations roll back to enabled
         d1_calls = 0
@@ -1423,3 +1447,191 @@ def test_store_lock_concurrency_and_review_regressions(
             with pytest.raises(ValueError, match="post-canon fail"):
                 ModStack.init(init_cleanup_store, {"game": game_dir})
         assert not init_cleanup_store.exists()
+
+
+def test_audit_safety_guards_f2_f3_f4_f5_f7(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify F2 (DISCARD/QUARANTINE), F3 (Wave 1 evacuation hash), F4.1 (RO preservation), F5 (SAVE vs REQUIRE), and F7 (non-NTFS fallback)."""
+    game_dir = tmp_path / "game"
+    store_dir = tmp_path / "store"
+    staging = tmp_path / "staging"
+    game_dir.mkdir()
+
+    def _make_mod(
+        name: str,
+        files: dict[str, tuple[str | None, str | bytes | None, bool]],
+        transfer: TransferMode = TransferMode.HARDLINK,
+    ) -> Path:
+        mod_dir = staging / name
+        mod_dir.mkdir(parents=True, exist_ok=True)
+        entries: list[ManifestEntry] = []
+        for pk, (req, payload, mut) in files.items():
+            rid, rel = pk.split("/", 1)
+            if isinstance(payload, bytes):
+                dst = mod_dir / rid / Path(rel)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(payload)
+                exp: str | None = xxh3_64_bytes(payload)
+            else:
+                exp = payload
+            entries.append(ManifestEntry(rid, rel, req, exp, mut))
+        ModManifest(1, name, transfer, (), tuple(entries)).save(
+            mod_dir / "manifest.json"
+        )
+        return mod_dir
+
+    with ModStack.init(
+        store_dir,
+        {"game": game_dir},
+        cross_volume_policy=CrossVolumePolicy.COPY,
+        check_running_game=False,
+    ) as ms:
+        # F7: same-volume non-NTFS volume falls back from HARDLINK to COPY via volume_supports_hardlinks
+        non_ntfs_mod = _make_mod(
+            "NonNtfs", {"game/n.ini": (None, b"ntfs?", False)}, TransferMode.HARDLINK
+        )
+        ms.import_mod(non_ntfs_mod)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_store_ops, "volume_supports_hardlinks", lambda _p: False
+            )
+            ms.enable("NonNtfs")
+        row_ntfs = ms._db.connection.execute(
+            "SELECT transfer_used FROM stack_entries WHERE mod_id = 'NonNtfs';"
+        ).fetchone()
+        assert row_ntfs["transfer_used"] == "copy"
+        ms.disable("NonNtfs")
+
+        # Same-volume non-hardlink filesystem under policy='error' emits clear non-hardlink message
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "UPDATE store_metadata SET value = 'error' WHERE key = 'cross_volume_policy';"
+            )
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                modstack_store_ops, "volume_supports_hardlinks", lambda _p: False
+            )
+            with pytest.raises(
+                TransferPolicyError, match="non-hardlink-capable filesystem"
+            ):
+                ms.enable("NonNtfs")
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "UPDATE store_metadata SET value = 'copy' WHERE key = 'cross_volume_policy';"
+            )
+
+        # F4.1: Wave 1 evacuation preserves FILE_ATTRIBUTE_READONLY on lower mod's HARDLINK library file
+        low_dir = _make_mod(
+            "LowHl", {"game/shared.ini": (None, b"low", False)}, TransferMode.HARDLINK
+        )
+        high_dir = _make_mod(
+            "HighOvr",
+            {"game/shared.ini": (xxh3_64_bytes(b"low"), b"high", False)},
+            TransferMode.COPY,
+        )
+        ms.import_mod(low_dir)
+        ms.import_mod(high_dir)
+        ms.enable("LowHl")
+        low_lib = store_dir / "library" / "LowHl" / "game" / "shared.ini"
+        assert is_readonly(low_lib) is True
+
+        # F3: Wave 1 live hash mismatch against stale cache raises DriftError before evacuation
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "UPDATE file_status_cache SET hash_value = ? WHERE normalized_key = 'GAME/SHARED.INI';",
+                (xxh3_64_bytes(b"low"),),
+            )
+        real_hash = hash_file_checked
+
+        def _stale_evac_hash(path: Any, **kwargs: Any) -> str:
+            if Path(path) == game_dir / "shared.ini":
+                return "0000000000000000"
+            return real_hash(path, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_tx, "hash_file_checked", _stale_evac_hash)
+            with pytest.raises(DriftError, match="changed before evacuation"):
+                ms.enable("HighOvr")
+
+        # F3: Wave 1 mid-evacuation TOCTOU mismatch clears transaction_intent and rolls back cleanly
+        def _bad_evac_move(
+            src: Any, dst: Any, **kwargs: Any
+        ) -> tuple[bool, str | None]:
+            assert kwargs.get("expected_hash") == xxh3_64_bytes(b"low")
+            raise DriftError(
+                "simulated evac mismatch",
+                expected_hash=kwargs.get("expected_hash"),
+                actual_hash="1111111111111111",
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(modstack_tx, "move_file_with_hash", _bad_evac_move)
+            with pytest.raises(DriftError, match="changed during evacuation"):
+                ms.enable("HighOvr")
+        assert ms._db.get_pending_intent() is None
+        assert (game_dir / "shared.ini").read_bytes() == b"low"
+
+        # Clean enable of HighOvr preserves RO on LowHl's library payload (F4.1)
+        ms.enable("HighOvr")
+        assert is_readonly(low_lib) is True
+        ms.disable("HighOvr")
+        ms.disable("LowHl")
+
+        # F2: DISCARD and QUARANTINE rejected on drifted MOVE and same-inode HARDLINK
+        mv_dir = _make_mod(
+            "MvDrift", {"game/mv.ini": (None, b"mv1", False)}, TransferMode.MOVE
+        )
+        ms.import_mod(mv_dir)
+        ms.enable("MvDrift")
+        (game_dir / "mv.ini").write_bytes(b"mv_edited")
+        for res in (DriftResolution.DISCARD, DriftResolution.QUARANTINE):
+            with pytest.raises(DriftError, match="MOVE-deployed file"):
+                ms.disable("MvDrift", drift_resolutions=res)
+        (game_dir / "mv.ini").write_bytes(b"mv1")
+        ms.disable("MvDrift")
+
+        hl_dir = _make_mod(
+            "HlDrift", {"game/hl.ini": (None, b"hl1", False)}, TransferMode.HARDLINK
+        )
+        ms.import_mod(hl_dir)
+        ms.enable("HlDrift")
+        hl_target = game_dir / "hl.ini"
+        set_readonly(hl_target, False)
+        hl_target.write_bytes(b"hl_edited")
+        for res in (DriftResolution.DISCARD, DriftResolution.QUARANTINE):
+            with pytest.raises(DriftError, match="shared-inode HARDLINK"):
+                ms.disable("HlDrift", drift_resolutions=res)
+        hl_target.write_bytes(b"hl1")
+        set_readonly(hl_target, True)
+        ms.disable("HlDrift")
+
+        # F5: DriftResolution.SAVE rejected when new hash violates active REQUIRE (held at lower depth so disable isn't locked)
+        mut_dir = _make_mod(
+            "MutSave",
+            {"game/cfg.ini": (None, b"cfg_v1", True)},
+            TransferMode.COPY,
+        )
+        ms.import_mod(mut_dir)
+        ms.enable("MutSave")
+        with ms._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO mods (mod_id, status, order_index, origin, has_payload, development_mode) "
+                "VALUES ('ReqHolder', 'enabled', 0, 'managed', 1, 0);"
+            )
+            conn.execute(
+                "INSERT INTO stack_entries "
+                "(normalized_key, depth, root_id, relative_path, mod_id, operation_type, "
+                "stage, required_hash, expected_hash, is_mutable, archived, restore_readonly) "
+                "VALUES ('GAME/CFG.INI', 0, 'game', 'cfg.ini', 'ReqHolder', 'require', "
+                "'committed', ?, '=', 0, 0, 0);",
+                (xxh3_64_bytes(b"cfg_v1"),),
+            )
+        (game_dir / "cfg.ini").write_bytes(b"cfg_v2")
+        with pytest.raises(RequirementError, match="violates active REQUIRE"):
+            ms.disable("MutSave", drift_resolutions=DriftResolution.SAVE)
+        (game_dir / "cfg.ini").write_bytes(b"cfg_v1")
+        with ms._db.transaction() as conn:
+            conn.execute("DELETE FROM stack_entries WHERE mod_id = 'ReqHolder';")
+            conn.execute("DELETE FROM mods WHERE mod_id = 'ReqHolder';")
+        ms.disable("MutSave")
