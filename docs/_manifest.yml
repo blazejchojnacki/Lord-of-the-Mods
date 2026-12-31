@@ -92,11 +92,13 @@ groups:
     - src/lotm/modstack/authoring.py
     - src/lotm/modstack/database.py
     - src/lotm/modstack/devmode.py
-    - src/lotm/modstack/engine.py
     - src/lotm/modstack/exceptions.py
     - src/lotm/modstack/filesystem.py
     - src/lotm/modstack/models.py
     - src/lotm/modstack/paths.py
+
+  modstack-engine:
+    - src/lotm/modstack/engine.py
     - src/lotm/modstack/planning.py
     - src/lotm/modstack/recovery.py
     - src/lotm/modstack/reload.py
