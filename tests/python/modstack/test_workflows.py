@@ -254,6 +254,7 @@ def test_initiate_game_materialize_shadowed_and_library_discovery(
         assert not (store_dir / "library" / "Vanilla" / "game" / "asset.big").exists()
 
         with monkeypatch.context() as mp:
+
             def _bad_mat_copy(*_a: Any, **kw: Any) -> str:
                 assert kw.get("expected_hash") in {
                     xxh3_64_bytes(b"vanilla ini"),
@@ -1456,9 +1457,7 @@ def test_audit_workflow_fixes_f3_f4_f6(
             mp.setattr(
                 modstack_devmode,
                 "create_hardlink",
-                lambda *_a, **_kw: (_ for _ in ()).throw(
-                    RuntimeError("relink failed")
-                ),
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("relink failed")),
             )
             with pytest.raises(RuntimeError, match="relink failed"):
                 ms.sync("HlSync")
