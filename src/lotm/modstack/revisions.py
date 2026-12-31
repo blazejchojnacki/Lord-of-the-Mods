@@ -28,6 +28,7 @@ from .filesystem import (
     get_file_attributes,
     get_file_identity,
     hash_file_checked,
+    make_sibling_temp_path,
     prune_empty_dirs,
     stream_copy_with_hash,
     unlink_file,
@@ -237,14 +238,47 @@ def restore_library_revision(
             if se_row is not None and se_row["transfer_used"] is not None:
                 transfer_used = str(se_row["transfer_used"])
 
-        restored_disk = False
-        try:
-            if active_dev and rid in all_roots:
-                target = all_roots[rid] / Path(rel)
-                assert_no_reparse_points(all_roots[rid], target)
+        new_entries = tuple(
+            ManifestEntry(
+                root_id=e.root_id,
+                relative_path=e.relative_path,
+                required=e.required,
+                expected=expected_hash if e.normalized_key == norm_key else e.expected,
+                mutable=e.mutable,
+            )
+            for e in old_manifest.entries
+        )
+        updated_manifest = ModManifest(
+            template=old_manifest.template,
+            mod_id=old_manifest.mod_id,
+            transfer=old_manifest.transfer,
+            requires_mods=old_manifest.requires_mods,
+            entries=new_entries,
+        )
+
+        old_expected_hash: str | None = None
+        if active_dev and rid in all_roots:
+            old_se = db.connection.execute(
+                "SELECT expected_hash FROM stack_entries "
+                "WHERE mod_id = ? AND normalized_key = ?;",
+                (canonical_id, norm_key),
+            ).fetchone()
+            if old_se is not None and old_se["expected_hash"] is not None:
+                old_expected_hash = str(old_se["expected_hash"])
+            target = all_roots[rid] / Path(rel)
+            assert_no_reparse_points(all_roots[rid], target)
+            lib_backup_rev: LibraryRevision | None = None
+            target_backup_rev: LibraryRevision | None = None
+            target_backup_tmp: Path | None = None
+            target_existed = probe_file_state(target) == "regular"
+            target_same_inode = False
+            lib_mutated = False
+            target_mutated = False
+            db_mutated = False
+            try:
                 if transfer_used == TransferMode.MOVE.value:
-                    if probe_file_state(target) == "regular":
-                        archive_to_revisions(
+                    if target_existed:
+                        target_backup_rev = archive_to_revisions(
                             db,
                             store_dir,
                             canonical_id,
@@ -254,10 +288,16 @@ def restore_library_revision(
                             reason="restore_backup",
                         )
                     ensure_parent_dirs_safe(all_roots[rid], target)
-                    stream_copy_with_hash(src_rev, target, set_dest_readonly=False)
+                    stream_copy_with_hash(
+                        src_rev,
+                        target,
+                        set_dest_readonly=False,
+                        expected_hash=expected_hash,
+                    )
+                    target_mutated = True
                 elif transfer_used == TransferMode.HARDLINK.value:
                     if probe_file_state(lib_dest) == "regular":
-                        archive_to_revisions(
+                        lib_backup_rev = archive_to_revisions(
                             db,
                             store_dir,
                             canonical_id,
@@ -266,15 +306,33 @@ def restore_library_revision(
                             lib_dest,
                             reason="restore_backup",
                         )
+                    target_same_inode = (
+                        target_existed
+                        and lib_backup_rev is not None
+                        and get_file_identity(target)[3:5]
+                        == get_file_identity(lib_dest)[3:5]
+                    )
+                    if target_existed and not target_same_inode:
+                        target_backup_tmp = make_sibling_temp_path(target)
+                        stream_copy_with_hash(
+                            target, target_backup_tmp, set_dest_readonly=False
+                        )
                     ensure_parent_dirs_safe(lib_dir, lib_dest)
-                    stream_copy_with_hash(src_rev, lib_dest, set_dest_readonly=False)
-                    if probe_file_state(target) == "regular":
+                    stream_copy_with_hash(
+                        src_rev,
+                        lib_dest,
+                        set_dest_readonly=False,
+                        expected_hash=expected_hash,
+                    )
+                    lib_mutated = True
+                    if target_existed:
                         unlink_file(target)
                     ensure_parent_dirs_safe(all_roots[rid], target)
                     create_hardlink(lib_dest, target, set_dest_readonly=False)
+                    target_mutated = True
                 else:
                     if probe_file_state(lib_dest) == "regular":
-                        archive_to_revisions(
+                        lib_backup_rev = archive_to_revisions(
                             db,
                             store_dir,
                             canonical_id,
@@ -283,12 +341,28 @@ def restore_library_revision(
                             lib_dest,
                             reason="restore_backup",
                         )
+                    if target_existed:
+                        target_backup_tmp = make_sibling_temp_path(target)
+                        stream_copy_with_hash(
+                            target, target_backup_tmp, set_dest_readonly=False
+                        )
                     ensure_parent_dirs_safe(lib_dir, lib_dest)
-                    stream_copy_with_hash(src_rev, lib_dest, set_dest_readonly=False)
+                    stream_copy_with_hash(
+                        src_rev,
+                        lib_dest,
+                        set_dest_readonly=False,
+                        expected_hash=expected_hash,
+                    )
+                    lib_mutated = True
                     ensure_parent_dirs_safe(all_roots[rid], target)
-                    stream_copy_with_hash(src_rev, target, set_dest_readonly=False)
+                    stream_copy_with_hash(
+                        src_rev,
+                        target,
+                        set_dest_readonly=False,
+                        expected_hash=expected_hash,
+                    )
+                    target_mutated = True
 
-                restored_disk = True
                 size_b, mtime_ns, ctime_ns, st_dev, st_ino = get_file_identity(target)
                 with db.transaction() as conn:
                     conn.execute(
@@ -305,43 +379,104 @@ def restore_library_revision(
                         st_ino=st_ino,
                         hash_value=expected_hash,
                     )
-            else:
-                if probe_file_state(lib_dest) == "regular":
-                    archive_to_revisions(
-                        db,
-                        store_dir,
-                        canonical_id,
-                        rid,
-                        rel,
-                        lib_dest,
-                        reason="restore_backup",
-                    )
-                ensure_parent_dirs_safe(lib_dir, lib_dest)
-                dest_ro = not matching_entry.mutable and not dev_mode
-                stream_copy_with_hash(src_rev, lib_dest, set_dest_readonly=dest_ro)
-                restored_disk = True
-        finally:
-            if restored_disk:
-                new_entries = tuple(
-                    ManifestEntry(
-                        root_id=e.root_id,
-                        relative_path=e.relative_path,
-                        required=e.required,
-                        expected=expected_hash
-                        if e.normalized_key == norm_key
-                        else e.expected,
-                        mutable=e.mutable,
-                    )
-                    for e in old_manifest.entries
-                )
-                updated_manifest = ModManifest(
-                    template=old_manifest.template,
-                    mod_id=old_manifest.mod_id,
-                    transfer=old_manifest.transfer,
-                    requires_mods=old_manifest.requires_mods,
-                    entries=new_entries,
-                )
+                db_mutated = True
                 save_manifest_clearing_ro(store_dir, canonical_id, updated_manifest)
+            except BaseException:
+                # Isolate each rollback step so one failure cannot skip later steps or mask the root error.
+                # Any restore_backup revision created above is intentionally retained for forensic recovery.
+                if lib_mutated:
+                    try:
+                        if lib_backup_rev is not None:
+                            stream_copy_with_hash(
+                                lib_backup_rev.archive_path,
+                                lib_dest,
+                                set_dest_readonly=False,
+                            )
+                        elif probe_file_state(lib_dest) == "regular":
+                            unlink_file(lib_dest)
+                    except OSError:  # pragma: no cover - best-effort rollback
+                        pass
+                try:
+                    if transfer_used == TransferMode.MOVE.value and target_mutated:
+                        if target_backup_rev is not None:
+                            stream_copy_with_hash(
+                                target_backup_rev.archive_path,
+                                target,
+                                set_dest_readonly=False,
+                            )
+                        elif probe_file_state(target) == "regular":
+                            unlink_file(target)
+                    elif transfer_used == TransferMode.HARDLINK.value and (
+                        lib_mutated or target_mutated
+                    ):
+                        if target_same_inode and lib_backup_rev is not None:
+                            if probe_file_state(target) == "regular":
+                                unlink_file(target)
+                            create_hardlink(lib_dest, target, set_dest_readonly=False)
+                        elif target_backup_tmp is not None:
+                            stream_copy_with_hash(
+                                target_backup_tmp, target, set_dest_readonly=False
+                            )
+                        elif (
+                            not target_existed and probe_file_state(target) == "regular"
+                        ):
+                            unlink_file(target)
+                    elif target_mutated:
+                        if target_backup_tmp is not None:
+                            stream_copy_with_hash(
+                                target_backup_tmp, target, set_dest_readonly=False
+                            )
+                        elif probe_file_state(target) == "regular":
+                            unlink_file(target)
+                except OSError:  # pragma: no cover - best-effort rollback
+                    pass
+                if db_mutated and old_expected_hash is not None:
+                    with db.transaction() as conn:
+                        conn.execute(
+                            "UPDATE stack_entries SET expected_hash = ? "
+                            "WHERE mod_id = ? AND normalized_key = ?;",
+                            (old_expected_hash, canonical_id, norm_key),
+                        )
+                        db.invalidate_cache_keys((norm_key,))
+                raise
+            finally:
+                if (
+                    target_backup_tmp is not None
+                    and probe_file_state(target_backup_tmp) == "regular"
+                ):
+                    unlink_file(target_backup_tmp)
+        else:
+            disabled_backup_rev: LibraryRevision | None = None
+            if probe_file_state(lib_dest) == "regular":
+                disabled_backup_rev = archive_to_revisions(
+                    db,
+                    store_dir,
+                    canonical_id,
+                    rid,
+                    rel,
+                    lib_dest,
+                    reason="restore_backup",
+                )
+            ensure_parent_dirs_safe(lib_dir, lib_dest)
+            dest_ro = not matching_entry.mutable and not dev_mode
+            stream_copy_with_hash(
+                src_rev,
+                lib_dest,
+                set_dest_readonly=dest_ro,
+                expected_hash=expected_hash,
+            )
+            try:
+                save_manifest_clearing_ro(store_dir, canonical_id, updated_manifest)
+            except BaseException:
+                if disabled_backup_rev is not None:
+                    stream_copy_with_hash(
+                        disabled_backup_rev.archive_path,
+                        lib_dest,
+                        set_dest_readonly=dest_ro,
+                    )
+                elif probe_file_state(lib_dest) == "regular":
+                    unlink_file(lib_dest)
+                raise
 
 
 def delete_revision(

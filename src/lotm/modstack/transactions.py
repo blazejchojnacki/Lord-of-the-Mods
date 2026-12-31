@@ -23,6 +23,7 @@ from .exceptions import (
     ModStackError,
     MutableDriftError,
     RecoveryRequiredError,
+    RequirementError,
 )
 from .filesystem import (
     _FILE_ATTRIBUTE_DIRECTORY,
@@ -63,6 +64,7 @@ from .recovery import (
     run_disable_waves,
 )
 from .store_ops import (
+    active_require_map,
     archive_dir,
     archive_to_revisions,
     assert_no_running_game,
@@ -123,10 +125,12 @@ def validate_and_apply_preflight_drifts(
     dev_mode: bool,
     drift_resolutions: Mapping[str, DriftResolution] | DriftResolution | None,
     action_label: str,
+    allow_library_discard: bool = False,
 ) -> list[str]:
     """Validate drift resolutions and apply durable SAVE / QUARANTINE writes while enabled."""
     all_roots = db.get_roots()
     lib_dir = library_dir(store_dir, canonical_id)
+    active_reqs = active_require_map(db, exclude_mod_id=canonical_id)
 
     resolved_actions: list[tuple[DriftRecord, DriftResolution]] = []
     unresolved_mutable: list[DriftRecord] = []
@@ -171,6 +175,68 @@ def validate_and_apply_preflight_drifts(
                 actual_hash=drift.actual_hash,
                 owner_mod_id=canonical_id,
             )
+        nk = normalize_path_key(f"{drift.root_id}/{drift.relative_path}")
+        if choice == DriftResolution.SAVE:
+            for req_owner, req_hash in active_reqs.get(nk, ()):
+                if req_hash is None or (
+                    req_hash != "*" and drift.actual_hash != req_hash
+                ):
+                    raise RequirementError(
+                        f"DriftResolution.SAVE for {drift.root_id}/{drift.relative_path!r} "
+                        f"to hash {drift.actual_hash!r} violates active REQUIRE "
+                        f"({req_hash!r}) held by {req_owner!r}.",
+                        mod_id=canonical_id,
+                        root_id=drift.root_id,
+                        relative_path=drift.relative_path,
+                        required_hash=req_hash,
+                        actual_hash=drift.actual_hash,
+                        blocking_mod_id=req_owner,
+                    )
+        if (
+            choice in (DriftResolution.DISCARD, DriftResolution.QUARANTINE)
+            and not allow_library_discard
+            and drift.expected_hash is not None
+        ):
+            se_check = db.connection.execute(
+                "SELECT transfer_used FROM stack_entries "
+                "WHERE mod_id = ? AND normalized_key = ?;",
+                (canonical_id, nk),
+            ).fetchone()
+            t_used_check = (
+                str(se_check["transfer_used"])
+                if se_check is not None and se_check["transfer_used"] is not None
+                else None
+            )
+            if t_used_check == TransferMode.MOVE.value:
+                raise DriftError(
+                    f"Cannot {choice.value} drifted MOVE-deployed file "
+                    f"{drift.root_id}/{drift.relative_path!r}: no clean library copy exists. "
+                    "Use SAVE in developer mode or restore the original file manually.",
+                    root_id=drift.root_id,
+                    relative_path=drift.relative_path,
+                    expected_hash=drift.expected_hash,
+                    actual_hash=drift.actual_hash,
+                    owner_mod_id=canonical_id,
+                )
+            if t_used_check == TransferMode.HARDLINK.value:
+                target_check = all_roots[drift.root_id] / Path(drift.relative_path)
+                lib_check = lib_dir / drift.root_id / Path(drift.relative_path)
+                if (
+                    probe_file_state(target_check) == "regular"
+                    and probe_file_state(lib_check) == "regular"
+                    and get_file_identity(target_check)[3:5]
+                    == get_file_identity(lib_check)[3:5]
+                ):
+                    raise DriftError(
+                        f"Cannot {choice.value} drifted shared-inode HARDLINK file "
+                        f"{drift.root_id}/{drift.relative_path!r}: library copy was modified in-place. "
+                        "Use SAVE in developer mode or restore the original file manually.",
+                        root_id=drift.root_id,
+                        relative_path=drift.relative_path,
+                        expected_hash=drift.expected_hash,
+                        actual_hash=drift.actual_hash,
+                        owner_mod_id=canonical_id,
+                    )
         resolved_actions.append((drift, choice))
 
     if unresolved_mutable:
@@ -354,6 +420,17 @@ def enable_mod(
                 arc_dest = arc_dir / act.root_id / Path(act.relative_path)
                 obs_hash = observed_hashes[nk]
                 assert obs_hash is not None
+                live_hash = hash_file_checked(target, is_cancelled=is_cancelled)
+                if live_hash != obs_hash:
+                    raise DriftError(
+                        f"Target file changed before evacuation for {act.root_id}/{act.relative_path!r}: "
+                        f"expected {obs_hash}, got {live_hash}.",
+                        root_id=act.root_id,
+                        relative_path=act.relative_path,
+                        expected_hash=obs_hash,
+                        actual_hash=live_hash,
+                        owner_mod_id=canonical_id,
+                    )
                 restore_ro = is_readonly(target)
                 ensure_dir_exists(arc_dir)
                 ensure_parent_dirs_safe(arc_dir, arc_dest)
@@ -365,7 +442,7 @@ def enable_mod(
                         "(id, mod_id, transaction_action, wave, normalized_key, depth, root_id, "
                         "relative_path, operation_type, primitive, source_path, destination_path, "
                         "surviving_link_path, temp_path, file_hash, is_mutable, set_readonly, restore_readonly) "
-                        "VALUES (1, ?, 'enable', 'evacuate', ?, ?, ?, ?, ?, 'move', ?, ?, NULL, ?, ?, ?, 0, ?);",
+                        "VALUES (1, ?, 'enable', 'evacuate', ?, ?, ?, ?, ?, 'move', ?, ?, NULL, ?, ?, ?, ?, ?);",
                         (
                             canonical_id,
                             nk,
@@ -376,19 +453,34 @@ def enable_mod(
                             str(target),
                             str(arc_dest),
                             str(tmp),
-                            obs_hash,
+                            live_hash,
                             int(act.is_mutable),
+                            int(restore_ro),
                             int(restore_ro),
                         ),
                     )
 
-                move_file_with_hash(
-                    target,
-                    arc_dest,
-                    temp_path=tmp,
-                    set_dest_readonly=False,
-                    is_cancelled=is_cancelled,
-                )
+                try:
+                    move_file_with_hash(
+                        target,
+                        arc_dest,
+                        temp_path=tmp,
+                        set_dest_readonly=restore_ro,
+                        expected_hash=live_hash,
+                        is_cancelled=is_cancelled,
+                    )
+                except DriftError as exc:
+                    with db.transaction() as conn:
+                        conn.execute("DELETE FROM transaction_intent WHERE id = 1;")
+                    raise DriftError(
+                        f"Target file changed during evacuation for {act.root_id}/{act.relative_path!r}: "
+                        f"expected {live_hash}, got {exc.actual_hash}.",
+                        root_id=act.root_id,
+                        relative_path=act.relative_path,
+                        expected_hash=live_hash,
+                        actual_hash=exc.actual_hash,
+                        owner_mod_id=canonical_id,
+                    ) from exc
 
                 with db.transaction() as conn:
                     conn.execute(
@@ -498,47 +590,53 @@ def enable_mod(
                     if mode == TransferMode.HARDLINK:
                         create_hardlink(lib_file, target, set_dest_readonly=set_ro)
                     elif mode == TransferMode.COPY:
-                        copied_hash = stream_copy_with_hash(
-                            lib_file,
-                            target,
-                            temp_path=place_tmp,
-                            set_dest_readonly=set_ro,
-                            is_cancelled=is_cancelled,
-                        )
-                        if copied_hash != entry.expected:
-                            if probe_file_state(target) == "regular":
-                                unlink_file(target)
+                        try:
+                            stream_copy_with_hash(
+                                lib_file,
+                                target,
+                                temp_path=place_tmp,
+                                set_dest_readonly=set_ro,
+                                expected_hash=entry.expected,
+                                is_cancelled=is_cancelled,
+                            )
+                        except DriftError as exc:
                             with db.transaction() as conn:
                                 conn.execute(
                                     "DELETE FROM transaction_intent WHERE id = 1;"
                                 )
                             raise DriftError(
                                 f"Library payload changed during copy for {entry.path_key!r}: "
-                                f"expected {entry.expected}, got {copied_hash}.",
+                                f"expected {entry.expected}, got {exc.actual_hash}.",
                                 root_id=act.root_id,
                                 relative_path=act.relative_path,
                                 expected_hash=entry.expected,
-                                actual_hash=copied_hash,
+                                actual_hash=exc.actual_hash,
                                 owner_mod_id=canonical_id,
-                            )
+                            ) from exc
                     else:
-                        was_xvol, moved_hash = move_file_with_hash(
-                            lib_file,
-                            target,
-                            temp_path=place_tmp,
-                            set_dest_readonly=False,
-                            is_cancelled=is_cancelled,
-                        )
-                        if was_xvol and moved_hash != entry.expected:
+                        try:
+                            move_file_with_hash(
+                                lib_file,
+                                target,
+                                temp_path=place_tmp,
+                                set_dest_readonly=False,
+                                expected_hash=entry.expected,
+                                is_cancelled=is_cancelled,
+                            )
+                        except DriftError as exc:
+                            with db.transaction() as conn:
+                                conn.execute(
+                                    "DELETE FROM transaction_intent WHERE id = 1;"
+                                )
                             raise DriftError(
                                 f"Library payload changed during cross-volume move for {entry.path_key!r}: "
-                                f"expected {entry.expected}, got {moved_hash}.",
+                                f"expected {entry.expected}, got {exc.actual_hash}.",
                                 root_id=act.root_id,
                                 relative_path=act.relative_path,
                                 expected_hash=entry.expected,
-                                actual_hash=moved_hash,
+                                actual_hash=exc.actual_hash,
                                 owner_mod_id=canonical_id,
-                            )
+                            ) from exc
 
                     size_b, mtime_ns, ctime_ns, st_dev, st_ino = get_file_identity(
                         target
@@ -1028,40 +1126,44 @@ def import_mod(
                 ensure_parent_dirs_safe(dest_dir, dst_file)
                 dest_ro = not entry.mutable
                 if ingest_mode == "copy":
-                    copied_hash = stream_copy_with_hash(
-                        src_file,
-                        dst_file,
-                        set_dest_readonly=dest_ro,
-                        is_cancelled=is_cancelled,
-                    )
-                    if copied_hash != entry.expected:
+                    try:
+                        stream_copy_with_hash(
+                            src_file,
+                            dst_file,
+                            set_dest_readonly=dest_ro,
+                            expected_hash=entry.expected,
+                            is_cancelled=is_cancelled,
+                        )
+                    except DriftError as exc:
                         raise DriftError(
                             f"Source payload changed during import copy for {entry.path_key!r}: "
-                            f"expected {entry.expected}, got {copied_hash}.",
+                            f"expected {entry.expected}, got {exc.actual_hash}.",
                             root_id=entry.root_id,
                             relative_path=entry.relative_path,
                             expected_hash=entry.expected,
-                            actual_hash=copied_hash,
+                            actual_hash=exc.actual_hash,
                             owner_mod_id=manifest.mod_id,
-                        )
+                        ) from exc
                 else:
-                    was_xvol, moved_hash = move_file_with_hash(
-                        src_file,
-                        dst_file,
-                        set_dest_readonly=dest_ro,
-                        is_cancelled=is_cancelled,
-                    )
-                    moved_pairs.append((src_file, dst_file))
-                    if was_xvol and moved_hash != entry.expected:
+                    try:
+                        move_file_with_hash(
+                            src_file,
+                            dst_file,
+                            set_dest_readonly=dest_ro,
+                            expected_hash=entry.expected,
+                            is_cancelled=is_cancelled,
+                        )
+                    except DriftError as exc:
                         raise DriftError(
                             f"Source payload changed during import move for {entry.path_key!r}: "
-                            f"expected {entry.expected}, got {moved_hash}.",
+                            f"expected {entry.expected}, got {exc.actual_hash}.",
                             root_id=entry.root_id,
                             relative_path=entry.relative_path,
                             expected_hash=entry.expected,
-                            actual_hash=moved_hash,
+                            actual_hash=exc.actual_hash,
                             owner_mod_id=manifest.mod_id,
-                        )
+                        ) from exc
+                    moved_pairs.append((src_file, dst_file))
                 completed += 1
                 if on_progress is not None:
                     on_progress(

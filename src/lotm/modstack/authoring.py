@@ -458,7 +458,7 @@ def capture_installed_mod(
         # Build candidate file sets
         disk_items: dict[str, tuple[str, str, Path]] = {}
         touched_roots: dict[str, Path] = {}
-        remove_entries: list[ManifestEntry] = []
+        remove_entries: dict[str, ManifestEntry] = {}
 
         if sel_paths is not None:
             for raw_key in sel_paths:
@@ -480,14 +480,12 @@ def capture_installed_mod(
                 if state == "regular":
                     disk_items[nk] = (rid, rel, to_display_path(target))
                 elif state == "absent" and nk in base_map:
-                    remove_entries.append(
-                        ManifestEntry(
-                            root_id=rid,
-                            relative_path=rel,
-                            required=base_map[nk],
-                            expected=None,
-                            mutable=False,
-                        )
+                    remove_entries[nk] = ManifestEntry(
+                        root_id=rid,
+                        relative_path=rel,
+                        required=base_map[nk],
+                        expected=None,
+                        mutable=False,
                     )
                 else:
                     raise ModStackError(
@@ -519,14 +517,12 @@ def capture_installed_mod(
                 for nk in sorted(base_entry_meta):
                     if nk not in disk_items:
                         rid, rel, b_hash = base_entry_meta[nk]
-                        remove_entries.append(
-                            ManifestEntry(
-                                root_id=rid,
-                                relative_path=rel,
-                                required=b_hash,
-                                expected=None,
-                                mutable=False,
-                            )
+                        remove_entries[nk] = ManifestEntry(
+                            root_id=rid,
+                            relative_path=rel,
+                            required=b_hash,
+                            expected=None,
+                            mutable=False,
                         )
 
         assert_no_running_game(touched_roots, enabled=check_running_game)
@@ -583,6 +579,7 @@ def capture_installed_mod(
                         fs_path,
                         dst_file,
                         set_dest_readonly=not is_mut,
+                        expected_hash=expected_digest,
                         is_cancelled=is_cancelled,
                     )
                 else:
@@ -590,13 +587,14 @@ def capture_installed_mod(
                         fs_path,
                         dst_file,
                         set_dest_readonly=not is_mut,
+                        expected_hash=expected_digest,
                         is_cancelled=is_cancelled,
                     )
                     moved_pairs.append((all_roots[rid], fs_path, dst_file))
                     digest = (
                         moved_hash
                         if was_xvol and moved_hash is not None
-                        else expected_digest
+                        else hash_file_checked(dst_file, is_cancelled=is_cancelled)
                     )
 
                 deploy_entries.append(
@@ -623,7 +621,7 @@ def capture_installed_mod(
 
             all_entries = tuple(
                 sorted(
-                    [*deploy_entries, *remove_entries],
+                    [*deploy_entries, *remove_entries.values()],
                     key=lambda e: e.normalized_key,
                 )
             )
@@ -1011,13 +1009,25 @@ def diff_mod_manifests(
             if base_entry.required == "*" and is_hex_digest(target_entry.required):
                 entries.append(target_entry)
         elif b_op == FileOperationType.REQUIRE and t_op == FileOperationType.DEPLOY:
-            if base_entry.required is None or (
-                is_hex_digest(base_entry.required)
-                and target_entry.expected != base_entry.required
+            if (
+                base_entry.required is None
+                or (base_entry.required == "*" and target_entry.required is None)
+                or (
+                    is_hex_digest(base_entry.required)
+                    and (
+                        target_entry.expected != base_entry.required
+                        or target_entry.required is None
+                        or (
+                            is_hex_digest(target_entry.required)
+                            and target_entry.required != base_entry.required
+                        )
+                    )
+                )
             ):
                 raise ManifestValidationError(
                     f"Contradictory REQUIRE->DEPLOY transition on {target_entry.path_key!r}: "
-                    f"active base REQUIRE ({base_entry.required!r}) forbids DEPLOY ({target_entry.expected!r}).",
+                    f"active base REQUIRE ({base_entry.required!r}) forbids DEPLOY "
+                    f"(required={target_entry.required!r}, expected={target_entry.expected!r}).",
                     mod_id=new_mod_id,
                     path_key=target_entry.path_key,
                 )

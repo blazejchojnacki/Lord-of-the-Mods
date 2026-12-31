@@ -99,8 +99,8 @@ def _resolve_store_dir(args: argparse.Namespace) -> Path:
     if cli_store is not None:
         return _parse_path_arg(cli_store, "--store")
     env_store = os.environ.get(_DEFAULT_STORE_ENV)
-    if env_store is not None and env_store.strip():
-        return Path(env_store)
+    if env_store is not None:
+        return _parse_path_arg(env_store, _DEFAULT_STORE_ENV)
     return Path(_DEFAULT_STORE_PATH)
 
 
@@ -707,6 +707,9 @@ def _cmd_enable(args: argparse.Namespace) -> int:
 def _cmd_disable(args: argparse.Namespace) -> int:
     """Handle ``lotm modstack disable``."""
     store_dir = _resolve_store_dir(args)
+    use_json = _use_json(args)
+    if args.on_drift == "ask" and use_json:
+        raise ValueError("Cannot use --on-drift ask together with --json.")
     with ModStack.open(
         store_dir, check_running_game=not bool(args.no_game_check)
     ) as ms:
@@ -721,12 +724,12 @@ def _cmd_disable(args: argparse.Namespace) -> int:
             )
         drift_res = _resolve_cli_drift(
             args.on_drift,
-            use_json=_use_json(args),
+            use_json=use_json,
             dev_mode=mod_dev_mode,
             plan_fn=lambda: ms.plan_disable(args.mod_id),
         )
         rec = ms.disable(args.mod_id, drift_resolutions=drift_res)
-    if _use_json(args):
+    if use_json:
         _emit_json({"ok": True, "mod": _serialize_mod_record(rec)})
     else:
         print(f"Disabled mod {rec.mod_id!r}.")
@@ -773,6 +776,9 @@ def _cmd_reload(args: argparse.Namespace) -> int:
     store_dir = _resolve_store_dir(args)
     src = _parse_path_arg(args.source, "--source") if args.source is not None else None
     apply_update = bool(args.update)
+    use_json = _use_json(args)
+    if apply_update and args.on_drift == "ask" and use_json:
+        raise ValueError("Cannot use --on-drift ask together with --json.")
     with ModStack.open(
         store_dir,
         auto_recover=apply_update,
@@ -780,7 +786,7 @@ def _cmd_reload(args: argparse.Namespace) -> int:
     ) as ms:
         if not apply_update:
             plan = ms.plan_reload(args.mod_id, source_directory=src)
-            if _use_json(args):
+            if use_json:
                 _emit_json(
                     {
                         "ok": True,
@@ -795,7 +801,7 @@ def _cmd_reload(args: argparse.Namespace) -> int:
 
         drift_res = _resolve_cli_drift(
             args.on_drift,
-            use_json=_use_json(args),
+            use_json=use_json,
             dev_mode=True,
             plan_fn=lambda: ms.plan_reload(args.mod_id, source_directory=src),
         )
@@ -805,7 +811,7 @@ def _cmd_reload(args: argparse.Namespace) -> int:
             drift_resolutions=drift_res,
         )
 
-    if _use_json(args):
+    if use_json:
         _emit_json(
             {
                 "ok": True,
@@ -969,11 +975,6 @@ def _cmd_revisions(args: argparse.Namespace) -> int:
 def _cmd_capture(args: argparse.Namespace) -> int:
     """Handle ``lotm modstack capture``."""
     store_dir = _resolve_store_dir(args)
-    baseline = (
-        ModManifest.load(_parse_path_arg(args.baseline, "--baseline"))
-        if args.baseline is not None
-        else None
-    )
     requires_mods = tuple(args.requires or ())
     mutable_globs = tuple(args.mutable or ())
     ingest_mode: Literal["copy", "move"] = "move" if args.move else "copy"
@@ -984,6 +985,11 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         if args.allow_active_mods:
             raise ValueError("--allow-active-mods cannot be used with --from-dir.")
         from_dir = _parse_path_arg(args.from_dir, "--from-dir")
+        baseline = (
+            ModManifest.load(_parse_path_arg(args.baseline, "--baseline"))
+            if args.baseline is not None
+            else None
+        )
         t_mode = (
             TransferMode(args.transfer)
             if args.transfer is not None
@@ -1006,6 +1012,11 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     else:
         if args.default_required is not None:
             raise ValueError("--default-required is only valid with --from-dir.")
+        baseline = (
+            ModManifest.load(_parse_path_arg(args.baseline, "--baseline"))
+            if args.baseline is not None
+            else None
+        )
         t_mode = (
             TransferMode(args.transfer)
             if args.transfer is not None

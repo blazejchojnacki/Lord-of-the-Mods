@@ -36,6 +36,7 @@ from .filesystem import (
     set_readonly,
     stream_copy_with_hash,
     unlink_file,
+    volume_supports_hardlinks,
 )
 from .models import (
     CancelCallback,
@@ -212,7 +213,7 @@ def resolve_transfer_mode(
 
     lib_dev = os.lstat(to_extended_path(lib_dir)).st_dev
     root_dev = os.lstat(to_extended_path(root_path)).st_dev
-    if lib_dev == root_dev:
+    if lib_dev == root_dev and volume_supports_hardlinks(root_path):
         return TransferMode.HARDLINK
 
     policy = cross_volume_policy(db)
@@ -220,9 +221,13 @@ def resolve_transfer_mode(
         return TransferMode.COPY
     if policy == CrossVolumePolicy.MOVE:
         return TransferMode.MOVE
+    reason = (
+        "Hardlink on non-hardlink-capable filesystem"
+        if lib_dev == root_dev
+        else "Hardlink across different volumes"
+    )
     raise TransferPolicyError(
-        f"Hardlink across different volumes blocked by cross_volume_policy='error' "
-        f"for {entry.path_key!r}.",
+        f"{reason} blocked by cross_volume_policy='error' for {entry.path_key!r}.",
         root_id=entry.root_id,
         relative_path=entry.relative_path,
         requested_mode=TransferMode.HARDLINK.value,
