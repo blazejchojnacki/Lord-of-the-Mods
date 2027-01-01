@@ -6,6 +6,15 @@ All notable changes to the Lord of the Mods (`lotm`) project will be documented 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2027-01-01
+
+### Fixed
+- **ModStack `file_status_cache` SQLite `INTEGER` Overflow (`lotm.modstack`)**:
+  - Updated `file_status_cache` in `src/lotm/modstack/database.py` to store `mtime_ns`, `ctime_ns`, `st_dev`, and `st_ino` as `TEXT NOT NULL` using canonical lowercase `hex()` encoding via the private `_encode_stat_int()` helper (rejecting `bool` and non-`int` inputs with `TypeError`), while preserving `SCHEMA_USER_VERSION = 1`, `size_bytes INTEGER NOT NULL`, and the existing `int` Python parameter contract on `ModStackDB.get_cached_hash()` / `upsert_cached_hash()`.
+  - Resolved `OverflowError: Python int too large to convert to SQLite INTEGER` across `initiate_game()`, `verify()`, and all other `file_status_cache` callers on Windows volumes with unsigned 64-bit NTFS `st_dev`/`st_ino`, 128-bit ReFS `st_ino`, and out-of-int64 Windows `FILETIME` timestamps (below `-2**63` or above `2**63 - 1`).
+  - Added unit and integration regression tests in `tests/python/modstack/test_database.py` and `tests/python/modstack/test_engine.py`, and aligned the raw SQL cache fixture in `tests/python/modstack/test_engine.py` to canonical `0x...` literals.
+
+
 ## [0.12.0] - 2026-12-31
 
 ### Added

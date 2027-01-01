@@ -1358,7 +1358,7 @@ def test_store_lock_concurrency_and_review_regressions(
             conn.execute(
                 "INSERT INTO file_status_cache "
                 "(normalized_key, size_bytes, mtime_ns, ctime_ns, st_dev, st_ino, hash_value) "
-                "VALUES ('EXTRA/A.INI', 1, 1, 1, 1, 1, '0000000000000000');"
+                "VALUES ('EXTRA/A.INI', 1, '0x1', '0x1', '0x1', '0x1', '0000000000000000');"
             )
         extra_dir = tmp_path / "extra_root"
         extra_dir.mkdir()
@@ -1635,3 +1635,68 @@ def test_audit_safety_guards_f2_f3_f4_f5_f7(
             conn.execute("DELETE FROM stack_entries WHERE mod_id = 'ReqHolder';")
             conn.execute("DELETE FROM mods WHERE mod_id = 'ReqHolder';")
         ms.disable("MutSave")
+
+
+def test_initiate_game_and_verify_with_wide_stat_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify initiate_game() and verify() succeed with unsigned 64-bit, 128-bit, and out-of-int64 stats."""
+    game_dir = tmp_path / "game"
+    game_dir.mkdir()
+    file_a = game_dir / "a.ini"
+    file_b = game_dir / "b.ini"
+    file_a.write_bytes(b"alpha")
+    file_b.write_bytes(b"beta")
+
+    store_dir = tmp_path / "store"
+    real_lstat = os.lstat
+    game_prefix = str(game_dir.resolve()).lower()
+    file_a_resolved = str(file_a.resolve()).lower()
+
+    class _WideStatProxy:
+        def __init__(self, real_st: os.stat_result, st_ino: int) -> None:
+            self._real_st = real_st
+            self.st_dev = 12550600815753082661
+            self.st_ino = st_ino
+            self.st_mtime_ns = -11644473600000000000
+            self.st_ctime_ns = 2**63 + 42
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._real_st, name)
+
+    def _wide_lstat(p: str | os.PathLike[str], *args: Any, **kwargs: Any) -> Any:
+        real_st = real_lstat(p, *args, **kwargs)
+        norm = str(p).lower()
+        if game_prefix in norm:
+            ino = 2**128 - 1 if file_a_resolved in norm else 2**128 - 2
+            return _WideStatProxy(real_st, ino)
+        return real_st
+
+    with (
+        ModStack.init(store_dir, {"game": game_dir}) as ms,
+        monkeypatch.context() as mp,
+    ):
+        mp.setattr(os, "lstat", _wide_lstat)
+        rec = ms.initiate_game("Vanilla", ["game"], copy_payloads=False)
+        assert rec.mod_id == "Vanilla"
+
+        row = ms._db.connection.execute(
+            "SELECT st_dev, st_ino, mtime_ns, ctime_ns "
+            "FROM file_status_cache WHERE normalized_key = 'GAME/A.INI';"
+        ).fetchone()
+        assert tuple(row) == (
+            "0xae2cb0f22cb0b725",
+            "0xffffffffffffffffffffffffffffffff",
+            "-0xa1997b0b4c6a0000",
+            "0x800000000000002a",
+        )
+
+        with monkeypatch.context() as cache_mp:
+
+            def _fail_rehash(*_a: Any, **_kw: Any) -> str:
+                raise AssertionError("unexpected cache miss")
+
+            cache_mp.setattr(modstack_store_ops, "hash_file_checked", _fail_rehash)
+            assert ms.verify(full_hash=False) == ()
+
+        assert ms.verify(full_hash=True) == ()
