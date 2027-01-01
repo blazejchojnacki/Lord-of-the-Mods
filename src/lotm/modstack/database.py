@@ -153,10 +153,10 @@ CREATE INDEX idx_revisions_mod ON revisions(mod_id);
 CREATE TABLE file_status_cache (
     normalized_key TEXT PRIMARY KEY,
     size_bytes     INTEGER NOT NULL,
-    mtime_ns       INTEGER NOT NULL,
-    ctime_ns       INTEGER NOT NULL,
-    st_dev         INTEGER NOT NULL,
-    st_ino         INTEGER NOT NULL,
+    mtime_ns       TEXT NOT NULL,
+    ctime_ns       TEXT NOT NULL,
+    st_dev         TEXT NOT NULL,
+    st_ino         TEXT NOT NULL,
     hash_value     TEXT NOT NULL
 );
 """
@@ -165,6 +165,13 @@ CREATE TABLE file_status_cache (
 def _escape_like_prefix(prefix: str) -> str:
     """Escape SQL LIKE metacharacters so ``root_id`` prefixes with ``_`` or ``%`` match literally."""
     return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _encode_stat_int(value: int) -> str:
+    """Encode an arbitrary-width integer stat field as canonical lowercase hex."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"Stat cache field must be an int, got {type(value).__name__}.")
+    return hex(value)
 
 
 class ModStackDB:
@@ -314,7 +321,14 @@ class ModStackDB:
             "SELECT hash_value FROM file_status_cache "
             "WHERE normalized_key = ? AND size_bytes = ? AND mtime_ns = ? "
             "AND ctime_ns = ? AND st_dev = ? AND st_ino = ?;",
-            (normalized_key, size_bytes, mtime_ns, ctime_ns, st_dev, st_ino),
+            (
+                normalized_key,
+                size_bytes,
+                _encode_stat_int(mtime_ns),
+                _encode_stat_int(ctime_ns),
+                _encode_stat_int(st_dev),
+                _encode_stat_int(st_ino),
+            ),
         ).fetchone()
         return str(row["hash_value"]) if row is not None else None
 
@@ -341,10 +355,10 @@ class ModStackDB:
             (
                 normalized_key,
                 size_bytes,
-                mtime_ns,
-                ctime_ns,
-                st_dev,
-                st_ino,
+                _encode_stat_int(mtime_ns),
+                _encode_stat_int(ctime_ns),
+                _encode_stat_int(st_dev),
+                _encode_stat_int(st_ino),
                 hash_value,
             ),
         )
