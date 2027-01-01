@@ -12,11 +12,17 @@ from __future__ import annotations
 import sqlite3
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from lotm.modstack import ModStackError
-from lotm.modstack.database import BUSY_TIMEOUT_MS, SCHEMA_USER_VERSION, ModStackDB
+from lotm.modstack.database import (
+    BUSY_TIMEOUT_MS,
+    SCHEMA_USER_VERSION,
+    ModStackDB,
+    _encode_stat_int,
+)
 
 
 def test_db_create_open_pragmas_and_guards(tmp_path: Path) -> None:
@@ -355,5 +361,156 @@ def test_db_schema_invariants_and_partial_unique_indexes(tmp_path: Path) -> None
             "SELECT COUNT(*) FROM mod_dependencies WHERE mod_id = 'ChildMod';"
         ).fetchone()[0]
         assert remaining == 0
+    finally:
+        db.close()
+
+
+def test_file_status_cache_wide_stat_integers_and_validation(tmp_path: Path) -> None:
+    """Verify arbitrary-width stat integers round-trip losslessly as canonical hex TEXT."""
+    assert _encode_stat_int(0) == "0x0"
+    assert _encode_stat_int(-1) == "-0x1"
+    assert _encode_stat_int(12550600815753082661) == "0xae2cb0f22cb0b725"
+    assert _encode_stat_int(2**64 - 1) == "0xffffffffffffffff"
+    assert _encode_stat_int(2**128 - 1) == "0xffffffffffffffffffffffffffffffff"
+    assert _encode_stat_int(-11644473600000000000) == "-0xa1997b0b4c6a0000"
+
+    bad_values: tuple[Any, ...] = (True, False, 1.5, "0x1", None)
+    for bad in bad_values:
+        with pytest.raises(TypeError, match="Stat cache field must be an int"):
+            _encode_stat_int(bad)
+
+    db = ModStackDB(tmp_path / "modstack.db", create=True)
+    try:
+        u64_dev = 12550600815753082661
+        u64_max = 2**64 - 1
+        u128_max = 2**128 - 1
+        filetime_zero_ns = -11644473600000000000
+        future_mtime_ns = 2**63
+        future_ctime_ns = 2**63 + 12345
+
+        with db.transaction():
+            db.upsert_cached_hash(
+                "GAME/U64.INI",
+                size_bytes=42,
+                mtime_ns=filetime_zero_ns,
+                ctime_ns=future_ctime_ns,
+                st_dev=u64_dev,
+                st_ino=u64_max,
+                hash_value="1111111111111111",
+            )
+            db.upsert_cached_hash(
+                "GAME/U128.INI",
+                size_bytes=128,
+                mtime_ns=future_mtime_ns,
+                ctime_ns=filetime_zero_ns,
+                st_dev=u64_max,
+                st_ino=u128_max,
+                hash_value="2222222222222222",
+            )
+
+        assert (
+            db.get_cached_hash(
+                "GAME/U64.INI",
+                size_bytes=42,
+                mtime_ns=filetime_zero_ns,
+                ctime_ns=future_ctime_ns,
+                st_dev=u64_dev,
+                st_ino=u64_max,
+            )
+            == "1111111111111111"
+        )
+        assert (
+            db.get_cached_hash(
+                "GAME/U128.INI",
+                size_bytes=128,
+                mtime_ns=future_mtime_ns,
+                ctime_ns=filetime_zero_ns,
+                st_dev=u64_max,
+                st_ino=u128_max,
+            )
+            == "2222222222222222"
+        )
+
+        # Verify SQLite storage classes and canonical lowercase hex text representation
+        row = db.connection.execute(
+            "SELECT typeof(size_bytes), typeof(mtime_ns), typeof(ctime_ns), "
+            "typeof(st_dev), typeof(st_ino), mtime_ns, ctime_ns, st_dev, st_ino "
+            "FROM file_status_cache WHERE normalized_key = 'GAME/U128.INI';"
+        ).fetchone()
+        assert tuple(row) == (
+            "integer",
+            "text",
+            "text",
+            "text",
+            "text",
+            "0x8000000000000000",
+            "-0xa1997b0b4c6a0000",
+            "0xffffffffffffffff",
+            "0xffffffffffffffffffffffffffffffff",
+        )
+
+        # Adjacent huge integers must not collide on any field
+        assert (
+            db.get_cached_hash(
+                "GAME/U128.INI",
+                size_bytes=128,
+                mtime_ns=future_mtime_ns,
+                ctime_ns=filetime_zero_ns,
+                st_dev=u64_max - 1,
+                st_ino=u128_max,
+            )
+            is None
+        )
+        assert (
+            db.get_cached_hash(
+                "GAME/U128.INI",
+                size_bytes=128,
+                mtime_ns=future_mtime_ns,
+                ctime_ns=filetime_zero_ns,
+                st_dev=u64_max,
+                st_ino=u128_max - 1,
+            )
+            is None
+        )
+        assert (
+            db.get_cached_hash(
+                "GAME/U128.INI",
+                size_bytes=128,
+                mtime_ns=future_mtime_ns - 1,
+                ctime_ns=filetime_zero_ns,
+                st_dev=u64_max,
+                st_ino=u128_max,
+            )
+            is None
+        )
+        assert (
+            db.get_cached_hash(
+                "GAME/U128.INI",
+                size_bytes=128,
+                mtime_ns=future_mtime_ns,
+                ctime_ns=filetime_zero_ns - 1,
+                st_dev=u64_max,
+                st_ino=u128_max,
+            )
+            is None
+        )
+
+        # Both cache methods reject bool and non-int values for each hex-encoded field
+        for field_name in ("mtime_ns", "ctime_ns", "st_dev", "st_ino"):
+            for bad in (True, False, 1.0, "0x0", None):
+                kwargs: dict[str, Any] = {
+                    "size_bytes": 1,
+                    "mtime_ns": 0,
+                    "ctime_ns": 0,
+                    "st_dev": 0,
+                    "st_ino": 0,
+                }
+                kwargs[field_name] = bad
+                with pytest.raises(TypeError, match="Stat cache field must be an int"):
+                    db.get_cached_hash("GAME/BAD.INI", **kwargs)
+                with pytest.raises(TypeError, match="Stat cache field must be an int"):
+                    db.upsert_cached_hash(
+                        "GAME/BAD.INI", hash_value="0000000000000000", **kwargs
+                    )
     finally:
         db.close()
